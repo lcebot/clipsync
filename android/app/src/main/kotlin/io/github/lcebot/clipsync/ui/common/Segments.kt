@@ -1,16 +1,21 @@
 package io.github.lcebot.clipsync.ui.common
 
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -54,15 +59,33 @@ internal val INNER_CORNER = 4.dp
 
 /**
  * The shape of row [index] of [count]. The corners follow a row that becomes the first or last of
- * its group, as when a neighbour is deleted or dragged past, on the fast spatial motion the list
- * item morphs its own shape on, where the list item's own segmented shapes would switch at once.
+ * its group, as when a neighbour is deleted or a device moves to another group, on the fast spatial
+ * motion the list item morphs its own shape on, where the list item's own segmented shapes would
+ * switch at once.
+ *
+ * It is one shape for as long as its row is composed, whose corners are read as its outline is
+ * made. The list item starts its shape morph over whenever it is given a different shape, so a new
+ * shape on every frame of a corner's motion would restart that morph on every frame, and the rows
+ * would stutter as they move.
  */
 @Composable
 internal fun segmentShape(index: Int, count: Int): Shape {
     val spec = MaterialTheme.motionScheme.fastSpatialSpec<Dp>()
-    val top by animateDpAsState(if (index == 0) OUTER_CORNER else INNER_CORNER, spec, label = "segment-top")
-    val bottom by animateDpAsState(if (index == count - 1) OUTER_CORNER else INNER_CORNER, spec, label = "segment-bottom")
-    return RoundedCornerShape(top, top, bottom, bottom)
+    val top = segmentCorner(index == 0, spec, "segment-top")
+    val bottom = segmentCorner(index == count - 1, spec, "segment-bottom")
+    return remember(top, bottom) { RoundedCornerShape(top, top, bottom, bottom) }
+}
+
+/** A corner as large as [size] has it when the outline is made, so the shape follows it without being made again. */
+private class StateCorner(private val size: State<Dp>) : CornerSize {
+    override fun toPx(shapeSize: Size, density: Density): Float = with(density) { size.value.toPx() }
+}
+
+/** One corner of [segmentShape]: large while [outer], small otherwise. */
+@Composable
+private fun segmentCorner(outer: Boolean, spec: AnimationSpec<Dp>, label: String): CornerSize {
+    val size = animateDpAsState(if (outer) OUTER_CORNER else INNER_CORNER, spec, label = label)
+    return remember(size) { StateCorner(size) }
 }
 
 /** The colours of a segment of a grouped list: its container a step up from the page. */
