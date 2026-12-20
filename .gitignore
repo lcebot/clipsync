@@ -20,10 +20,10 @@ __pycache__/
 
 # windows/app/config.json holds the PSK and is never committed, and no template is carried either:
 # the settings window opens on the defaults when the file is absent and writes a complete one on
-# Apply, so a committed copy could only leak a key. The release workflow fails if one appears there.
+# Apply, so a committed copy could only leak a key.
 #
-# clipsync_config.py resolves config.json, clipsync.log and a relative files_dir from its own folder,
-# app/. install-state.json belongs to install.ps1, which lives at the top of windows/.
+# Run from source, clipsync_config.py resolves config.json, clipsync.log and a relative files_dir from
+# its own folder, app/. The packaged build keeps them beside ClipSync.exe instead, outside the repository.
 windows/app/config.json
 windows/app/config.json.tmp
 windows/app/clipsync.log

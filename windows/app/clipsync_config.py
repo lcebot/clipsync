@@ -30,7 +30,15 @@ import os
 import re
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+# The folder that holds config.json and the log. From source that is app/; in the packaged build
+# Nuitka gives every compiled module a __file__ inside the program folder, so it is the folder
+# ClipSync.exe sits in, with nothing to detect. realpath rather than abspath, because a packaged
+# program sees its folder in 8.3 form (D:\Apps\#BACKG~1\...), and the long form is the one the log
+# should show and the one Windows reports for running processes.
+HERE = os.path.dirname(os.path.realpath(__file__))
+# What the packaged ClipSync.exe is started with to run the service rather than the settings window.
+# Here because the launcher, the settings window and nothing else need it, and both import this module.
+SERVICE_FLAG = "--service"
 CONFIG_PATH = os.path.join(HERE, "config.json")
 LOG_PATH = os.path.join(HERE, "clipsync.log")
 
@@ -600,7 +608,7 @@ class Cfg:
             # run the settings window. Saying "psk: required" to someone who has never configured
             # anything names a field they have never seen.
             if not os.path.exists(path):
-                raise SystemExit("No {} yet. Run: python configurator.py".format(os.path.basename(path)))
+                raise SystemExit("No {} yet. Open ClipSync.exe".format(os.path.basename(path)))
             first = sorted(problems)[0]
             raise SystemExit("{}: {}: {}".format(os.path.basename(path), first, problems[first]))
 

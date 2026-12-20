@@ -7,7 +7,8 @@
 #   KEY_PASSWORD       - optional, defaults to KEYSTORE_PASSWORD
 #
 # Output: workflow artifact "clipsync" (APK and windows.zip). Publishing a release attaches both
-# files to that release.
+# files to that release. The two sides build in parallel, each into an artifact of its own that
+# lives only until the publish job has gathered them into "clipsync".
 name: build
 on:
   push:
@@ -22,15 +23,63 @@ permissions:
   actions: write
 
 jobs:
-  build:
+  # One version for both sides, from the latest vX.Y.Z tag. Empty outputs mean there is no usable
+  # tag, and each side falls back on its own default.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.derive.outputs.name }}
+      code: ${{ steps.derive.outputs.code }}
+      numeric: ${{ steps.derive.outputs.numeric }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: derive version
+        id: derive
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "release" ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag=$(git describe --tags --abbrev=0 2>/dev/null || true)
+            if [ -z "$tag" ]; then
+              echo "no tag: each side uses its fallback"
+              exit 0
+            fi
+          fi
+          if ! printf '%s' "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            if [ "$GITHUB_EVENT_NAME" = "release" ]; then
+              echo "tag '$tag' is not vX.Y.Z"
+              exit 1
+            fi
+            echo "latest tag '$tag' is not vX.Y.Z: using fallback"
+            exit 0
+          fi
+          name="${tag#v}"
+          major=$((10#$(printf '%s' "$name" | cut -d. -f1)))
+          minor=$((10#$(printf '%s' "$name" | cut -d. -f2)))
+          patch=$((10#$(printf '%s' "$name" | cut -d. -f3)))
+          code=$(( major * 1000 + minor * 100 + patch ))
+          numeric="$major.$minor.$patch"
+          if [ "$GITHUB_EVENT_NAME" != "release" ]; then
+            name="$name+$(git rev-parse --short HEAD)"
+          fi
+          {
+            echo "name=$name"
+            echo "code=$code"
+            echo "numeric=$numeric"
+          } >> "$GITHUB_OUTPUT"
+          echo "$tag -> name=$name code=$code numeric=$numeric"
+
+  android:
+    needs: version
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: android
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
 
       - uses: actions/setup-java@v6
         with:
@@ -63,35 +112,16 @@ jobs:
           fi
           echo "KEYSTORE_FILE=$RUNNER_TEMP/keystore.p12" >> "$GITHUB_ENV"
 
-      - name: derive version
+      - name: version arguments
+        env:
+          NAME: ${{ needs.version.outputs.name }}
+          CODE: ${{ needs.version.outputs.code }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "release" ]; then
-            tag="$GITHUB_REF_NAME"
-          else
-            tag=$(git describe --tags --abbrev=0 2>/dev/null || true)
-            if [ -z "$tag" ]; then
-              echo "no tag: using the fallback in build.gradle.kts"
-              exit 0
-            fi
-          fi
-          if ! printf '%s' "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            if [ "$GITHUB_EVENT_NAME" = "release" ]; then
-              echo "tag '$tag' is not vX.Y.Z"
-              exit 1
-            fi
-            echo "latest tag '$tag' is not vX.Y.Z: using fallback"
+          if [ -z "$NAME" ]; then
+            echo "no version: using the fallback in build.gradle.kts"
             exit 0
           fi
-          name="${tag#v}"
-          major=$((10#$(printf '%s' "$name" | cut -d. -f1)))
-          minor=$((10#$(printf '%s' "$name" | cut -d. -f2)))
-          patch=$((10#$(printf '%s' "$name" | cut -d. -f3)))
-          code=$(( major * 1000 + minor * 100 + patch ))
-          if [ "$GITHUB_EVENT_NAME" != "release" ]; then
-            name="$name+$(git rev-parse --short HEAD)"
-          fi
-          echo "VERSION_ARGS=-PversionNameOverride=$name -PversionCodeOverride=$code" >> "$GITHUB_ENV"
-          echo "$tag -> versionName=$name versionCode=$code"
+          echo "VERSION_ARGS=-PversionNameOverride=$NAME -PversionCodeOverride=$CODE" >> "$GITHUB_ENV"
 
       # The tests run on the release variant with the same properties as the build, so the build
       # finds the app already compiled; the daemon stays up between the two steps, and test results
@@ -106,30 +136,63 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease $VERSION_ARGS
 
-      # The Windows side ships as its source tree without generated files. config.json is the one
-      # file that can hold a PSK, and the settings window writes it on first Apply, so a committed
-      # copy fails the build rather than shipping.
-      - name: package Windows side
-        working-directory: windows
-        run: |
-          if [ -e app/config.json ]; then
-            echo "windows/app/config.json is committed; it must stay local"
-            exit 1
-          fi
-          mkdir -p "$RUNNER_TEMP/pc"
-          cp configurator.py install.ps1 uninstall.ps1 "$RUNNER_TEMP/pc/"
-          cp -r app "$RUNNER_TEMP/pc/app"
-          rm -f "$RUNNER_TEMP/pc/app"/clipsync.log* "$RUNNER_TEMP/pc/app/config.json"
-          rm -rf "$RUNNER_TEMP/pc/app/__pycache__"
-          (cd "$RUNNER_TEMP/pc" && zip -q -r "$RUNNER_TEMP/windows.zip" .)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk
+          path: android/app/build/outputs/apk/release/*.apk
+          retention-days: 1
 
-      - name: collect files
-        working-directory: .
-        run: |
-          mkdir -p dist
-          cp android/app/build/outputs/apk/release/*.apk dist/
-          cp "$RUNNER_TEMP/windows.zip" dist/
-          ls -l dist
+  windows:
+    needs: version
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: windows/requirements.txt
+
+      - name: install build packages
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+
+      # build.py treats a missing strip as a local convenience; here it would be a silent size
+      # regression, so it fails instead.
+      - name: check strip
+        run: strip --version | head -n1
+
+      # Four jobs for the four cores of the runner; the LTO link is the step that needs the memory.
+      - name: build
+        env:
+          NUMERIC: ${{ needs.version.outputs.numeric }}
+        run: python build.py --version "${NUMERIC:-0.0.0}" --jobs 4
+
+      # The zip holds the program folder's contents at its root, so unpacking it anywhere gives a
+      # folder with ClipSync.exe and install.ps1 side by side.
+      - name: package
+        run: python -c "import shutil; shutil.make_archive('windows', 'zip', 'build/ClipSync')"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: windows/windows.zip
+          retention-days: 1
+
+  publish:
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - run: ls -l dist
 
       - uses: actions/upload-artifact@v7
         id: upload
@@ -144,6 +207,7 @@ jobs:
         with:
           files: dist/*
 
+      # Every older "clipsync", and this run's two halves, which "clipsync" now holds.
       - name: delete older artifacts
         continue-on-error: true
         env:
@@ -151,8 +215,12 @@ jobs:
           KEEP: ${{ steps.upload.outputs.artifact-id }}
         run: |
           if [ -z "$KEEP" ]; then exit 0; fi
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=clipsync&per_page=100" \
-            --jq ".artifacts[] | select(.id != $KEEP) | .id" |
+          {
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=clipsync&per_page=100" \
+              --jq ".artifacts[] | select(.id != $KEEP) | .id"
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+              --jq '.artifacts[] | select(.name == "apk" or .name == "windows") | .id'
+          } |
           while read -r id; do
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" && echo "deleted artifact $id"
           done

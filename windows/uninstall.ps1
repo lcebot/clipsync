@@ -1,8 +1,7 @@
 # Reverts exactly what install.ps1 did, as recorded in install-state.json: the scheduled task and
-# the firewall rules it created, plus any clipsync.py still running.
+# the firewall rules it created, plus any ClipSync.exe from this folder still running.
 #
-# Python packages are NOT removed, only listed. See the note further down: that is a decision, not
-# an omission. Config and log are left alone too.
+# Config and log are left alone, and so is the folder itself: deleting it is all that is left to do.
 #
 # Run it however you like; it asks for administrator rights itself.
 
@@ -34,7 +33,6 @@ if (-not $isAdmin) {
 }
 
 $here      = $PSScriptRoot
-$app       = Join-Path $here 'app'
 $stateFile = Join-Path $here 'install-state.json'
 
 if (-not (Test-Path $stateFile)) {
@@ -47,7 +45,7 @@ if (-not (Test-Path $stateFile)) {
     # A fallback path is the wrong place to be generous, because it runs precisely when there is no
     # record of what this installation owns.
     $port = 47521
-    $conf = Join-Path $app 'config.json'
+    $conf = Join-Path $here 'config.json'
     if (Test-Path $conf) {
         try {
             $p = (Get-Content $conf -Raw -Encoding UTF8 | ConvertFrom-Json).port
@@ -59,7 +57,7 @@ if (-not (Test-Path $stateFile)) {
     $names = @("ClipSync TCP $port", "ClipSync pairing $($port + 1)-$($port + 8)", "ClipSync mDNS")
     Write-Host "install-state.json not found - install.ps1 was not run from this folder."
     Write-Host "Falling back to: task 'ClipSync' + the rules it would have made: $($names -join ', ')."
-    $state = @{ rules = $names; task = 'ClipSync'; packages = @() }
+    $state = @{ rules = $names; task = 'ClipSync' }
 } else {
     # -Encoding UTF8 for the reason install.ps1 spells out: Windows PowerShell 5.1 falls back to
     # Windows-1252 for a file with no BOM, and this one may have been rewritten by configurator.py,
@@ -77,14 +75,15 @@ if ($state.task) {
     }
 }
 
-# --- any clipsync.py still running (started by hand, or a task whose stop did not take) ---------
-# Scoped to this folder, so a second copy of ClipSync elsewhere on the PC is not touched. Literal
-# Contains rather than -like, because a folder name may hold characters ([ ] ? *) that -like would
-# read as a pattern; lowercased on both sides because a command line preserves whatever casing it
-# was launched with, which is not necessarily $PSScriptRoot's.
-$script = (Join-Path $app 'clipsync.py').ToLower()
-$procs = Get-CimInstance Win32_Process -Filter "Name = 'python.exe' OR Name = 'pythonw.exe'" |
-         Where-Object { $_.CommandLine -and $_.CommandLine.ToLower().Contains($script) }
+# --- any ClipSync.exe still running (started by hand, or a task whose stop did not take) -------
+# Scoped to this folder by the full image path, so a second copy of ClipSync elsewhere on the PC is
+# not touched. The settings window goes too: it is the same executable, and it would only restart a
+# service this script has just removed. -eq rather than -like, because a folder name may hold
+# characters ([ ] ? *) that -like would read as a pattern; lowercased on both sides because Windows
+# paths are case-insensitive and the two need not agree on casing.
+$exe = (Join-Path $here 'ClipSync.exe').ToLower()
+$procs = Get-CimInstance Win32_Process |
+         Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLower() -eq $exe }
 foreach ($p in $procs) {
     Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
     Write-Host "process: killed $($p.Name) pid $($p.ProcessId)"
@@ -102,23 +101,3 @@ foreach ($r in $rules) {
 if (Test-Path $stateFile) { Remove-Item $stateFile }
 Write-Host ""
 Write-Host "ClipSync uninstalled."
-
-# --- Python packages: named, never removed -----------------------------------------------------
-# install.ps1 recorded what pip added, so this CAN uninstall them. It does not, and the reason is
-# that the record is about this machine's pip, not about ClipSync: cryptography and pillow are two
-# of the most widely depended-on packages in the ecosystem, and something else on this PC almost
-# certainly wants them by now. A cleanup that quietly breaks an unrelated tool is worse than one
-# that leaves a few megabytes behind.
-#
-# So the list is printed as a command the user can copy if they want it, and read if they do not.
-# `pip uninstall` asks per package anyway, which is the second chance this deliberately leaves in.
-if ($state.packages -and @($state.packages).Count) {
-    Write-Host ""
-    Write-Host "These Python packages were installed for ClipSync and have been LEFT IN PLACE:"
-    Write-Host "  $(@($state.packages) -join ', ')"
-    Write-Host ""
-    Write-Host "Other programs may use them. To remove them anyway, copy this:"
-    Write-Host ""
-    Write-Host "    python -m pip uninstall $(@($state.packages) -join ' ')" -ForegroundColor Yellow
-    Write-Host ""
-}

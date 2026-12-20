@@ -49,7 +49,7 @@ It hooks **system_server** and does three small things:
 | Item | Description |
 |---|---|
 | **Android** | 15 or newer. Root and **LSPosed** (libxposed API 102) only for uploading |
-| **Windows** | modern Windows with **Python 3.9+** installed |
+| **Windows** | modern 64-bit Windows. Nothing else to install: the program carries its own Python |
 | **For Internet use** | IPv6 on both ends, a DDNS name pointing at the PC, and inbound TCP 47521 allowed in your router's IPv6 firewall |
 | **For LAN-only use** | Nothing extra. Both on the same Wi-Fi, with client isolation off |
 
@@ -62,7 +62,7 @@ The release contains two files:
 | File | What it is |
 |---|---|
 | `app-release.apk` | The Android app and Xposed module |
-| `windows.zip` | The PC side: `configurator.py`, `install.ps1`, `uninstall.ps1`, and `app\`, which holds the service and everything it imports |
+| `windows.zip` | The PC side: `ClipSync.exe` with the runtime it needs, `install.ps1` and `uninstall.ps1` |
 
 ---
 
@@ -80,11 +80,10 @@ Unzip `windows.zip` somewhere permanent (it runs from where you put it), then:
 .\install.ps1
 ```
 
-It asks for administrator rights itself, so double-clicking is fine. It installs the Python packages it
-needs, opens the firewall ports, registers a task that starts ClipSync when you log in, and opens the
-settings window. It changes nothing else, and `.\uninstall.ps1` reverts exactly those changes. your
-config, logs, received files and Python packages are left alone (the packages are listed so you can
-remove them yourself if nothing else wants them).
+It asks for administrator rights itself, so double-clicking is fine. It opens the firewall ports,
+registers a task that starts ClipSync when you log in, and opens the settings window. It changes
+nothing else, and `.\uninstall.ps1` reverts exactly those changes. Your config, logs and received
+files are left alone. Run `ClipSync.exe` to open the settings window again later.
 
 In the settings window, either:
 
@@ -135,7 +134,7 @@ connected with the reason why. The **Log** tab shows everything as it happens.
 ## Settings
 
 Everything below is in the app's **Settings** tab, and most of it also exists on the PC, in
-`python configurator.py`, which writes `config.json`. Fields are validated as you type on both, and
+`ClipSync.exe`, which writes `config.json` beside itself. Fields are validated as you type on both, and
 **Apply** stays disabled until they are all valid.
 
 | Setting | Default | Notes |
@@ -191,9 +190,11 @@ last two files' worth and never a log that grows without end.
 ## Building it yourself
 
 Everything here is built from this repository by GitHub Actions; see
-[`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml) for the exact steps, and
-[`android/`](android/) for the Gradle project. The PC side is a single Python file with no build
-step at all. Read [`windows/app/clipsync.py`](windows/app/clipsync.py) before you run it.
+[`.github/workflows/build.yml`](.github/workflows/build.yml) for the exact steps, and
+[`android/`](android/) for the Gradle project. The PC side is Python, compiled into `ClipSync.exe` by
+[`windows/build.py`](windows/build.py) with Nuitka. From source, `python windows/configurator.py`
+opens the settings window and `pythonw windows/app/clipsync.py` runs the service; read
+[`windows/app/clipsync.py`](windows/app/clipsync.py) before you run it.
 
 ## License
 

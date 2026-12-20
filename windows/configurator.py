@@ -2,8 +2,8 @@
 ClipSync - Windows settings window.
 
 Everything config.json holds, editable without a text editor, with the same sections and the same
-rules as the Android Settings page. This window is why config.json needs no comments in it. Run it
-from this folder:
+rules as the Android Settings page. This window is why config.json needs no comments in it. The
+packaged ClipSync.exe opens it when started without arguments; from source, run it from this folder:
 
     python configurator.py
 
@@ -20,6 +20,7 @@ thread running forever for an event that happens twice a year, and a restart is 
 honest about what it does, because the service re-reads everything, so there is no half-applied state
 to reason about.
 """
+import ctypes
 import json
 import os
 import re
@@ -83,12 +84,30 @@ def _apply_theme(root) -> ttk.Style:
     style.configure("CodeReal.TLabel", foreground="#1d192b")
     return style
 
-# subprocess flags that keep a console window from flashing up when this runs under pythonw
+# subprocess flags that keep a console window from flashing up when this runs without a console
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
+PACKAGED = "__compiled__" in globals()
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+# Packaged, this is the program folder, the same one clipsync_config resolves; from source it is
+# windows/, one level above app/, where install.ps1 lives. realpath for the reason given there.
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def _own_executable() -> str:
+    """
+    The full, long path of the running executable, ClipSync.exe when packaged.
+
+    Not sys.executable, which Nuitka points at a python.exe beside the program that does not exist,
+    and not sys.argv[0], which arrives in 8.3 form. Either one would match no process, so a restart
+    would start the new service before the old one let go of its mutex. GetModuleFileNameW(NULL) is
+    the image this process was loaded from, and realpath turns it into the long form that
+    Win32_Process.ExecutablePath reports.
+    """
+    buf = ctypes.create_unicode_buffer(32768)
+    ctypes.windll.kernel32.GetModuleFileNameW(None, buf, len(buf))
+    return os.path.realpath(buf.value)
 STATE_PATH = os.path.join(HERE, "install-state.json")   # written by install.ps1, read by uninstall.ps1
 
 
@@ -118,8 +137,7 @@ def _task_exists() -> bool:
 
 
 def _pythonw() -> str:
-    """pythonw.exe beside whichever interpreter is running this, falling back to python.exe. Started
-    detached so the service outlives this window."""
+    """pythonw.exe beside whichever interpreter is running this, falling back to python.exe."""
     folder = os.path.dirname(sys.executable)
     for name in ("pythonw.exe", "python.exe"):
         path = os.path.join(folder, name)
@@ -128,23 +146,53 @@ def _pythonw() -> str:
     return sys.executable
 
 
-def _service_pids(script: str) -> list:
-    """The pids of any service process running THIS copy, using the same match as the kill below."""
-    result = _powershell(
-        "$s = $env:CLIPSYNC_SCRIPT.ToLower(); "
-        "Get-CimInstance Win32_Process -Filter \"Name = 'python.exe' OR Name = 'pythonw.exe'\" | "
-        "Where-Object { $_.CommandLine -and $_.CommandLine.ToLower().Contains($s) } | "
-        "ForEach-Object { $_.ProcessId }",
-        {"CLIPSYNC_SCRIPT": script})
+def _service_command() -> list:
+    """
+    How to start the service that belongs to THIS copy, detached so it outlives this window.
+
+    Nuitka defines `__compiled__` in every module it compiles, so its presence is the packaged
+    build, where the service is this same ClipSync.exe started with SERVICE_FLAG. From source the
+    service is clipsync.py under this window's own Python.
+    """
+    if PACKAGED:
+        return [_own_executable(), cfgmod.SERVICE_FLAG]
+    return [_pythonw(), os.path.join(cfgmod.HERE, "clipsync.py")]
+
+
+def _service_pids() -> list:
+    """
+    The pids of any service process running THIS copy, matched by full path rather than by image
+    name, so a second ClipSync unpacked elsewhere on the PC is never touched.
+
+    Packaged, the image path has to be this very ClipSync.exe and the command line has to carry
+    SERVICE_FLAG, which is what tells the service apart from this window, an exe of the same name.
+    From source, the process has to be a Python whose command line names this copy's clipsync.py.
+    Literal Contains and -eq rather than -like, because a folder name may hold [ ] ? or * which -like
+    reads as a pattern; lowercased on both sides because a command line keeps whatever casing it was
+    launched with, which is not necessarily this window's.
+    """
+    if PACKAGED:
+        script = ("$exe = $env:CLIPSYNC_EXE.ToLower(); $flag = $env:CLIPSYNC_FLAG.ToLower(); "
+                  "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and "
+                  "$_.ExecutablePath.ToLower() -eq $exe -and $_.CommandLine -and "
+                  "$_.CommandLine.ToLower().Contains($flag) } | ForEach-Object { $_.ProcessId }")
+        variables = {"CLIPSYNC_EXE": _own_executable(), "CLIPSYNC_FLAG": cfgmod.SERVICE_FLAG}
+    else:
+        script = ("$s = $env:CLIPSYNC_SCRIPT.ToLower(); "
+                  "Get-CimInstance Win32_Process -Filter \"Name = 'python.exe' OR Name = 'pythonw.exe'\" | "
+                  "Where-Object { $_.CommandLine -and $_.CommandLine.ToLower().Contains($s) } | "
+                  "ForEach-Object { $_.ProcessId }")
+        variables = {"CLIPSYNC_SCRIPT": os.path.join(cfgmod.HERE, "clipsync.py")}
+    result = _powershell(script, variables)
     pids = []
     for line in (result.stdout or "").splitlines():
         line = line.strip()
-        if line.isdigit():
+        if line.isdigit() and int(line) != os.getpid():
             pids.append(int(line))
     return pids
 
 
-def _wait_gone(script: str, timeout: float = 8.0) -> bool:
+def _wait_gone(timeout: float = 8.0) -> bool:
     """
     Block until the old service process has actually exited.
 
@@ -160,10 +208,10 @@ def _wait_gone(script: str, timeout: float = 8.0) -> bool:
     """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if not _service_pids(script):
+        if not _service_pids():
             return True
         time.sleep(0.25)
-    return not _service_pids(script)
+    return not _service_pids()
 
 
 def restart_service() -> str:
@@ -172,36 +220,26 @@ def restart_service() -> str:
 
     Two paths, because the service may or may not have been installed. `schtasks /End` on a task
     that is not running is not an error worth reporting, so its exit code is ignored; `/Run` is the
-    one that has to work. Without the task, the process is found by its command line rather than by
-    image name: killing every pythonw.exe on the machine to restart one of them is not acceptable.
+    one that has to work. Without the task, the process is found by its full path (see
+    {@link _service_pids}): killing every ClipSync.exe or pythonw.exe on the machine to restart one of
+    them is not acceptable.
 
     Both paths wait for the old process to go before starting the new one; see {@link _wait_gone};
     without that the new instance finds the old one's mutex and exits, and Apply has to be pressed
     twice.
     """
-    script = os.path.join(cfgmod.HERE, "clipsync.py")
     if _task_exists():
         _run(["schtasks", "/End", "/TN", TASK_NAME])
-        _wait_gone(script)
+        _wait_gone()
         result = _run(["schtasks", "/Run", "/TN", TASK_NAME])
         if result.returncode != 0:
             raise RuntimeError((result.stderr or result.stdout).strip() or "schtasks /Run failed")
         return "Scheduled task restarted."
 
-    # THIS copy, by its full path, the way uninstall.ps1 does it. `-like '*clipsync.py*'` matched the
-    # bare file name, so restarting this installation also killed a second ClipSync unpacked anywhere
-    # else on the PC, and any command line that merely mentioned the file. Literal Contains rather
-    # than -like, because a folder name may hold [ ] ? or * which -like reads as a pattern;
-    # lowercased on both sides because a command line keeps whatever casing it was launched with,
-    # which is not necessarily this window's.
-    _powershell(
-        "$s = $env:CLIPSYNC_SCRIPT.ToLower(); "
-        "Get-CimInstance Win32_Process -Filter \"Name = 'python.exe' OR Name = 'pythonw.exe'\" | "
-        "Where-Object { $_.CommandLine -and $_.CommandLine.ToLower().Contains($s) } | "
-        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
-        {"CLIPSYNC_SCRIPT": script})
-    _wait_gone(script)
-    subprocess.Popen([_pythonw(), script], cwd=cfgmod.HERE, creationflags=_DETACHED, close_fds=True)
+    for pid in _service_pids():
+        _run(["taskkill", "/F", "/PID", str(pid)])
+    _wait_gone()
+    subprocess.Popen(_service_command(), cwd=cfgmod.HERE, creationflags=_DETACHED, close_fds=True)
     return "ClipSync restarted (no scheduled task installed; run install.ps1 to start it at logon)."
 
 
@@ -781,7 +819,8 @@ class App:
         rec.grid(row=section_row, column=0, sticky="ew", padx=PAD, pady=(PAD, 0))
         rec.columnconfigure(1, weight=1)
         self.files_dir = Field(rec, 0, "Folder")
-        ttk.Label(rec, text="Relative paths are resolved next to clipsync.py", style="Muted.TLabel"
+        resolved = "ClipSync.exe" if PACKAGED else "clipsync.py"
+        ttk.Label(rec, text="Relative paths are resolved next to " + resolved, style="Muted.TLabel"
                   ).grid(row=2, column=1, sticky="w", padx=PAD)
         self.keep_hours = Field(rec, 3, "Keep unused for (hours, 0 = forever)")
         self.keep_max_mb = Field(rec, 5, "Keep at most (MB, 0 = unlimited)")

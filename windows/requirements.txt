@@ -1,0 +1,7 @@
+# What build.py needs: Nuitka, and the packages the program carries inside it. Pinned, so a release
+# build is the build that was tested; zeroconf and pillow are imported lazily or optionally, and are
+# here because the packaged program should have all of its features.
+nuitka==4.4.3
+cryptography==51.0.1
+zeroconf==0.154.1
+pillow==13.0.0

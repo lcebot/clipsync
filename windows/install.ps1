@@ -1,5 +1,6 @@
-# Installs ClipSync: Python packages, firewall rules, and a logon-time scheduled task running
-# pythonw.exe (no console window).
+# Installs ClipSync: firewall rules, and a logon-time scheduled task running `ClipSync.exe --service`
+# (no window). It lives beside ClipSync.exe in the packaged build, which carries its own Python, so
+# nothing else has to be installed first.
 #
 # Run it however you like: double-click, plain PowerShell, or elevated PowerShell. It needs
 # administrator rights and asks for them itself; being unelevated is not a failure, it is just the
@@ -53,14 +54,13 @@ if (-not $isAdmin) {
 }
 
 $here  = $PSScriptRoot
-$app   = Join-Path $here 'app'
+$exe   = Join-Path $here 'ClipSync.exe'
 $stateFile = Join-Path $here 'install-state.json'
-$state = @{ rules = @(); task = $null; packages = @() }
+$state = @{ rules = @(); task = $null }
 
-# Read now rather than at the end, because two sections below need it: the firewall one has to know
-# which rules an earlier run created in order to clean up the ones that named a different port, and
-# the package list is merged into what was recorded before. $null when there is no file yet, and
-# every use of it tolerates that.
+# Read now rather than at the end, because the firewall section has to know which rules an earlier
+# run created in order to clean up the ones that named a different port. $null when there is no file
+# yet, and every use of it tolerates that.
 #
 # -Encoding UTF8 on every read below, config.json included. Windows PowerShell 5.1, the one a
 # double-clicked .ps1 runs under, "defaults to Windows-1252 encoding when there's no BOM", and
@@ -71,42 +71,8 @@ $state = @{ rules = @(); task = $null; packages = @() }
 $old = if (Test-Path $stateFile) { Get-Content $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
 $firstInstall = ($null -eq $old)
 
-if (-not (Test-Path (Join-Path $app 'clipsync.py'))) {
-    throw "app\clipsync.py not found. Run this from the folder that contains app\ and configurator.py."
-}
-
-$python = (Get-Command python -ErrorAction SilentlyContinue)
-if (-not $python) { throw "Python is not on PATH. Install it from python.org and tick 'Add to PATH'." }
-$python  = $python.Source
-$pythonw = Join-Path (Split-Path -Parent $python) "pythonw.exe"
-
-# --- Python packages -------------------------------------------------------------------------
-# The list lives here rather than in requirements.txt. One file fewer to ship, one fewer to get out
-# of step with this script, and the thing it was for, `pip install -r`, is a line this script can
-# simply run.
-#
-# pillow is genuinely optional: without it, received images are still saved as files, they just
-# cannot be pasted as pictures. It is installed with the rest because "optional" is a fact about the
-# code, not a decision the user was asked to make.
-$packages = @('cryptography>=42', 'zeroconf>=0.132', 'pillow>=10')
-
-# What pip ADDS, not what was asked for: the difference is the dependencies, and those are most of
-# what an uninstall would have to name. Taken as a before/after diff because pip has no "what would
-# this pull in" that is worth trusting.
-function Get-PipNames {
-    try { & $python -m pip list --format=json 2>$null | ConvertFrom-Json | ForEach-Object { $_.name } }
-    catch { @() }
-}
-Write-Host "Installing Python packages..."
-$before = @(Get-PipNames)
-& $python -m pip install --disable-pip-version-check @packages
-if ($LASTEXITCODE -ne 0) { throw "pip install failed. Fix the error above and run this again." }
-$after = @(Get-PipNames)
-$state.packages = @($after | Where-Object { $_ -notin $before })
-if ($state.packages.Count) {
-    Write-Host "packages added: $($state.packages -join ', ')"
-} else {
-    Write-Host "packages: everything was already installed"
+if (-not (Test-Path $exe)) {
+    throw "ClipSync.exe not found. Run this from the folder that contains ClipSync.exe."
 }
 
 # --- firewall --------------------------------------------------------------------------------
@@ -114,7 +80,7 @@ if ($state.packages.Count) {
 # registers the temporary address on purpose. When it rotates and the record lags, the phone reaches
 # the PC over mDNS on the LAN instead, and the server keeps advertising regardless.
 $port = 47521
-$conf = Join-Path $app 'config.json'
+$conf = Join-Path $here 'config.json'
 if (Test-Path $conf) {
     try {
         $p = (Get-Content $conf -Raw -Encoding UTF8 | ConvertFrom-Json).port
@@ -210,9 +176,8 @@ if (Test-Path $conf) {
 
 # --- scheduled task --------------------------------------------------------------------------
 $taskName = "ClipSync"
-$action   = New-ScheduledTaskAction -Execute $pythonw `
-                -Argument "`"$(Join-Path $app 'clipsync.py')`"" `
-                -WorkingDirectory $app
+# --service is clipsync_config.SERVICE_FLAG: the same executable opens the settings window without it.
+$action   = New-ScheduledTaskAction -Execute $exe -Argument '--service' -WorkingDirectory $here
 # $ForUser is DOMAIN\user, and WindowsIdentity.Name "gets the user's Windows logon name", documented
 # as being "in the form DOMAIN\USERNAME"
 # (https://learn.microsoft.com/en-us/dotnet/api/system.security.principal.windowsidentity.name), and
@@ -250,15 +215,9 @@ $state.task = $taskName
 Start-ScheduledTask -TaskName $taskName
 
 # --- record ------------------------------------------------------------------------------------
-# Packages are merged with any previous state: re-running install must not forget what an earlier
-# run added, and a package installed once is not installed again for the diff to see.
-#
-# Rules are NOT merged, and that is the change that makes the pruning above safe: $state.rules is
-# the set that exists right now, because anything recorded before and not in it has just been
-# removed. Merging would have kept naming rules that are gone, and uninstall.ps1 trusts this list.
-if ($old) {
-    $state.packages = @(@($old.packages) + $state.packages | Where-Object { $_ } | Select-Object -Unique)
-}
+# Rules are NOT merged with an earlier record, and that is what makes the pruning above safe:
+# $state.rules is the set that exists right now, because anything recorded before and not in it has
+# just been removed. Merging would keep naming rules that are gone, and uninstall.ps1 trusts this list.
 $state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
 Write-Host ""
 Write-Host "ClipSync is installed and running. Changes are recorded in install-state.json."
@@ -268,6 +227,5 @@ Write-Host "ClipSync is installed and running. Changes are recorded in install-s
 # window that opens itself on every run is a window that gets closed without being read.
 if ($firstInstall) {
     Write-Host "Opening the settings window so you can set a key..."
-    Start-Process -FilePath $pythonw -ArgumentList "`"$(Join-Path $here 'configurator.py')`"" `
-        -WorkingDirectory $here
+    Start-Process -FilePath $exe -WorkingDirectory $here
 }

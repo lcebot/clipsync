@@ -2,7 +2,8 @@
 ClipSync - Windows side (server).
 
 Listens on [::]:PORT (dual-stack), accepts clients, dials the peers it is configured with, and
-mirrors the Windows clipboard both ways.  Run with pythonw.exe so no console window shows.
+mirrors the Windows clipboard both ways.  Packaged, it runs as `ClipSync.exe --service`; from
+source, run it with pythonw.exe so no console window shows.
 
 Inbound and outbound connections are the same thing once the handshake is over: the same
 SecureChannel, the same registry in SyncState.clients, the same broadcast.  Only the nonce exchange
@@ -3512,16 +3513,20 @@ def main():
         user32.DispatchMessageW(ctypes.byref(msg))
 
 
-if __name__ == "__main__":
-    # The same `sys.stderr is None` that the handler list above is built around has a second
-    # consequence, and this is it: the default excepthook prints an uncaught traceback to
-    # sys.stderr, and under pythonw.exe there is nowhere for it to go. Left uncaught, any `raise` in
-    # main(), such as the WinError()s around the listener window or an unreadable config, would end the
-    # process leaving nothing behind but a missing service. One catch-all puts them in the file
-    # instead.
-    #
-    # Re-raised afterwards, so nothing about the exit code or a console run changes; the only
-    # effect is that the traceback exists somewhere.
+def run():
+    """
+    The service's entry point, shared by `pythonw clipsync.py` and `ClipSync.exe --service`.
+
+    The same `sys.stderr is None` that the handler list above is built around has a second
+    consequence, and this is it: the default excepthook prints an uncaught traceback to sys.stderr,
+    and in a windowless process there is nowhere for it to go. Left uncaught, any `raise` in main(),
+    such as the WinError()s around the listener window or an unreadable config, would end the
+    process leaving nothing behind but a missing service. One catch-all puts them in the file
+    instead.
+
+    Re-raised afterwards, so nothing about the exit code or a console run changes; the only effect
+    is that the traceback exists somewhere.
+    """
     try:
         main()
     except SystemExit:
@@ -3529,3 +3534,7 @@ if __name__ == "__main__":
     except BaseException:
         log.exception("ClipSync is stopping on an unhandled error")
         raise
+
+
+if __name__ == "__main__":
+    run()
