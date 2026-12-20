@@ -121,7 +121,7 @@ fun AddressListEditor(
                             // never get into it.
                             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
                             inputTransformation = NoLineBreaks,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().reportsFocus(),
                         )
                         Spacer(Modifier.height(CONTROL_GAP))
                     }

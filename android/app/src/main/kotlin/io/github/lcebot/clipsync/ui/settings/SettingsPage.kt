@@ -50,6 +50,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -151,216 +152,221 @@ internal fun SettingsPage(
         snapshotFlow { settings.values() }.drop(1).collect { settings.saveProblem = null }
     }
 
+    val focusedField = remember { FocusedField() }
+
     // No arranged spacing: each block carries its own gap, so a block that folds away takes its gap
     // with it inside the same animation instead of dropping it at the end.
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            // A tap that no control takes puts the keyboard away.
-            .pointerInput(keyboardAway) { detectTapGestures { keyboardAway.putAway() } }
-            .verticalScroll(scroll)
-            .padding(contentPadding)
-            .padding(start = PAGE_SIDE, end = PAGE_SIDE, top = PAGE_TOP),
-    ) {
-        ServiceSwitch(on = serviceOn, busy = serviceBusy, onChange = onService)
-        Spacer(Modifier.height(SECTION_TOP))
-        Notice(visible = lanBlocked) {
-            NoticeRow(
-                title = stringResource(R.string.settings_lan_title),
-                detail = stringResource(R.string.settings_lan_blocked),
-                look = NoticeLook.PROBLEM,
-                action = R.string.notice_allow,
-                onAction = onLocalNetworkFix,
-            )
-        }
-        Notice(visible = battery != StatusUi.Battery.HIDDEN) {
-            // The last state shown stays while the notice leaves, so it does not change on its way out.
-            val last = remember { arrayOf(battery) }
-            if (battery != StatusUi.Battery.HIDDEN) last[0] = battery
-            val shown = last[0]
-            val frozen = shown == StatusUi.Battery.STILL_FROZEN
-            NoticeRow(
-                title = stringResource(R.string.settings_battery_title),
-                detail = stringResource(if (frozen) R.string.battery_still_frozen else R.string.battery_on),
-                // Exempt already, yet still frozen: nothing here can fix it, and the text says what
-                // to change in the ROM's own settings instead.
-                look = if (frozen) NoticeLook.PROBLEM else NoticeLook.ATTENTION,
-                action = if (frozen) null else R.string.notice_allow,
-                onAction = onBatteryFix,
-            )
-        }
+    CompositionLocalProvider(LocalFocusedField provides focusedField) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .keepsFocusInView(focusedField, scroll)
+                // A tap that no control takes puts the keyboard away.
+                .pointerInput(keyboardAway) { detectTapGestures { keyboardAway.putAway() } }
+                .verticalScroll(scroll)
+                .padding(contentPadding)
+                .padding(start = PAGE_SIDE, end = PAGE_SIDE, top = PAGE_TOP),
+        ) {
+            ServiceSwitch(on = serviceOn, busy = serviceBusy, onChange = onService)
+            Spacer(Modifier.height(SECTION_TOP))
+            Notice(visible = lanBlocked) {
+                NoticeRow(
+                    title = stringResource(R.string.settings_lan_title),
+                    detail = stringResource(R.string.settings_lan_blocked),
+                    look = NoticeLook.PROBLEM,
+                    action = R.string.notice_allow,
+                    onAction = onLocalNetworkFix,
+                )
+            }
+            Notice(visible = battery != StatusUi.Battery.HIDDEN) {
+                // The last state shown stays while the notice leaves, so it does not change on its way out.
+                val last = remember { arrayOf(battery) }
+                if (battery != StatusUi.Battery.HIDDEN) last[0] = battery
+                val shown = last[0]
+                val frozen = shown == StatusUi.Battery.STILL_FROZEN
+                NoticeRow(
+                    title = stringResource(R.string.settings_battery_title),
+                    detail = stringResource(if (frozen) R.string.battery_still_frozen else R.string.battery_on),
+                    // Exempt already, yet still frozen: nothing here can fix it, and the text says what
+                    // to change in the ROM's own settings instead.
+                    look = if (frozen) NoticeLook.PROBLEM else NoticeLook.ATTENTION,
+                    action = if (frozen) null else R.string.notice_allow,
+                    onAction = onBatteryFix,
+                )
+            }
 
-        // The ways to bring a device into the group come first: they are what a new device needs,
-        // and each opens a flow of its own rather than editing a value here.
-        Section(title = stringResource(R.string.section_quick_pair), first = true) {
-            // Each opens a window of its own, which goes up as the keyboard goes down.
-            row { NavRow(R.drawable.ic_pair, PAIR_ICON, R.string.pair_button, R.string.pair_summary, it) { keyboardAway.putAway(onPair) } }
-            row { NavRow(R.drawable.ic_setup, SETUP_ICON, R.string.setup_button, R.string.setup_summary, it) { keyboardAway.putAway(onSetup) } }
-        }
+            // The ways to bring a device into the group come first: they are what a new device needs,
+            // and each opens a flow of its own rather than editing a value here.
+            Section(title = stringResource(R.string.section_quick_pair), first = true) {
+                // Each opens a window of its own, which goes up as the keyboard goes down.
+                row { NavRow(R.drawable.ic_pair, PAIR_ICON, R.string.pair_button, R.string.pair_summary, it) { keyboardAway.putAway(onPair) } }
+                row { NavRow(R.drawable.ic_setup, SETUP_ICON, R.string.setup_button, R.string.setup_summary, it) { keyboardAway.putAway(onSetup) } }
+            }
 
-        // The service's own settings, under the switch's name: how this device is reached and
-        // trusted, its port, then the key and how it changes.
-        Section(title = stringResource(R.string.section_sync_service)) {
-            row { NumberRow(it, R.string.setting_port, settings.port, validation.port ?: problem.on("port")) }
-            row {
-                FieldBlock(it, R.string.setting_key) { name ->
-                    PskField(
-                        state = settings.psk,
-                        name = name,
-                        error = validation.psk ?: problem.on("psk"),
-                        onGenerate = {
-                            // Replacing a usable key cuts off every other device at once; a mis-tap
-                            // that costs re-pairing the household is asked about first.
-                            if (Config.checkPsk(settings.psk.text.toString()) != null) settings.newPsk()
-                            else keyboardAway.putAway { confirmReplace = true }
+            // The service's own settings, under the switch's name: how this device is reached and
+            // trusted, its port, then the key and how it changes.
+            Section(title = stringResource(R.string.section_sync_service)) {
+                row { NumberRow(it, R.string.setting_port, settings.port, validation.port ?: problem.on("port")) }
+                row {
+                    FieldBlock(it, R.string.setting_key) { name ->
+                        PskField(
+                            state = settings.psk,
+                            name = name,
+                            error = validation.psk ?: problem.on("psk"),
+                            onGenerate = {
+                                // Replacing a usable key cuts off every other device at once; a mis-tap
+                                // that costs re-pairing the household is asked about first.
+                                if (Config.checkPsk(settings.psk.text.toString()) != null) settings.newPsk()
+                                else keyboardAway.putAway { confirmReplace = true }
+                            },
+                        )
+                    }
+                }
+                row {
+                    SwitchRow(
+                        title = stringResource(R.string.psk_rotate),
+                        checked = settings.pskRotate,
+                        shape = it,
+                        onChange = { on ->
+                            settings.pskRotate = on
+                            // Said once, when it is turned on: how often, who is still let in, and the
+                            // one bad outcome.
+                            if (on) keyboardAway.putAway { explainRotation = true }
                         },
                     )
                 }
             }
-            row {
-                SwitchRow(
-                    title = stringResource(R.string.psk_rotate),
-                    checked = settings.pskRotate,
-                    shape = it,
-                    onChange = { on ->
-                        settings.pskRotate = on
-                        // Said once, when it is turned on: how often, who is still let in, and the
-                        // one bad outcome.
-                        if (on) keyboardAway.putAway { explainRotation = true }
-                    },
-                )
-            }
-        }
 
-        // The switches are named for HOW a peer is found, not for the route to it: a listed address
-        // is very often a LAN address too. Both lists take the same two rows, one that names the
-        // list and one that holds its fields: the direct switch heads the other devices' addresses,
-        // and a plain row heads this device's own. Those come and go with direct connections, the
-        // only thing they serve: they tell a listed address that points back here apart from the
-        // rest, which is why their header has no switch of its own.
-        Section(title = stringResource(R.string.section_connect_devices)) {
-            row {
-                SwitchRow(
-                    title = stringResource(R.string.switch_discovery),
-                    checked = settings.discovery,
-                    shape = it,
-                    onChange = { on -> settings.discovery = on },
+            // The switches are named for HOW a peer is found, not for the route to it: a listed address
+            // is very often a LAN address too. Both lists take the same two rows, one that names the
+            // list and one that holds its fields: the direct switch heads the other devices' addresses,
+            // and a plain row heads this device's own. Those come and go with direct connections, the
+            // only thing they serve: they tell a listed address that points back here apart from the
+            // rest, which is why their header has no switch of its own.
+            Section(title = stringResource(R.string.section_connect_devices)) {
+                row {
+                    SwitchRow(
+                        title = stringResource(R.string.switch_discovery),
+                        checked = settings.discovery,
+                        shape = it,
+                        onChange = { on -> settings.discovery = on },
+                    )
+                }
+                conditionalRow(visible = settings.discovery) { shape ->
+                    val ms = SettingsRules.snap(Config.BROWSE_STEPS_MS, settings.browseIndex)
+                    StepSlider(
+                        shape = shape,
+                        label = stringResource(R.string.browse_label),
+                        valueText = stringResource(R.string.value_ms, ms),
+                        positions = Config.BROWSE_STEPS_MS.size,
+                        index = settings.browseIndex,
+                        onIndex = { settings.browseIndex = it },
+                        haptics = haptics,
+                    )
+                }
+                row {
+                    SwitchRow(
+                        title = stringResource(R.string.switch_direct),
+                        supporting = stringResource(R.string.direct_help),
+                        checked = settings.direct,
+                        shape = it,
+                        onChange = { on -> settings.direct = on },
+                    )
+                }
+                conditionalRow(visible = settings.direct) {
+                    ContentRow(shape = it) {
+                        AddressListEditor(
+                            state = settings.peers,
+                            problems = validation.peers,
+                            firstRowOverride = problem.on("peers") ?: problem.on("discovery"),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                conditionalRow(visible = settings.direct) {
+                    HeaderRow(it, stringResource(R.string.section_own), stringResource(R.string.own_help))
+                }
+                conditionalRow(visible = settings.direct) {
+                    ContentRow(shape = it) {
+                        AddressListEditor(
+                            state = settings.ownAddresses,
+                            problems = validation.ownAddresses,
+                            firstRowOverride = problem.on("own_addresses"),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+            // Under the section rather than on either switch, because neither is wrong on its own.
+            Folding(visible = validation.noPath) {
+                Text(
+                    text = stringResource(R.string.paths_none),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, top = SECTION_GAP),
                 )
             }
-            conditionalRow(visible = settings.discovery) { shape ->
-                val ms = SettingsRules.snap(Config.BROWSE_STEPS_MS, settings.browseIndex)
-                StepSlider(
-                    shape = shape,
-                    label = stringResource(R.string.browse_label),
-                    valueText = stringResource(R.string.value_ms, ms),
-                    positions = Config.BROWSE_STEPS_MS.size,
-                    index = settings.browseIndex,
-                    onIndex = { settings.browseIndex = it },
-                    haptics = haptics,
-                )
-            }
-            row {
-                SwitchRow(
-                    title = stringResource(R.string.switch_direct),
-                    supporting = stringResource(R.string.direct_help),
-                    checked = settings.direct,
-                    shape = it,
-                    onChange = { on -> settings.direct = on },
-                )
-            }
-            conditionalRow(visible = settings.direct) {
-                ContentRow(shape = it) {
-                    AddressListEditor(
-                        state = settings.peers,
-                        problems = validation.peers,
-                        firstRowOverride = problem.on("peers") ?: problem.on("discovery"),
-                        modifier = Modifier.fillMaxWidth(),
+
+            Section(title = stringResource(R.string.section_limits)) {
+                row { NumberRow(it, R.string.setting_text_kb, settings.textKb, validation.textKb ?: problem.on("max_bytes")) }
+                row { NumberRow(it, R.string.setting_file_mb, settings.fileMb, validation.fileMb ?: problem.on("max_file_bytes")) }
+                row {
+                    NumberRow(
+                        it, R.string.setting_file_mb_local, settings.fileMbLocal,
+                        validation.fileMbLocal ?: problem.on("max_file_bytes_local"),
+                    )
+                }
+                row { shape ->
+                    val threads = SettingsRules.snap(Config.THREAD_STEPS, settings.threadsIndex)
+                    StepSlider(
+                        shape = shape,
+                        label = stringResource(R.string.threads_label),
+                        valueText = threads.toString(),
+                        positions = Config.THREAD_STEPS.size,
+                        index = settings.threadsIndex,
+                        onIndex = { settings.threadsIndex = it },
+                        haptics = haptics,
+                    )
+                }
+                // With the limits because relaying is bounded by the same sizes and costs the same data.
+                row {
+                    SwitchRow(
+                        title = stringResource(R.string.switch_relay_opt_out),
+                        supporting = stringResource(R.string.relay_opt_out_help),
+                        checked = settings.relayOptOut,
+                        shape = it,
+                        onChange = { on -> settings.relayOptOut = on },
                     )
                 }
             }
-            conditionalRow(visible = settings.direct) {
-                HeaderRow(it, stringResource(R.string.section_own), stringResource(R.string.own_help))
-            }
-            conditionalRow(visible = settings.direct) {
-                ContentRow(shape = it) {
-                    AddressListEditor(
-                        state = settings.ownAddresses,
-                        problems = validation.ownAddresses,
-                        firstRowOverride = problem.on("own_addresses"),
-                        modifier = Modifier.fillMaxWidth(),
+
+            Section(title = stringResource(R.string.section_files)) {
+                row {
+                    FieldBlock(it, R.string.setting_path) { name ->
+                        PathField(
+                            state = settings.path,
+                            name = name,
+                            error = validation.path ?: problem.on("files_dir"),
+                        )
+                    }
+                }
+                row {
+                    NumberRow(
+                        it, R.string.setting_keep_hours, settings.keepHours,
+                        validation.keepHours ?: problem.on("keep_hours"),
+                        supporting = R.string.setting_keep_hours_help, placeholder = R.string.keep_hours_none,
+                    )
+                }
+                row {
+                    NumberRow(
+                        it, R.string.setting_keep_mb, settings.keepMb,
+                        validation.keepMb ?: problem.on("keep_max_mb"),
+                        supporting = R.string.setting_keep_mb_help, placeholder = R.string.keep_mb_none,
                     )
                 }
             }
+            Spacer(Modifier.height(PAGE_BOTTOM))
         }
-        // Under the section rather than on either switch, because neither is wrong on its own.
-        Folding(visible = validation.noPath) {
-            Text(
-                text = stringResource(R.string.paths_none),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, top = SECTION_GAP),
-            )
-        }
-
-        Section(title = stringResource(R.string.section_limits)) {
-            row { NumberRow(it, R.string.setting_text_kb, settings.textKb, validation.textKb ?: problem.on("max_bytes")) }
-            row { NumberRow(it, R.string.setting_file_mb, settings.fileMb, validation.fileMb ?: problem.on("max_file_bytes")) }
-            row {
-                NumberRow(
-                    it, R.string.setting_file_mb_local, settings.fileMbLocal,
-                    validation.fileMbLocal ?: problem.on("max_file_bytes_local"),
-                )
-            }
-            row { shape ->
-                val threads = SettingsRules.snap(Config.THREAD_STEPS, settings.threadsIndex)
-                StepSlider(
-                    shape = shape,
-                    label = stringResource(R.string.threads_label),
-                    valueText = threads.toString(),
-                    positions = Config.THREAD_STEPS.size,
-                    index = settings.threadsIndex,
-                    onIndex = { settings.threadsIndex = it },
-                    haptics = haptics,
-                )
-            }
-            // With the limits because relaying is bounded by the same sizes and costs the same data.
-            row {
-                SwitchRow(
-                    title = stringResource(R.string.switch_relay_opt_out),
-                    supporting = stringResource(R.string.relay_opt_out_help),
-                    checked = settings.relayOptOut,
-                    shape = it,
-                    onChange = { on -> settings.relayOptOut = on },
-                )
-            }
-        }
-
-        Section(title = stringResource(R.string.section_files)) {
-            row {
-                FieldBlock(it, R.string.setting_path) { name ->
-                    PathField(
-                        state = settings.path,
-                        name = name,
-                        error = validation.path ?: problem.on("files_dir"),
-                    )
-                }
-            }
-            row {
-                NumberRow(
-                    it, R.string.setting_keep_hours, settings.keepHours,
-                    validation.keepHours ?: problem.on("keep_hours"),
-                    supporting = R.string.setting_keep_hours_help, placeholder = R.string.keep_hours_none,
-                )
-            }
-            row {
-                NumberRow(
-                    it, R.string.setting_keep_mb, settings.keepMb,
-                    validation.keepMb ?: problem.on("keep_max_mb"),
-                    supporting = R.string.setting_keep_mb_help, placeholder = R.string.keep_mb_none,
-                )
-            }
-        }
-        Spacer(Modifier.height(PAGE_BOTTOM))
     }
 
     if (confirmReplace) {
@@ -592,7 +598,8 @@ private fun NumberRow(
                 },
                 modifier = Modifier
                     .size(NUMBER_FIELD_WIDTH, NUMBER_FIELD_HEIGHT)
-                    .semantics { contentDescription = name },
+                    .semantics { contentDescription = name }
+                    .reportsFocus(),
             )
         },
     ) {
@@ -645,7 +652,8 @@ private fun PathField(state: TextFieldState, name: String, error: ConfigProblem?
         inputTransformation = NoLineBreaks,
         modifier = Modifier
             .fillMaxWidth()
-            .semantics { contentDescription = name },
+            .semantics { contentDescription = name }
+            .reportsFocus(),
     )
 }
 
@@ -686,7 +694,8 @@ private fun PskField(state: TextFieldState, name: String, error: ConfigProblem?,
         },
         modifier = Modifier
             .fillMaxWidth()
-            .semantics { contentDescription = name },
+            .semantics { contentDescription = name }
+            .reportsFocus(),
     )
 }
 
@@ -710,14 +719,6 @@ private val NUMBER_FIELD_INSET = 12.dp
 private val NUMBER_ROW_PADDING = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
 
 private val SETTING_ICON_SIZE = 40.dp
-
-/**
- * A slider row's padding, less at the bottom than a row's 16dp. The slider stands 48dp tall for its
- * touch target around a 16dp track, so its own 16dp of empty space under the track adds to the
- * row's, and with the full padding the track sits twice as far from the row's bottom edge as the
- * label does from its top.
- */
-private val SLIDER_ROW_PADDING = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 4.dp)
 
 /**
  * A slider over an index into a table of unevenly spaced steps, as a row: the label names the
@@ -745,7 +746,7 @@ private fun StepSlider(
         if ((state.value * last).roundToInt() != index) state.value = index / last
     }
     val current by rememberUpdatedState(index)
-    ContentRow(shape = shape, contentPadding = SLIDER_ROW_PADDING) {
+    ContentRow(shape = shape, contentPadding = ROW_PADDING) {
         Column(Modifier.fillMaxWidth()) {
             // The setting's name at the start, its value at the end in the accent colour, the way
             // system settings show a slider's current value.
