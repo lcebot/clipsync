@@ -124,7 +124,7 @@ import kotlin.math.roundToInt
  * it finds the others, what it moves and where it keeps it.
  */
 @Composable
-fun SettingsPage(
+internal fun SettingsPage(
     settings: SettingsState,
     validation: Validation,
     battery: StatusUi.Battery,
@@ -348,13 +348,15 @@ fun SettingsPage(
             row {
                 NumberRow(
                     it, R.string.setting_keep_hours, settings.keepHours,
-                    validation.keepHours ?: problem.on("keep_hours"), supporting = R.string.setting_keep_hours_help,
+                    validation.keepHours ?: problem.on("keep_hours"),
+                    supporting = R.string.setting_keep_hours_help, placeholder = R.string.keep_hours_none,
                 )
             }
             row {
                 NumberRow(
                     it, R.string.setting_keep_mb, settings.keepMb,
-                    validation.keepMb ?: problem.on("keep_max_mb"), supporting = R.string.setting_keep_mb_help,
+                    validation.keepMb ?: problem.on("keep_max_mb"),
+                    supporting = R.string.setting_keep_mb_help, placeholder = R.string.keep_mb_none,
                 )
             }
         }
@@ -555,7 +557,9 @@ private fun SettingIcon(@DrawableRes icon: Int, iconSize: Dp) {
 /**
  * A short number as a row: the setting's name, and a narrow outlined field at the end holding just
  * the value, right-aligned in tabular figures so values line up down the page. A [supporting] line
- * under the name says what a special value means, and a refused value says why in its place.
+ * under the name says what a special value means, and a refused value says why in its place. An
+ * empty field that means something shows it as its [placeholder], so the value reads in the field
+ * whether or not a number is in it.
  */
 @Composable
 private fun NumberRow(
@@ -564,6 +568,7 @@ private fun NumberRow(
     state: TextFieldState,
     error: ConfigProblem?,
     @StringRes supporting: Int? = null,
+    @StringRes placeholder: Int? = null,
 ) {
     val name = stringResource(title)
     val note = error?.let { problemText(it) } ?: supporting?.let { stringResource(it) }
@@ -582,6 +587,9 @@ private fun NumberRow(
                 textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.End, fontFeatureSettings = "tnum"),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                 contentPadding = OutlinedTextFieldDefaults.contentPaddingWithoutLabel(top = NUMBER_FIELD_INSET, bottom = NUMBER_FIELD_INSET),
+                placeholder = placeholder?.let { id ->
+                    { Text(stringResource(id), textAlign = TextAlign.End, maxLines = 1, modifier = Modifier.fillMaxWidth()) }
+                },
                 modifier = Modifier
                     .size(NUMBER_FIELD_WIDTH, NUMBER_FIELD_HEIGHT)
                     .semantics { contentDescription = name },

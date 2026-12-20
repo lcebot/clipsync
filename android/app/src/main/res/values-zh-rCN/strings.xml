@@ -58,9 +58,11 @@
     <string name="problem_not_folder">请指定 Download/ 或 Documents/ 中的文件夹</string>
     <string name="problem_download_documents">需要位于 Download/ 或 Documents/ 下</string>
     <string name="setting_keep_hours">保留时长（小时）</string>
-    <string name="setting_keep_hours_help">0 为永久</string>
+    <string name="setting_keep_hours_help">留空为永久</string>
+    <string name="keep_hours_none">永久</string>
     <string name="setting_keep_mb">容量上限（MB）</string>
-    <string name="setting_keep_mb_help">0 为不限</string>
+    <string name="setting_keep_mb_help">留空为不限</string>
+    <string name="keep_mb_none">不限</string>
     <string name="log_copy">复制</string>
     <string name="log_clear">清空</string>
     <string name="state_stopped">已停止</string>

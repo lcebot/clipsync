@@ -113,12 +113,16 @@
     <string name="problem_internal_storage">Must be on internal storage (%1$s/…)</string>
     <string name="problem_not_folder">Name a folder inside Download/ or Documents/</string>
     <string name="problem_download_documents">Must be inside Download/ or Documents/</string>
-    <!-- The unit stays with the name and what 0 means goes to the supporting line, so a narrow
+    <!-- The unit stays with the name and what an empty field means goes to the supporting line, so a narrow
          screen never breaks the name in the middle of the parentheses. -->
     <string name="setting_keep_hours">Retention period (hours)</string>
-    <string name="setting_keep_hours_help">0 means forever</string>
+    <string name="setting_keep_hours_help">Leave blank to keep files forever</string>
+    <!-- Shown greyed in the empty field, which is how "no limit" is written. Short: the field
+         holds about seven digits. -->
+    <string name="keep_hours_none">Forever</string>
     <string name="setting_keep_mb">Maximum size (MB)</string>
-    <string name="setting_keep_mb_help">0 means unlimited</string>
+    <string name="setting_keep_mb_help">Leave blank for no limit</string>
+    <string name="keep_mb_none">No limit</string>
 
     <!-- log page actions, icon buttons named for screen readers and tooltips -->
     <string name="log_copy">Copy</string>

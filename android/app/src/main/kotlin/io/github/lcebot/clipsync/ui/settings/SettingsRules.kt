@@ -95,8 +95,8 @@ object SettingsRules {
             fileMb = (longOf(p, "max_file_bytes", 10_485_760) / MIB).toString(),
             fileMbLocal = (longOf(p, "max_file_bytes_local", 104_857_600) / MIB).toString(),
             path = p.getProperty("files_dir", Config.DEFAULT_FILES_DIR),
-            keepHours = longOf(p, "keep_hours", 2).toString(),
-            keepMb = longOf(p, "keep_max_mb", 256).toString(),
+            keepHours = unlimitedAsBlank(longOf(p, "keep_hours", 2)),
+            keepMb = unlimitedAsBlank(longOf(p, "keep_max_mb", 256)),
             threadsIndex = indexOf(Config.THREAD_STEPS, threads),
             browseIndex = indexOf(Config.BROWSE_STEPS_MS, browse),
         )
@@ -133,8 +133,8 @@ object SettingsRules {
         p.setProperty("max_file_bytes", scaled(v.fileMb, MIB))
         p.setProperty("max_file_bytes_local", scaled(v.fileMbLocal, MIB))
         p.setProperty("files_dir", v.path)
-        p.setProperty("keep_hours", v.keepHours)
-        p.setProperty("keep_max_mb", v.keepMb)
+        p.setProperty("keep_hours", blankAsUnlimited(v.keepHours))
+        p.setProperty("keep_max_mb", blankAsUnlimited(v.keepMb))
         return p
     }
 
@@ -151,8 +151,8 @@ object SettingsRules {
             fileMb = Config.checkRange(v.fileMb, 1, 4096, "MB"),
             fileMbLocal = Config.checkRange(v.fileMbLocal, 1, 4096, "MB"),
             path = Config.checkPath(v.path),
-            keepHours = Config.checkRange(v.keepHours, 0, 8760, "h"),
-            keepMb = Config.checkRange(v.keepMb, 0, 1024L * 1024L, "MB"),
+            keepHours = checkOptionalLimit(v.keepHours, 8760, "h"),
+            keepMb = checkOptionalLimit(v.keepMb, 1024L * 1024L, "MB"),
             peers = peers,
             ownAddresses = own,
             noPath = !v.discovery && !v.direct,
@@ -178,6 +178,20 @@ object SettingsRules {
     /** A count of units in bytes; anything that is not a number is passed through for the check to name. */
     private fun scaled(s: String, unit: Long): String =
         s.trim().toLongOrNull()?.let { (it * unit).toString() } ?: s
+
+    /**
+     * The retention limits have no limit at 0 in the file, which the form shows as an empty field: a
+     * 0 typed into "maximum size" reads as keeping nothing just as well as keeping everything, and an
+     * empty field has only the one reading. The file keeps its 0, which every other reader of it
+     * understands.
+     */
+    private fun unlimitedAsBlank(v: Long): String = if (v == 0L) "" else v.toString()
+
+    private fun blankAsUnlimited(s: String): String = if (s.isBlank()) "0" else s
+
+    /** Empty for no limit, or a limit of at least 1, so no limit has one way to be written. */
+    private fun checkOptionalLimit(s: String, max: Long, unit: String): ConfigProblem? =
+        if (s.isBlank()) null else Config.checkRange(s, 1, max, unit)
 
     private fun longOf(p: Properties, key: String, default: Long): Long =
         p.getProperty(key, default.toString()).trim().toLongOrNull() ?: default
