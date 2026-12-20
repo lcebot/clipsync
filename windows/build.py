@@ -72,17 +72,6 @@ def main():
     shutil.rmtree(DIST, ignore_errors=True)
     os.replace(os.path.join(OUT, "launcher.dist"), DIST)
 
-    # GNU strip from MinGW, which the GitHub Windows runners carry on PATH. A machine without it
-    # still gets a working build, just a larger one, so its absence is reported rather than fatal.
-    strip = shutil.which("strip")
-    exe = os.path.join(DIST, EXE)
-    if strip:
-        before = os.path.getsize(exe)
-        subprocess.run([strip, exe], check=True)
-        print("strip: {} -> {} bytes".format(before, os.path.getsize(exe)))
-    else:
-        print("strip: not on PATH, {} left as built".format(EXE))
-
     for name in ("install.ps1", "uninstall.ps1"):
         shutil.copy2(os.path.join(HERE, name), DIST)
     print("{}: {:.1f} MB".format(DIST, folder_size(DIST) / 1e6))

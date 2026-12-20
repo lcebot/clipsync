@@ -166,11 +166,6 @@ jobs:
           python -m pip install --disable-pip-version-check -U nuitka
           python -m nuitka --version | head -n1
 
-      # build.py treats a missing strip as a local convenience; here it would be a silent size
-      # regression, so it fails instead.
-      - name: check strip
-        run: strip --version | head -n1
-
       # Four jobs for the four cores of the runner; the LTO link is the step that needs the memory.
       - name: build
         env:
