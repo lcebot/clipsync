@@ -96,6 +96,14 @@ android {
     buildFeatures {
         compose = true
     }
+
+    // The one native library, Compose's graphics-path, ships already stripped, so there is nothing
+    // left to strip.
+    packaging {
+        jniLibs {
+            keepDebugSymbols += "**/*.so"
+        }
+    }
 }
 
 dependencies {

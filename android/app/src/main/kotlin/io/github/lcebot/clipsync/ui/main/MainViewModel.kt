@@ -140,7 +140,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun say(message: UiMessage) {
-        messageChannel.trySend(message)
+        val _ = messageChannel.trySend(message)
     }
 
     /** Whether the first-run choice should be offered: without a key, nothing else works at all. */

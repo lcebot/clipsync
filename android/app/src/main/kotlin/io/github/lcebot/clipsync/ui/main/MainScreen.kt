@@ -148,7 +148,9 @@ fun MainScreen(
         val bar = topBar.state
         // The limit is only known once the bar has been measured; before that it is a sentinel, and
         // animating to it would fling the bar out of existence.
-        if (tab == Tab.LOG) snapshotFlow { bar.heightOffsetLimit }.first { it > -Float.MAX_VALUE }
+        if (tab == Tab.LOG) {
+            val _ = snapshotFlow { bar.heightOffsetLimit }.first { it > -Float.MAX_VALUE }
+        }
         val target = when {
             tab == Tab.LOG -> bar.heightOffsetLimit
             settingsScroll.value == 0 -> 0f

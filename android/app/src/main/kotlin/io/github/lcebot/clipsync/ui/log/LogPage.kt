@@ -55,13 +55,13 @@ fun LogPage(state: LogState, listState: LazyListState, contentPadding: PaddingVa
             // Arriving at the page means arriving at the newest line.
             var follow = true
             val wake = Channel<Unit>(Channel.CONFLATED)
-            val listener = Logger.Listener { wake.trySend(Unit) }
+            val listener = Logger.Listener { val _ = wake.trySend(Unit) }
             Logger.addListener(listener)
             try {
                 launch {
                     while (true) {
                         withContext(Dispatchers.IO) { Logger.refresh() }
-                        wake.trySend(Unit)
+                        val _ = wake.trySend(Unit)
                         delay(POLL_MS)
                     }
                 }

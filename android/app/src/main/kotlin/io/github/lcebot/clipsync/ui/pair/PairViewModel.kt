@@ -54,7 +54,7 @@ class PairViewModel(app: Application) : AndroidViewModel(app) {
         val c = _session.value ?: return
         _session.value = null
         c.close()
-        eventChannel.trySend(PairEvent.CLOSED)
+        val _ = eventChannel.trySend(PairEvent.CLOSED)
     }
 
     override fun onCleared() {
@@ -67,7 +67,7 @@ class PairViewModel(app: Application) : AndroidViewModel(app) {
         val c = PairController(getApplication(), viewModelScope, object : PairController.Events {
             override fun keyChanged() {
                 this@PairViewModel.keyChanged = true
-                eventChannel.trySend(PairEvent.KEY_CHANGED)
+                val _ = eventChannel.trySend(PairEvent.KEY_CHANGED)
             }
         })
         _session.value = c

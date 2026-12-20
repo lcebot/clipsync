@@ -177,10 +177,10 @@ private fun PairOutcomeHaptics(ui: PairUi) {
             is PairUi.Finished -> when {
                 !ui.offering -> haptics.confirm()
                 (previous as? PairUi.Offering)?.given.isNullOrEmpty() -> haptics.reject()
+                else -> Unit
             }
             else -> Unit
         }
-        Unit
     }
 }
 

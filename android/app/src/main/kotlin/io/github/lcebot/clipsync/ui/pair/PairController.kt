@@ -215,14 +215,14 @@ class PairController(
             _ask.value = ask
         }
         val yes = runBlocking { withTimeoutOrNull(PairProvider.ASK_TIMEOUT_MS) { ask.answer.await() } } ?: false
-        _ask.compareAndSet(ask, null)
+        val _ = _ask.compareAndSet(ask, null)
         return yes
     }
 
     /** The user's answer to the question on screen. Dismissing the dialog is a no. */
     fun answer(ask: PairAsk, yes: Boolean) {
         ask.answer.complete(yes)
-        _ask.compareAndSet(ask, null)
+        val _ = _ask.compareAndSet(ask, null)
     }
 
     // ------------------------------------------------------------------ joining

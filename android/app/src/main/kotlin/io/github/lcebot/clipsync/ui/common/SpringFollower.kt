@@ -287,7 +287,9 @@ internal class FollowerLoop(private val followers: () -> Iterable<SpringFollower
 
     /** Has the loop step its followers from the next frame on, when [moving] says one is on its way. */
     fun wake(moving: Boolean) {
-        if (moving) needed.trySend(Unit)
+        if (moving) {
+            val _ = needed.trySend(Unit)
+        }
     }
 
     /** Steps every follower once a frame while any of them is on its way, until cancelled. */

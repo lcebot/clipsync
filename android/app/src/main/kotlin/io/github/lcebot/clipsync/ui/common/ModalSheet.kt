@@ -49,7 +49,7 @@ internal class SheetCloser(
         if (closing || finished) return
         closing = true
         // A drag that catches the sheet as it goes keeps it open, and the next close slides it again.
-        scope.launch { state.hide() }.invokeOnCompletion {
+        val _ = scope.launch { state.hide() }.invokeOnCompletion {
             if (state.isVisible) closing = false else finish()
         }
     }

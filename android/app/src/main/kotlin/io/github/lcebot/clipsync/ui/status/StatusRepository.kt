@@ -55,7 +55,7 @@ class StatusRepository(context: Context) {
     private fun fileChanges(): Flow<Unit> = callbackFlow {
         // Held by this scope until awaitClose: an unreferenced FileObserver is collected and stops
         // delivering without any error.
-        val watch = Status.watch(app) { trySend(Unit) }
+        val watch = Status.watch(app) { val _ = trySend(Unit) }
         watch.startWatching()
         awaitClose { watch.stopWatching() }
     }
