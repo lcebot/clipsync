@@ -49,7 +49,7 @@ class StatusRepository(context: Context) {
     fun read(): StatusUi {
         val snapshot = Status.read(app)
         val exempt = power?.isIgnoringBatteryOptimizations(app.packageName) == true
-        return StatusRules.toUi(snapshot, snapshot.alive(), exempt)
+        return StatusRules.toUi(snapshot, snapshot.alive(), exempt, LocalNetwork.granted(app))
     }
 
     private fun fileChanges(): Flow<Unit> = callbackFlow {

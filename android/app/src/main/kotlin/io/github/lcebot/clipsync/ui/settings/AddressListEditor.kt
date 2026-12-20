@@ -2,11 +2,16 @@
 
 package io.github.lcebot.clipsync.ui.settings
 
-import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
@@ -17,21 +22,26 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.IntSize
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
 import io.github.lcebot.clipsync.ui.common.NoLineBreaks
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
-import io.github.lcebot.clipsync.ui.theme.Dimens
 
 /**
  * An editable list of addresses: one field per row, a remove control on each, an add button below.
@@ -40,6 +50,10 @@ import io.github.lcebot.clipsync.ui.theme.Dimens
  * else. The last row has none: zero addresses is what the list's switch is for. Each row's label is
  * numbered, because several identical-looking fields give a screen reader nothing else to tell them
  * apart by.
+ *
+ * A row and the gap under it open and close together, on the springs a section's conditional rows
+ * use, so the rows below move once and the gap never lingers around nothing. A removed row stays in
+ * the list until it has closed, and is no longer counted as one that may go.
  *
  * @param problems one entry per row, from the same validation pass as the rest of the form
  * @param firstRowOverride a save the file refused, shown on the first row when it has no problem of
@@ -54,41 +68,74 @@ fun AddressListEditor(
 ) {
     val haptics = rememberHaptics()
     val switchName = stringResource(R.string.switch_direct)
-    Column(
-        verticalArrangement = Arrangement.spacedBy(Dimens.SpacingField),
-        modifier = modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
-    ) {
+    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<IntSize>()
+    // Rows shown when the editor appears are simply there; only rows added later open.
+    val initial = remember(state) { state.rows.map { it.id }.toSet() }
+    val leaving = remember(state) { mutableStateListOf<Long>() }
+    val removable = state.removable && state.rows.size - leaving.size > 1
+    Column(modifier) {
         state.rows.forEachIndexed { i, row ->
             key(row.id) {
+                val shown = remember { MutableTransitionState(row.id in initial) }
+                shown.targetState = row.id !in leaving
+                // Taken out of the list once it has closed, not before, so it can close in place.
+                LaunchedEffect(shown.isIdle, shown.currentState) {
+                    if (shown.isIdle && !shown.currentState) {
+                        state.remove(row)
+                        leaving.remove(row.id)
+                    }
+                }
                 val problem = problems.getOrNull(i)?.let { text(it, switchName) }
                     ?: firstRowOverride.takeIf { i == 0 }
-                TextField(
-                    state = row.field,
-                    enabled = state.enabled,
-                    label = { Text(stringResource(R.string.hint_peer, i + 1)) },
-                    isError = problem != null,
-                    supportingText = problem?.let { { Text(it) } },
-                    trailingIcon = if (state.removable) {
-                        {
-                            IconButton(onClick = haptics.ticking { state.remove(row) }) {
-                                Icon(painterResource(R.drawable.ic_remove), contentDescription = stringResource(R.string.peer_remove))
-                            }
-                        }
-                    } else null,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next, autoCorrectEnabled = false),
-                    // A long host name wraps instead of scrolling out of sight; line breaks never
-                    // get into it.
-                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
-                    inputTransformation = NoLineBreaks,
-                    shape = TextFieldDefaults.roundedShape,
-                    colors = TextFieldDefaults.tonalColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                AnimatedVisibility(
+                    visibleState = shown,
+                    enter = fadeIn(effects) + expandVertically(spatial),
+                    exit = fadeOut(effects) + shrinkVertically(spatial),
+                ) {
+                    Column {
+                        TextField(
+                            state = row.field,
+                            enabled = state.enabled,
+                            label = { Text(stringResource(R.string.hint_peer, i + 1)) },
+                            isError = problem != null,
+                            supportingText = problem?.let { { Text(it) } },
+                            trailingIcon = if (removable || row.id in leaving) {
+                                {
+                                    IconButton(
+                                        onClick = {
+                                            if (row.id !in leaving) {
+                                                haptics.tap()
+                                                leaving.add(row.id)
+                                            }
+                                        },
+                                        shapes = IconButtonDefaults.shapes(),
+                                    ) {
+                                        Icon(painterResource(R.drawable.ic_remove), contentDescription = stringResource(R.string.peer_remove))
+                                    }
+                                }
+                            } else null,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next, autoCorrectEnabled = false),
+                            // A long host name wraps instead of scrolling out of sight; line breaks
+                            // never get into it.
+                            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
+                            inputTransformation = NoLineBreaks,
+                            shape = TextFieldDefaults.roundedShape,
+                            colors = TextFieldDefaults.tonalColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(CONTROL_GAP))
+                    }
+                }
             }
         }
         FilledTonalButton(
-            onClick = haptics.ticking { state.add() },
+            onClick = {
+                haptics.tap()
+                state.add()
+            },
             enabled = state.enabled,
+            shapes = ButtonDefaults.shapes(),
             contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
         ) {
             Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))

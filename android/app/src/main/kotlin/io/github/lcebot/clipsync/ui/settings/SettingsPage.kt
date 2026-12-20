@@ -2,18 +2,18 @@
 
 package io.github.lcebot.clipsync.ui.settings
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,18 +29,18 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SecureTextField
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
@@ -58,49 +58,61 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.clipsync.Config
 import io.github.lcebot.clipsync.Crypto
 import io.github.lcebot.clipsync.R
-import io.github.lcebot.clipsync.ui.common.ContentItem
-import io.github.lcebot.clipsync.ui.common.Group
+import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
+import io.github.lcebot.clipsync.ui.common.ContentRow
+import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
 import io.github.lcebot.clipsync.ui.common.Haptics
+import io.github.lcebot.clipsync.ui.common.LIST_TEXT_INSET
 import io.github.lcebot.clipsync.ui.common.NoLineBreaks
+import io.github.lcebot.clipsync.ui.common.PAGE_BOTTOM
+import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
+import io.github.lcebot.clipsync.ui.common.PAGE_TOP
+import io.github.lcebot.clipsync.ui.common.ROW_PADDING
+import io.github.lcebot.clipsync.ui.common.SECTION_GAP
+import io.github.lcebot.clipsync.ui.common.SECTION_TOP
+import io.github.lcebot.clipsync.ui.common.Section
 import io.github.lcebot.clipsync.ui.common.SliderGrabHaptics
-import io.github.lcebot.clipsync.ui.common.SwitchItem
+import io.github.lcebot.clipsync.ui.common.SwitchRow
+import io.github.lcebot.clipsync.ui.common.TonedAlertDialog
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
+import io.github.lcebot.clipsync.ui.common.segmentColors
+import io.github.lcebot.clipsync.ui.common.segmentShape
 import io.github.lcebot.clipsync.ui.status.StatusUi
-import io.github.lcebot.clipsync.ui.theme.Dimens
 import kotlinx.coroutines.flow.drop
 import kotlin.math.roundToInt
 
 /**
- * The Settings page: every field of the config file, validated on every keystroke.
- *
- * Laid out as expressive list groups: each group is one rounded block of rows, so where a group
- * ends and the next begins is visible without dividers. A switch is the first row of the group it
- * governs, and the rows it reveals join that same block, so the switch and what it controls read as
- * one thing.
+ * The Settings page and the app's home: every field of the config file, validated on every
+ * keystroke. ClipSync is set up once and then runs in the background, so what keeps it from syncing
+ * comes first, as notices with their fix, and the sections follow in the order a setup goes: how
+ * this device is reached and trusted, how it finds the others, what it moves and where it keeps it.
  */
 @Composable
 fun SettingsPage(
     settings: SettingsState,
     validation: Validation,
     battery: StatusUi.Battery,
+    lanBlocked: Boolean,
     scroll: ScrollState,
     contentPadding: PaddingValues,
     onBatteryFix: () -> Unit,
+    onLocalNetworkFix: () -> Unit,
     onPair: () -> Unit,
     onSetup: () -> Unit,
 ) {
@@ -116,26 +128,57 @@ fun SettingsPage(
     // An error inside a collapsed group is an error nobody can act on, so it opens the group.
     LaunchedEffect(validation.ownHasError) { settings.reveal(validation) }
 
-    // No arranged spacing: each block carries its own gap above it, so a block that folds away takes
-    // its gap with it inside the same animation instead of dropping it at the end.
+    // No arranged spacing: each block carries its own gap, so a block that folds away takes its gap
+    // with it inside the same animation instead of dropping it at the end.
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scroll)
             .padding(contentPadding)
-            .padding(horizontal = Dimens.PageGutter),
+            .padding(start = PAGE_SIDE, end = PAGE_SIDE, top = PAGE_TOP),
     ) {
-        Hideable(visible = battery != StatusUi.Battery.HIDDEN) {
-            BatteryNotice(battery, onBatteryFix, haptics)
+        Notice(visible = lanBlocked) {
+            NoticeRow(
+                title = stringResource(R.string.settings_lan_title),
+                detail = stringResource(R.string.settings_lan_blocked),
+                look = NoticeLook.PROBLEM,
+                action = R.string.settings_lan_allow,
+                onAction = onLocalNetworkFix,
+            )
+        }
+        Notice(visible = battery != StatusUi.Battery.HIDDEN) {
+            // The last state shown stays while the notice leaves, so it does not change on its way out.
+            val last = remember { arrayOf(battery) }
+            if (battery != StatusUi.Battery.HIDDEN) last[0] = battery
+            val shown = last[0]
+            val frozen = shown == StatusUi.Battery.STILL_FROZEN
+            NoticeRow(
+                title = stringResource(R.string.settings_battery_title),
+                detail = stringResource(if (frozen) R.string.battery_still_frozen else R.string.battery_on),
+                // Exempt already, yet still frozen: nothing here can fix it, and the text says what
+                // to change in the ROM's own settings instead.
+                look = if (frozen) NoticeLook.PROBLEM else NoticeLook.ATTENTION,
+                action = if (frozen) null else R.string.battery_allow,
+                onAction = onBatteryFix,
+            )
         }
 
-        // Port and key first: "who we are", then "how we find each other". The key's own actions
-        // (a fresh random key, show or hide) live in its field; the ways to hand it to another
-        // device close the group.
-        Group(title = stringResource(R.string.section_connection), modifier = Modifier.padding(top = TitledGroupGap)) {
-            item { FieldItem(it) { NumberField(settings.port, R.string.hint_port, validation.port ?: problem.on("port")) } }
-            item {
-                FieldItem(it) {
+        // How this device is reached and trusted: its port and the names others dial, then the key,
+        // then the ways to hand the key to another device, which close the section.
+        Section(title = stringResource(R.string.section_connection), first = true) {
+            row { FieldRow(it) { NumberField(settings.port, R.string.hint_port, validation.port ?: problem.on("port")) } }
+            row { OwnAddressesHeader(settings, validation, it, haptics) }
+            conditionalRow(visible = settings.ownExpanded) {
+                FieldRow(it) {
+                    AddressListEditor(
+                        state = settings.ownAddresses,
+                        problems = validation.ownAddresses,
+                        firstRowOverride = problem.on("own_addresses"),
+                    )
+                }
+            }
+            row {
+                FieldRow(it) {
                     PskField(
                         state = settings.psk,
                         error = validation.psk ?: problem.on("psk"),
@@ -148,12 +191,12 @@ fun SettingsPage(
                     )
                 }
             }
-            item {
-                SwitchItem(
-                    shapes = it,
+            row {
+                SwitchRow(
                     title = stringResource(R.string.psk_rotate),
                     checked = settings.pskRotate,
-                    onCheckedChange = { on ->
+                    shape = it,
+                    onChange = { on ->
                         settings.pskRotate = on
                         // Said once, when it is turned on: how often, who is still let in, and the
                         // one bad outcome.
@@ -161,23 +204,20 @@ fun SettingsPage(
                     },
                 )
             }
-            // The two ways to get this key onto another device, as a pair of buttons at the foot of
-            // the key's group: pairing is the one almost everyone wants, so it carries the tone.
-            item {
-                ContentItem(it) {
-                    // Stacked at full width rather than side by side: two labels of this length do not
-                    // fit half a phone, and a label wrapped onto two lines inside a pill no longer
-                    // reads as a button. Icons as well as labels, because a label alone in a tinted
-                    // pill reads as a toggle.
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            row {
+                // Stacked at full width rather than side by side: two labels of this length do not
+                // fit half a phone, and a label wrapped onto two lines inside a pill no longer reads
+                // as a button. Pairing is the way almost everyone wants, so it carries the tone.
+                FieldRow(it) {
+                    Column(verticalArrangement = Arrangement.spacedBy(CONTROL_GAP), modifier = Modifier.fillMaxWidth()) {
                         FilledTonalButton(
-                            onClick = haptics.ticking(onPair),
+                            onClick = { haptics.tap(); onPair() },
                             shapes = ButtonDefaults.shapes(),
                             contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
                             modifier = Modifier.fillMaxWidth(),
                         ) { IconLabel(R.drawable.ic_pair, stringResource(R.string.pair_button)) }
                         OutlinedButton(
-                            onClick = haptics.ticking(onSetup),
+                            onClick = { haptics.tap(); onSetup() },
                             shapes = ButtonDefaults.shapes(),
                             contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
                             modifier = Modifier.fillMaxWidth(),
@@ -187,23 +227,21 @@ fun SettingsPage(
             }
         }
 
-        OwnAddresses(settings, validation, problem.on("own_addresses"), haptics, Modifier.padding(top = GroupGap))
-
         // Named for HOW a peer is found, not for the route to it: a listed address is very often a
         // LAN address too. Named that way, neither switch needs a supporting line.
-        Group(modifier = Modifier.padding(top = GroupGap)) {
-            item {
-                SwitchItem(
-                    shapes = it,
+        Section(title = stringResource(R.string.settings_section_finding)) {
+            row {
+                SwitchRow(
                     title = stringResource(R.string.switch_discovery),
                     checked = settings.discovery,
-                    onCheckedChange = { settings.discovery = it },
+                    shape = it,
+                    onChange = { on -> settings.discovery = on },
                 )
             }
-            if (settings.discovery) item { shapes ->
+            conditionalRow(visible = settings.discovery) { shape ->
                 val ms = SettingsRules.snap(Config.BROWSE_STEPS_MS, settings.browseIndex)
                 StepSlider(
-                    shapes = shapes,
+                    shape = shape,
                     label = stringResource(R.string.browse_label),
                     valueText = stringResource(R.string.value_ms, ms),
                     positions = Config.BROWSE_STEPS_MS.size,
@@ -212,19 +250,16 @@ fun SettingsPage(
                     haptics = haptics,
                 )
             }
-        }
-
-        Group(modifier = Modifier.padding(top = GroupGap)) {
-            item {
-                SwitchItem(
-                    shapes = it,
+            row {
+                SwitchRow(
                     title = stringResource(R.string.switch_direct),
                     checked = settings.direct,
-                    onCheckedChange = { settings.direct = it },
+                    shape = it,
+                    onChange = { on -> settings.direct = on },
                 )
             }
-            if (settings.direct) item {
-                FieldItem(it) {
+            conditionalRow(visible = settings.direct) {
+                FieldRow(it) {
                     AddressListEditor(
                         state = settings.peers,
                         problems = validation.peers,
@@ -233,21 +268,21 @@ fun SettingsPage(
                 }
             }
         }
-        // Under the pair rather than on either switch, because neither is wrong on its own.
-        Hideable(visible = validation.noPath) {
+        // Under the two switches rather than on either, because neither is wrong on its own.
+        Folding(visible = validation.noPath) {
             Text(
                 text = stringResource(R.string.paths_none),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                modifier = Modifier.padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, top = SECTION_GAP),
             )
         }
 
-        Group(title = stringResource(R.string.section_limits), modifier = Modifier.padding(top = TitledGroupGap)) {
-            item { FieldItem(it) { NumberField(settings.textKb, R.string.hint_text_kb, validation.textKb ?: problem.on("max_bytes")) } }
-            item {
-                FieldItem(it) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(Dimens.SpacingField)) {
+        Section(title = stringResource(R.string.section_limits)) {
+            row { FieldRow(it) { NumberField(settings.textKb, R.string.hint_text_kb, validation.textKb ?: problem.on("max_bytes")) } }
+            row {
+                FieldRow(it) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(CONTROL_GAP)) {
                         NumberField(
                             settings.fileMb, R.string.hint_file_mb, validation.fileMb ?: problem.on("max_file_bytes"),
                             Modifier.weight(1f),
@@ -260,10 +295,10 @@ fun SettingsPage(
                     }
                 }
             }
-            item { shapes ->
+            row { shape ->
                 val threads = SettingsRules.snap(Config.THREAD_STEPS, settings.threadsIndex)
                 StepSlider(
-                    shapes = shapes,
+                    shape = shape,
                     label = stringResource(R.string.threads_label),
                     valueText = threads.toString(),
                     positions = Config.THREAD_STEPS.size,
@@ -273,20 +308,20 @@ fun SettingsPage(
                 )
             }
             // With the limits because relaying is bounded by the same sizes and costs the same data.
-            item {
-                SwitchItem(
-                    shapes = it,
+            row {
+                SwitchRow(
                     title = stringResource(R.string.switch_relay_opt_out),
                     supporting = stringResource(R.string.relay_opt_out_help),
                     checked = settings.relayOptOut,
-                    onCheckedChange = { settings.relayOptOut = it },
+                    shape = it,
+                    onChange = { on -> settings.relayOptOut = on },
                 )
             }
         }
 
-        Group(title = stringResource(R.string.section_files), modifier = Modifier.padding(top = TitledGroupGap)) {
-            item {
-                FieldItem(it) {
+        Section(title = stringResource(R.string.section_files)) {
+            row {
+                FieldRow(it) {
                     SettingsField(
                         state = settings.path,
                         label = R.string.hint_path,
@@ -297,37 +332,49 @@ fun SettingsPage(
                     )
                 }
             }
-            item { FieldItem(it) { NumberField(settings.keepHours, R.string.hint_keep_hours, validation.keepHours ?: problem.on("keep_hours")) } }
-            item { FieldItem(it) { NumberField(settings.keepMb, R.string.hint_keep_mb, validation.keepMb ?: problem.on("keep_max_mb")) } }
+            row { FieldRow(it) { NumberField(settings.keepHours, R.string.hint_keep_hours, validation.keepHours ?: problem.on("keep_hours")) } }
+            row { FieldRow(it) { NumberField(settings.keepMb, R.string.hint_keep_mb, validation.keepMb ?: problem.on("keep_max_mb")) } }
         }
         // Clears the floating actions, so the last field can be scrolled out from under them.
-        Spacer(Modifier.height(FAB_CLEARANCE))
+        Spacer(Modifier.height(FAB_CLEARANCE + PAGE_BOTTOM))
     }
 
     if (confirmReplace) {
-        AlertDialog(
+        TonedAlertDialog(
             onDismissRequest = { confirmReplace = false },
-            icon = { Icon(painterResource(R.drawable.ic_dice), contentDescription = null) },
-            title = { Text(stringResource(R.string.psk_replace_title)) },
-            text = { Text(stringResource(R.string.psk_replace_body)) },
+            icon = R.drawable.ic_dice,
+            title = stringResource(R.string.psk_replace_title),
+            body = stringResource(R.string.settings_psk_replace_body),
             confirmButton = {
-                TextButton(onClick = {
-                    confirmReplace = false
-                    settings.newPsk()
-                }) { Text(stringResource(R.string.psk_replace_ok)) }
+                TextButton(
+                    onClick = {
+                        haptics.tap()
+                        confirmReplace = false
+                        settings.newPsk()
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                ) { Text(stringResource(R.string.psk_replace_ok)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmReplace = false }) { Text(stringResource(android.R.string.cancel)) }
+                TextButton(onClick = { haptics.tap(); confirmReplace = false }, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(android.R.string.cancel))
+                }
             },
         )
     }
     if (explainRotation) {
-        AlertDialog(
+        TonedAlertDialog(
             onDismissRequest = { explainRotation = false },
-            icon = { Icon(painterResource(R.drawable.ic_restart), contentDescription = null) },
-            title = { Text(stringResource(R.string.psk_rotate_title)) },
-            text = { Text(stringResource(R.string.psk_rotate_help)) },
-            confirmButton = { TextButton(onClick = { explainRotation = false }) { Text(stringResource(android.R.string.ok)) } },
+            icon = R.drawable.ic_restart,
+            title = stringResource(R.string.psk_rotate_title),
+            body = stringResource(R.string.settings_psk_rotate_body),
+            confirmButton = {
+                TextButton(onClick = { haptics.tap(); explainRotation = false }, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+            // Nothing to decline: the switch is already on, and turning it off is the way back.
+            dismissButton = {},
         )
     }
 }
@@ -339,78 +386,102 @@ private fun SettingsState.newPsk() {
 
 private fun SaveProblem?.on(key: String): String? = this?.takeIf { it.key == key }?.message
 
+/** The height of the floating actions and their margin, which the page scrolls clear of. */
+private val FAB_CLEARANCE = 80.dp
+
 /** A button's content: the icon at Material's button icon size and spacing, then the label. */
 @Composable
-private fun IconLabel(icon: Int, label: String) {
+private fun IconLabel(@DrawableRes icon: Int, label: String) {
     Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
     Spacer(Modifier.width(ButtonDefaults.IconSpacing))
     Text(label)
 }
 
-/** Between groups: enough that each block reads as its own. */
-private val GroupGap = 16.dp
-
-/** Above a titled group, whose title brings its own space: the two add up to about a group gap. */
-private val TitledGroupGap = 8.dp
-
-private val FAB_CLEARANCE = 80.dp
-
-/** A row holding text fields, inset a little less than a headline so the fields can be wide. */
+/**
+ * A row of controls, such as text fields or buttons, which carry their own text insets: the row
+ * keeps the gap between controls around them rather than a headline's padding, so a field's text
+ * does not sit twice as far in as a headline's.
+ */
 @Composable
-private fun FieldItem(shapes: ListItemShapes, content: @Composable () -> Unit) {
-    ContentItem(shapes = shapes, contentPadding = PaddingValues(12.dp)) {
+private fun FieldRow(shape: Shape, content: @Composable () -> Unit) {
+    ContentRow(shape = shape, contentPadding = PaddingValues(CONTROL_GAP)) {
         Column(Modifier.fillMaxWidth()) { content() }
     }
 }
 
-/** Shows or hides a whole block, folding the page around it instead of letting everything jump. */
+/** A block that opens and closes in place, on the same springs as a section's conditional rows. */
 @Composable
-private fun ColumnScope.Hideable(visible: Boolean, content: @Composable () -> Unit) {
-    val motion = MaterialTheme.motionScheme
+private fun Folding(visible: Boolean, content: @Composable () -> Unit) {
+    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<IntSize>()
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
-        exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.defaultSpatialSpec()),
+        enter = fadeIn(effects) + expandVertically(spatial),
+        exit = fadeOut(effects) + shrinkVertically(spatial),
     ) {
         content()
     }
 }
 
 /**
- * The background-freeze warning, in the error container because it explains why nothing may be
- * syncing. Its action takes the container's own on-colour: the default primary would be a colour
- * from a different pair on this background.
+ * A notice above the sections, a block of its own with the section gap under it. The two come and
+ * go together, so the sections below move once, by the whole of it.
  */
 @Composable
-private fun BatteryNotice(battery: StatusUi.Battery, onFix: () -> Unit, haptics: Haptics) {
-    val c = MaterialTheme.colorScheme
-    Group(modifier = Modifier.padding(top = 8.dp)) {
-        item { shapes ->
-            ContentItem(
-                shapes = shapes,
-                colors = ListItemDefaults.segmentedColors(
-                    containerColor = c.errorContainer,
-                    contentColor = c.onErrorContainer,
-                    trailingContentColor = c.onErrorContainer,
-                ),
-                // Exempt already means there is nothing left to press; the text says what else to try.
-                trailingContent = if (battery == StatusUi.Battery.OPTIMISED) {
-                    {
-                        TextButton(
-                            onClick = haptics.ticking(onFix),
-                            colors = ButtonDefaults.textButtonColors(contentColor = c.onErrorContainer),
-                        ) { Text(stringResource(R.string.battery_allow)) }
-                    }
-                } else null,
-            ) {
-                Text(
-                    text = stringResource(
-                        if (battery == StatusUi.Battery.STILL_FROZEN) R.string.battery_still_frozen else R.string.battery_on,
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
+private fun Notice(visible: Boolean, content: @Composable () -> Unit) {
+    Folding(visible) {
+        Column {
+            content()
+            Spacer(Modifier.height(SECTION_TOP))
         }
+    }
+}
+
+/** How much a notice asks for: a look when convenient, or a fix before syncing works as set up. */
+private enum class NoticeLook(@DrawableRes val icon: Int) {
+    ATTENTION(R.drawable.ic_warning),
+    PROBLEM(R.drawable.ic_error),
+}
+
+@Composable
+private fun NoticeLook.color(): Color = when (this) {
+    NoticeLook.ATTENTION -> MaterialTheme.colorScheme.tertiary
+    NoticeLook.PROBLEM -> MaterialTheme.colorScheme.error
+}
+
+/**
+ * What keeps syncing from working as set up, with the way to fix it where the app can help. The
+ * icon and the fix share one colour, so the fix reads as part of what it fixes; the icon and the
+ * text crossfade as the state changes, and the row resizes with them.
+ */
+@Composable
+private fun NoticeRow(title: String, detail: String, look: NoticeLook, action: Int?, onAction: () -> Unit) {
+    val haptics = rememberHaptics()
+    val tint by animateColorAsState(look.color(), MaterialTheme.motionScheme.fastEffectsSpec(), label = "notice-tint")
+    SegmentedListItem(
+        shapes = ListItemDefaults.shapes(shape = segmentShape(0, 1)),
+        colors = segmentColors(),
+        contentPadding = ROW_PADDING,
+        verticalAlignment = Alignment.CenterVertically,
+        leadingContent = {
+            CrossfadeLabel(look, label = "notice-icon") { shown ->
+                Icon(painterResource(shown.icon), contentDescription = null, tint = tint)
+            }
+        },
+        trailingContent = if (action == null) null else {
+            {
+                TextButton(
+                    onClick = { haptics.tap(); onAction() },
+                    colors = ButtonDefaults.textButtonColors(contentColor = tint),
+                    shapes = ButtonDefaults.shapes(),
+                ) { Text(stringResource(action)) }
+            }
+        },
+        supportingContent = {
+            CrossfadeLabel(detail, alignment = Alignment.TopStart, label = "notice-detail") { Text(it) }
+        },
+    ) {
+        Text(title)
     }
 }
 
@@ -448,7 +519,7 @@ private fun SettingsField(
     )
 }
 
-/** The key, hidden by default, with the reveal toggle in the field's trailing slot. */
+/** The key, hidden by default, with its own two actions in the field's trailing slot. */
 @Composable
 private fun PskField(state: TextFieldState, error: String?, onGenerate: () -> Unit) {
     val haptics = rememberHaptics()
@@ -464,10 +535,10 @@ private fun PskField(state: TextFieldState, error: String?, onGenerate: () -> Un
         // and showing or hiding it.
         trailingIcon = {
             Row {
-                IconButton(onClick = haptics.ticking(onGenerate)) {
+                IconButton(onClick = { haptics.tap(); onGenerate() }, shapes = IconButtonDefaults.shapes()) {
                     Icon(painterResource(R.drawable.ic_dice), contentDescription = stringResource(R.string.psk_generate))
                 }
-                IconButton(onClick = { shown = !shown }) {
+                IconButton(onClick = { haptics.toggle(!shown); shown = !shown }, shapes = IconButtonDefaults.shapes()) {
                     Icon(
                         painterResource(if (shown) R.drawable.ic_visibility_off else R.drawable.ic_visibility),
                         contentDescription = stringResource(if (shown) R.string.psk_hide else R.string.psk_show),
@@ -482,71 +553,48 @@ private fun PskField(state: TextFieldState, error: String?, onGenerate: () -> Un
 }
 
 /**
- * This device's own addresses: the names by which OTHER devices reach this one, used to recognise a
- * target as this device. Collapsed by default, since most devices have no name of their own; open
- * whenever it has content or an error, because a setting the user cannot see is worse than one that
- * takes a tap. No switch: an empty list already means "no name of its own".
- *
- * The header row is the touch target, not the whole group: a tap in the gap between two fields of
- * an open group must never close it.
+ * The row that opens this device's own addresses: the names by which OTHER devices reach this one,
+ * used to recognise a target as this device. Closed by default, since most devices have no name of
+ * their own, and open whenever it has content or an error, because a setting out of sight is worse
+ * than one that takes a tap. No switch: an empty list already means "no name of its own". The row
+ * is the touch target, not the fields below it, so a tap between two fields never closes them.
  */
 @Composable
-private fun OwnAddresses(
-    settings: SettingsState,
-    validation: Validation,
-    saveProblem: String?,
-    haptics: Haptics,
-    modifier: Modifier = Modifier,
-) {
+private fun OwnAddressesHeader(settings: SettingsState, validation: Validation, shape: Shape, haptics: Haptics) {
     val open = settings.ownExpanded
     val chevron by animateFloatAsState(if (open) 180f else 0f, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "chevron")
-    val clickLabel = stringResource(if (open) R.string.own_collapse else R.string.own_expand)
     val state = stringResource(if (open) R.string.own_state_expanded else R.string.own_state_collapsed)
-    Group(modifier = modifier) {
-        item { shapes ->
-            // A plain item made clickable, rather than the clickable item overload, because only
-            // clickable takes a label for the action; the clip keeps the ripple on the item's shape.
-            ContentItem(
-                shapes = shapes,
-                modifier = Modifier
-                    .clip(shapes.shape)
-                    .clickable(onClickLabel = clickLabel, role = Role.Button) {
-                        haptics.tick()
-                        // Refused while the group holds an error; the reason is the red line in view.
-                        settings.setOwnExpanded(!open, validation)
-                    }
-                    .semantics { stateDescription = state },
-                supportingContent = { Text(stringResource(R.string.own_help)) },
-                trailingContent = {
-                    // Draws the state; the row owns it, so this has no description of its own.
-                    Icon(
-                        painterResource(R.drawable.ic_expand),
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp).rotate(chevron),
-                    )
-                },
-            ) { Text(stringResource(R.string.section_own)) }
-        }
-        if (open) item {
-            FieldItem(it) {
-                AddressListEditor(
-                    state = settings.ownAddresses,
-                    problems = validation.ownAddresses,
-                    firstRowOverride = saveProblem,
-                )
-            }
-        }
+    SegmentedListItem(
+        onClick = {
+            // Refused while the list holds an error; the reason is the red line in view.
+            if (settings.setOwnExpanded(!open, validation)) haptics.tap() else haptics.reject()
+        },
+        shapes = ListItemDefaults.shapes(shape = shape),
+        colors = segmentColors(),
+        contentPadding = ROW_PADDING,
+        verticalAlignment = Alignment.CenterVertically,
+        supportingContent = { Text(stringResource(R.string.own_help)) },
+        trailingContent = {
+            Icon(
+                painterResource(R.drawable.ic_expand),
+                contentDescription = null,
+                modifier = Modifier.size(24.dp).rotate(chevron),
+            )
+        },
+        modifier = Modifier.semantics { stateDescription = state },
+    ) {
+        Text(stringResource(R.string.section_own))
     }
 }
 
 /**
  * A slider over an index into a table of unevenly spaced steps, as a row: the label names the
  * setting and shows the value, and a screen reader hears the real value ("4000 ms"), never the
- * index. Ticks: one on grab, one per detent while dragging, one on release.
+ * index. Feedback on grab, on each step while dragging, and on release.
  */
 @Composable
 private fun StepSlider(
-    shapes: ListItemShapes,
+    shape: Shape,
     label: String,
     valueText: String,
     positions: Int,
@@ -565,9 +613,9 @@ private fun StepSlider(
         if ((state.value * last).roundToInt() != index) state.value = index / last
     }
     val current by rememberUpdatedState(index)
-    ContentItem(shapes = shapes) {
+    ContentRow(shape = shape, contentPadding = ROW_PADDING) {
         Column(Modifier.fillMaxWidth()) {
-            // The setting's name on the left, its value on the right in the accent colour, the way
+            // The setting's name at the start, its value at the end in the accent colour, the way
             // system settings show a slider's current value.
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(label, modifier = Modifier.weight(1f))
@@ -577,10 +625,10 @@ private fun StepSlider(
                 state = state,
                 onValueChange = { v ->
                     state.value = v
-                    // One tick per detent rather than per drag event, so the feedback matches the steps.
+                    // Once per step rather than per drag event, so the feedback matches the steps.
                     val i = (v * last).roundToInt()
                     if (i != current) {
-                        haptics.detent()
+                        haptics.step()
                         onIndex(i)
                     }
                 },

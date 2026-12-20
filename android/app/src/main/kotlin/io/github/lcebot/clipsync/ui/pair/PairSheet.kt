@@ -2,46 +2,45 @@
 
 package io.github.lcebot.clipsync.ui.pair
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.maxLengthTrim
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.insert
+import androidx.compose.foundation.text.input.maxLengthTrim
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.then
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.res.painterResource
-import androidx.compose.material3.Icon
 import androidx.compose.material3.SegmentedListItem
-import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,25 +50,38 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import androidx.activity.compose.LocalActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lcebot.clipsync.Mdns
 import io.github.lcebot.clipsync.Pairing
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
+import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
+import io.github.lcebot.clipsync.ui.common.LINE_PADDING
+import io.github.lcebot.clipsync.ui.common.LIST_TEXT_INSET
+import io.github.lcebot.clipsync.ui.common.ModalSheet
+import io.github.lcebot.clipsync.ui.common.PAGE_BOTTOM
+import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
+import io.github.lcebot.clipsync.ui.common.SECTION_GAP
+import io.github.lcebot.clipsync.ui.common.TonedAlertDialog
+import io.github.lcebot.clipsync.ui.common.animateSize
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
-import io.github.lcebot.clipsync.ui.theme.Dimens
+import io.github.lcebot.clipsync.ui.common.rememberSheetCloser
+import io.github.lcebot.clipsync.ui.common.segmentColors
+import io.github.lcebot.clipsync.ui.common.segmentShape
 import kotlinx.coroutines.delay
 
 /**
@@ -98,11 +110,16 @@ fun PairSheetHost(vm: PairViewModel) {
 private fun PairSheet(c: PairController, onDismiss: () -> Unit) {
     val ui by c.ui.collectAsStateWithLifecycle()
     val ask by c.ask.collectAsStateWithLifecycle()
+    val haptics = rememberHaptics()
+    // The session ends once the sheet has slid away, whether a button or a dismissal closed it.
+    val closer = rememberSheetCloser(onDismiss)
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    PairOutcomeHaptics(ui)
+
+    ModalSheet(closer) {
         PairContent(
             ui = ui,
-            onClose = onDismiss,
+            onClose = closer::close,
             onBrowse = c::browse,
             onPick = c::pick,
             onConnect = c::connect,
@@ -111,15 +128,59 @@ private fun PairSheet(c: PairController, onDismiss: () -> Unit) {
 
     ask?.let { a ->
         // The device's own name and kind are the whole content: knowing the code got the caller
-        // this far, and the one question a person can still answer is "is that one of mine?".
-        AlertDialog(
+        // this far, and the one question a person can still answer is whether it is a known device.
+        TonedAlertDialog(
             onDismissRequest = { c.answer(a, yes = false) },
-            icon = { Icon(painterResource(R.drawable.ic_pair), contentDescription = null) },
-            title = { Text(stringResource(R.string.pair_ask_title)) },
-            text = { Text(stringResource(R.string.pair_ask_body, a.device, a.type)) },
-            confirmButton = { TextButton(onClick = { c.answer(a, yes = true) }) { Text(stringResource(R.string.pair_ask_yes)) } },
-            dismissButton = { TextButton(onClick = { c.answer(a, yes = false) }) { Text(stringResource(R.string.pair_ask_no)) } },
+            icon = R.drawable.ic_pair,
+            title = stringResource(R.string.pair_ask_give_title, a.device),
+            body = stringResource(R.string.pair_ask_detail, a.device, a.type),
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        haptics.tap()
+                        c.answer(a, yes = true)
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                ) { Text(stringResource(R.string.pair_ask_yes)) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        haptics.tap()
+                        c.answer(a, yes = false)
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                ) { Text(stringResource(R.string.pair_ask_refuse)) }
+            },
         )
+    }
+}
+
+/**
+ * Feedback for the outcomes nobody pressed a button for: a device taking the key confirms, as does
+ * a finished join, while a wrong code, an empty search or a window that closed with nobody joined
+ * rejects. A window that closes after handing out the key has already confirmed each device, so its
+ * end is quiet.
+ */
+@Composable
+private fun PairOutcomeHaptics(ui: PairUi) {
+    val haptics = rememberHaptics()
+    val before = remember { Held<PairUi>() }
+    LaunchedEffect(ui) {
+        val previous = before.value
+        before.value = ui
+        if (previous == null) return@LaunchedEffect
+        when (ui) {
+            is PairUi.Offering -> if (ui.given.size > ((previous as? PairUi.Offering)?.given?.size ?: 0)) haptics.confirm()
+            is PairUi.EnteringCode -> if (ui.error != null) haptics.reject()
+            is PairUi.NoneFound -> haptics.reject()
+            is PairUi.Finished -> when {
+                !ui.offering -> haptics.confirm()
+                (previous as? PairUi.Offering)?.given.isNullOrEmpty() -> haptics.reject()
+            }
+            else -> Unit
+        }
+        Unit
     }
 }
 
@@ -132,80 +193,90 @@ private fun PairContent(
     onConnect: (Mdns.Instance, String) -> Unit,
 ) {
     val haptics = rememberHaptics()
-    val motion = MaterialTheme.motionScheme
     val codeField = rememberTextFieldState()
 
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(bottom = 16.dp)
-            // Every part below appears and disappears as the state moves on; the sheet's height
-            // follows with the scheme's own spring rather than jumping.
-            .animateContentSize(motion.defaultSpatialSpec()),
+            .verticalScroll(rememberScrollState())
+            .padding(start = PAGE_SIDE, end = PAGE_SIDE, bottom = PAGE_BOTTOM),
     ) {
         Text(
             text = stringResource(if (ui.offering) R.string.pair_offer_title else R.string.pair_join_title),
             style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = Dimens.SheetGutter),
+            modifier = Modifier.padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, bottom = SECTION_GAP),
         )
-        // Two lines reserved: this line carries eight different strings over the sheet's life and
-        // they are not the same length, so without the reservation the sheet grows and shrinks by a
-        // line each time one replaces another, three times in the few seconds of joining. A
-        // reservation, not a cap: anything longer still wraps.
-        Text(
-            text = body(ui),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            minLines = 2,
-            modifier = Modifier.padding(start = Dimens.SheetGutter, end = Dimens.SheetGutter, top = 4.dp),
-        )
+        // Two lines reserved: this line carries several strings over the sheet's life, of different
+        // lengths, and without the reservation the sheet would grow and shrink by a line each time
+        // one replaces another. A reservation, not a cap: anything longer still wraps.
+        CrossfadeLabel(
+            targetState = body(ui),
+            alignment = Alignment.TopStart,
+            label = "pair-body",
+            modifier = Modifier.fillMaxWidth().padding(horizontal = LIST_TEXT_INSET),
+        ) { text ->
+            // SectionNote's look, with the two lines reserved.
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
 
         Part(visible = ui is PairUi.Opening || ui is PairUi.Offering) {
             Code(ui as? PairUi.Offering)
         }
 
-        Part(visible = progressText(ui) != null) {
+        val progress = progressText(ui)
+        Part(visible = progress != null) {
+            val shown = latest(progress).orEmpty()
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = Dimens.SheetGutter, end = Dimens.SheetGutter, top = 16.dp),
+                modifier = Modifier.padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, top = SECTION_GAP),
             ) {
                 // M3 Expressive's own waiting shape. Indeterminate because nothing here knows how
                 // long a multicast answer or a derivation takes.
                 LoadingIndicator()
-                Text(
-                    text = progressText(ui).orEmpty(),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp).weight(1f),
-                )
-            }
-        }
-
-        Part(visible = ui is PairUi.Offering && ui.given.isNotEmpty()) {
-            Column(Modifier.padding(top = 12.dp)) {
-                (ui as? PairUi.Offering)?.given?.forEach { device ->
+                CrossfadeLabel(
+                    targetState = shown,
+                    alignment = Alignment.CenterStart,
+                    label = "pair-progress",
+                    modifier = Modifier.padding(start = CONTROL_GAP).weight(1f),
+                ) { text ->
                     Text(
-                        text = stringResource(R.string.pair_offer_gave, device),
+                        text = text,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = Dimens.SheetGutter, vertical = 2.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
         }
 
-        Part(visible = ui is PairUi.Picking) {
-            // One expressive group: the devices found are peers of one choice.
+        val given = (ui as? PairUi.Offering)?.given.orEmpty()
+        Part(visible = given.isNotEmpty()) {
+            Given(latest(given.ifEmpty { null }).orEmpty())
+        }
+
+        val devices = (ui as? PairUi.Picking)?.devices
+        Part(visible = devices != null) {
+            // One group: the devices found are peers of one choice.
+            val shown = latest(devices).orEmpty()
             Column(
                 verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
-                modifier = Modifier.padding(start = Dimens.SheetGutter, end = Dimens.SheetGutter, top = 12.dp),
+                modifier = Modifier.padding(top = SECTION_GAP),
             ) {
-                val devices = (ui as? PairUi.Picking)?.devices.orEmpty()
-                devices.forEachIndexed { i, device ->
+                shown.forEachIndexed { i, device ->
                     SegmentedListItem(
-                        onClick = haptics.ticking { onPick(device) },
-                        shapes = ListItemDefaults.segmentedShapes(index = i, count = devices.size),
+                        onClick = {
+                            haptics.tap()
+                            onPick(device)
+                        },
+                        shapes = ListItemDefaults.shapes(shape = segmentShape(i, shown.size)),
+                        colors = segmentColors(),
+                        contentPadding = LINE_PADDING,
+                        verticalAlignment = Alignment.CenterVertically,
                         leadingContent = { Icon(painterResource(R.drawable.ic_pair), contentDescription = null) },
                         content = { Text(device.name) },
                     )
@@ -218,13 +289,14 @@ private fun PairContent(
         // A code typed for one device means nothing to another.
         val codeDevice = entering?.device ?: checking?.device
         LaunchedEffect(codeDevice) { if (codeDevice != null) codeField.clearText() }
-        Part(visible = entering != null || checking != null) {
-            val device = entering?.device ?: checking?.device
+        Part(visible = codeDevice != null) {
             val focus = remember { FocusRequester() }
             val keyboard = LocalSoftwareKeyboardController.current
-            LaunchedEffect(device) {
-                focus.requestFocus()
-                keyboard?.show()
+            LaunchedEffect(codeDevice) {
+                if (codeDevice != null) {
+                    focus.requestFocus()
+                    keyboard?.show()
+                }
             }
             TextField(
                 state = codeField,
@@ -240,37 +312,47 @@ private fun PairContent(
                 outputTransformation = CodeGrouping,
                 // A digits keyboard: the code is not a secret from the person holding the phone.
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                onKeyboardAction = { if (device != null && checking == null) onConnect(device, codeField.text.toString()) },
+                onKeyboardAction = { if (entering != null) onConnect(entering.device, codeField.text.toString()) },
                 lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace, letterSpacing = 0.2.em),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = Dimens.SheetGutter, end = Dimens.SheetGutter, top = 16.dp)
+                    .padding(top = SECTION_GAP)
                     .focusRequester(focus),
             )
         }
 
         val action = action(ui)
         Part(visible = action != null) {
+            val shown = latest(action)
             Row(
                 horizontalArrangement = Arrangement.End,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = Dimens.SheetGutter, end = Dimens.SheetGutter, top = 16.dp),
+                    .padding(top = SECTION_GAP),
             ) {
-                if (action != null) {
-                    val onClick = haptics.ticking {
-                        when (action) {
-                            Action.CANCEL, Action.DONE, Action.CLOSE -> onClose()
-                            Action.SEARCH_AGAIN -> onBrowse()
-                            Action.CONNECT -> entering?.let { onConnect(it.device, codeField.text.toString()) }
+                // One button changing its label and weight as the conversation moves on, rather
+                // than one button leaving and another arriving in its place.
+                CrossfadeLabel(targetState = shown, alignment = Alignment.CenterEnd, label = "pair-action") { a ->
+                    if (a != null) {
+                        val onClick = {
+                            haptics.tap()
+                            when (a) {
+                                Action.CANCEL, Action.DONE, Action.CLOSE -> onClose()
+                                Action.SEARCH_AGAIN -> onBrowse()
+                                Action.CONNECT -> entering?.let { onConnect(it.device, codeField.text.toString()) }
+                            }
+                            Unit
+                        }
+                        val label = stringResource(a.label)
+                        // Cancel leaves before anything came of the window and is the quiet button;
+                        // everything else finishes or moves the conversation on.
+                        if (a == Action.CANCEL) {
+                            FilledTonalButton(onClick = onClick, shapes = ButtonDefaults.shapes()) { Text(label) }
+                        } else {
+                            Button(onClick = onClick, shapes = ButtonDefaults.shapes()) { Text(label) }
                         }
                     }
-                    val label = stringResource(action.label)
-                    // "Cancel" leaves before anything came of the window and is the quiet button;
-                    // everything else finishes or moves the conversation on.
-                    if (action == Action.CANCEL) FilledTonalButton(onClick = onClick, shapes = ButtonDefaults.shapes()) { Text(label) }
-                    else Button(onClick = onClick, shapes = ButtonDefaults.shapes()) { Text(label) }
                 }
             }
         }
@@ -281,41 +363,100 @@ private fun PairContent(
  * The code, grouped "123 456 789" for reading aloud and typing on another phone; only the nine
  * digits are ever compared or derived from.
  *
- * Before the code exists this shows a grey placeholder of the same eleven characters, so the sheet
- * measures itself with this line from the start and does not grow when the real code arrives.
- * headlineLarge (emphasized, which changes weight and not advance) and no tracking: eleven monospace characters at that size fit a narrow phone inside
- * the sheet gutters, and it is still display type that follows the user's font scale.
+ * Before the code exists this shows a placeholder of the same eleven characters in the outline
+ * colour, so the sheet measures itself with this line from the start and does not grow when the
+ * real code arrives; the digits fade in where the placeholder was and the colour follows. Eleven
+ * monospace characters in headlineLarge, without tracking, fit a narrow phone inside the sheet's
+ * sides, and it is still display type that follows the font scale.
  */
 @Composable
 private fun Code(offering: PairUi.Offering?) {
     val text = offering?.let { Pairing.grouped(it.code) } ?: stringResource(R.string.pair_code_placeholder)
-    Text(
-        text = text,
-        style = MaterialTheme.typography.headlineLargeEmphasized.copy(fontFamily = FontFamily.Monospace, letterSpacing = 0.sp),
-        color = if (offering != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = Dimens.SheetGutter, end = Dimens.SheetGutter, top = 16.dp),
+    val motion = MaterialTheme.motionScheme
+    val color by animateColorAsState(
+        if (offering != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+        motion.defaultEffectsSpec(),
+        label = "pair-code-color",
     )
+    CrossfadeLabel(
+        targetState = text,
+        fade = motion.defaultEffectsSpec(),
+        label = "pair-code",
+        modifier = Modifier.fillMaxWidth().padding(top = SECTION_GAP),
+    ) { shown ->
+        Text(
+            text = shown,
+            style = MaterialTheme.typography.headlineLargeEmphasized.copy(fontFamily = FontFamily.Monospace, letterSpacing = 0.sp),
+            color = color,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
 
-/** Each optional part fades and folds in place, so the sheet reads as one surface changing. */
+/**
+ * One line per device that took the key. A new line fades in while the list grows to make room for
+ * it, clipped so it never shows below the list before the list has reached it.
+ */
+@Composable
+private fun Given(devices: List<String>) {
+    val motion = MaterialTheme.motionScheme
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, top = SECTION_GAP)
+            .clipToBounds()
+            .animateSize(motion.defaultSpatialSpec(), Alignment.TopStart),
+    ) {
+        devices.forEachIndexed { i, device ->
+            key(i, device) {
+                val appear = remember { MutableTransitionState(false).apply { targetState = true } }
+                AnimatedVisibility(visibleState = appear, enter = fadeIn(motion.slowEffectsSpec())) {
+                    Text(
+                        text = stringResource(R.string.pair_offer_gave, device),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Each optional part fades and folds in place, so the sheet reads as one surface changing. The
+ * fade that comes with the fold runs on the slow effects spring, close in pace to the fold, so the
+ * part does not appear in full before it has room; a leaving part fades on the fast one, so it is
+ * gone before the part replacing it is seen.
+ */
 @Composable
 private fun Part(visible: Boolean, content: @Composable () -> Unit) {
     val motion = MaterialTheme.motionScheme
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
+        enter = fadeIn(motion.slowEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
         exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.defaultSpatialSpec()),
     ) {
         content()
     }
 }
 
+/** A value held through the moments it goes away, so a part leaving keeps what it showed. */
+private class Held<T : Any> {
+    var value: T? = null
+}
+
+/** [value], or the last value it had while it is null. */
+@Composable
+private fun <T : Any> latest(value: T?): T? {
+    val held = remember { Held<T>() }
+    if (value != null) held.value = value
+    return held.value
+}
+
 @Composable
 private fun body(ui: PairUi): String = when (ui) {
-    is PairUi.Opening, is PairUi.Offering -> stringResource(R.string.pair_offer_body)
+    is PairUi.Opening, is PairUi.Offering -> stringResource(R.string.pair_offer_hint)
     is PairUi.Browsing -> stringResource(R.string.pair_join_body)
     is PairUi.NoneFound -> stringResource(R.string.pair_none_found)
     is PairUi.Picking -> stringResource(R.string.pair_pick)

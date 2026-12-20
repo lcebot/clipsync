@@ -17,6 +17,7 @@ import io.github.lcebot.clipsync.Logger
 import io.github.lcebot.clipsync.ui.pair.PairEvent
 import io.github.lcebot.clipsync.ui.pair.PairSheetHost
 import io.github.lcebot.clipsync.ui.pair.PairViewModel
+import io.github.lcebot.clipsync.ui.status.LocalNetwork
 import io.github.lcebot.clipsync.ui.theme.ClipSyncTheme
 import io.github.lcebot.clipsync.ui.theme.drawEdgeToEdge
 import io.github.lcebot.clipsync.ui.welcome.WelcomeActivity
@@ -41,6 +42,15 @@ class MainActivity : ComponentActivity() {
         else vm.reloadSettings()
     }
 
+    /**
+     * After a second refusal the system answers without showing its dialog, and only the app's own
+     * page in system settings can grant the permission, so a refusal that came with no rationale to
+     * show leads there.
+     */
+    private val localNetwork = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted && !shouldShowRequestPermissionRationale(LocalNetwork.PERMISSION)) openAppDetails()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         drawEdgeToEdge()
@@ -62,6 +72,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onSetup = ::openWelcome,
                     onBatteryFix = ::openBatterySettings,
+                    onLocalNetworkFix = { localNetwork.launch(LocalNetwork.PERMISSION) },
                     onCopy = { text, message ->
                         getSystemService(ClipboardManager::class.java)
                             .setPrimaryClip(ClipData.newPlainText("clipsync", text))
@@ -95,6 +106,14 @@ class MainActivity : ComponentActivity() {
             } catch (e2: Exception) {
                 Logger.w("no battery optimisation settings on this ROM", e2)
             }
+        }
+    }
+
+    private fun openAppDetails() {
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(Uri.parse("package:$packageName")))
+        } catch (e: Exception) {
+            Logger.w("no app details page on this ROM", e)
         }
     }
 }

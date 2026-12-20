@@ -2,6 +2,8 @@ package io.github.lcebot.clipsync.ui.log
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -11,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.TextStyle
@@ -39,6 +42,9 @@ import kotlinx.coroutines.withContext
  * Settings is in front is work whose result nothing displays. Lines from this process arrive at
  * once through the listener; lines from :sync arrive with the poll, which re-reads the file that
  * process writes.
+ *
+ * [contentPadding] keeps the text clear of the bars and a display cutout; the page adds its own
+ * gutter and the room its last line needs to scroll clear of the floating actions.
  */
 @Composable
 fun LogPage(state: LogState, listState: LazyListState, contentPadding: PaddingValues) {
@@ -76,10 +82,16 @@ fun LogPage(state: LogState, listState: LazyListState, contentPadding: PaddingVa
         }
     }
 
+    val layoutDirection = LocalLayoutDirection.current
     SelectionContainer {
         LazyColumn(
             state = listState,
-            contentPadding = contentPadding,
+            contentPadding = PaddingValues(
+                start = contentPadding.calculateStartPadding(layoutDirection) + LOG_GUTTER,
+                top = contentPadding.calculateTopPadding() + LOG_GUTTER,
+                end = contentPadding.calculateEndPadding(layoutDirection) + LOG_GUTTER,
+                bottom = contentPadding.calculateBottomPadding() + LOG_GUTTER + ACTIONS_CLEARANCE,
+            ),
             // Two entries sit further apart than two wrapped lines of one entry, so where one entry
             // ends is visible at a glance without a timestamp hunt.
             verticalArrangement = Arrangement.spacedBy(ENTRY_GAP),
@@ -115,3 +127,12 @@ private val LogLine = TextStyle(
 
 /** Most of a line: entries read as clearly separate while wrapped lines stay tight. */
 private val ENTRY_GAP = 9.dp
+
+/**
+ * The text's inset, narrower than a page's 16dp sides: a monospace log is wanted wide, and it has no
+ * row edges to line up with.
+ */
+private val LOG_GUTTER = 12.dp
+
+/** The height of the floating actions and the space under them, which the last line scrolls clear of. */
+private val ACTIONS_CLEARANCE = 80.dp

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">ClipSync</string>
+    <string name="app_name" translatable="false">ClipSync</string>
     <!-- Shown as the module description in the LSPosed manager and in the module repository:
          PackageManager reads it from android:description on <application>. -->
-    <string name="app_desc">Keeps one clipboard in sync across your Android devices and your Windows PC, with text, images and files all supported.</string>
+    <string name="app_desc">Keeps one clipboard in sync across Android devices and Windows PCs, for text, images and files</string>
 
     <!-- actions -->
     <string name="action_stop">Stop</string>
@@ -17,7 +17,7 @@
     <!-- battery card. Short phrases without a full stop, like every supporting line on the
          settings page. -->
     <string name="battery_on">Battery optimisation can pause syncing in the background</string>
-    <string name="battery_still_frozen">Still paused in the background: allow autostart, remove background limits, lock ClipSync in Recents</string>
+    <string name="battery_still_frozen">Still paused in the background; allow autostart, remove background limits and lock ClipSync in Recents</string>
     <string name="battery_allow">Allow</string>
 
     <!-- connection -->
@@ -25,18 +25,12 @@
     <string name="hint_port">Port</string>
     <string name="hint_psk">PSK key (64 hex)</string>
     <string name="psk_rotate">Rotate key automatically</string>
-    <!-- Shown once in a dialog when the checkbox is ticked. Says the three things the user cannot
-         see happening: how often, that devices left off for a while are still let in, and what the
-         one bad outcome is and how to recover from it. The hours are the real constants; if
-         Keys.java changes, this changes with it. -->
-    <string name="psk_rotate_help">Every 48 hours this device makes a new key and passes it to the others, so a key that leaks is only useful for a few days. Devices that were switched off still connect, because the last few keys keep working for about a week. A device left off longer than that has to be paired again.</string>
     <!-- The reveal toggle in the key field, named for what pressing it does. -->
     <string name="psk_show">Show key</string>
     <string name="psk_hide">Hide key</string>
     <string name="psk_rotate_title">Automatic key rotation</string>
     <string name="psk_generate">Generate random PSK key</string>
     <string name="psk_replace_title">Replace the key?</string>
-    <string name="psk_replace_body">Every other device is using the current key and will stop connecting until you set the new one there too.</string>
     <string name="psk_replace_ok">Replace</string>
     <!-- The two switches name how a peer is found, not the route to it: a listed address is very
          often a LAN address too. Named this way, neither needs a supporting line. -->
@@ -63,9 +57,6 @@
     <string name="section_own">This device\'s addresses</string>
     <!-- No full stop: nothing else on this page ends a supporting line with one. -->
     <string name="own_help">Used to recognise itself and avoid a network loop</string>
-    <!-- Labels for the card's click action, so a screen reader can say what pressing would do. -->
-    <string name="own_expand">Show this device\'s addresses</string>
-    <string name="own_collapse">Hide this device\'s addresses</string>
     <!-- And the state it is in now, which is a different question from what the press would do. -->
     <string name="own_state_expanded">Expanded</string>
     <string name="own_state_collapsed">Collapsed</string>
@@ -77,7 +68,7 @@
          forward files between them; this switch declines that role, which is useful for a device on
          battery that would otherwise stay awake carrying somebody else's transfer. -->
     <string name="switch_relay_opt_out">Decline relay requests</string>
-    <string name="relay_opt_out_help">Don\'t forward files between other devices</string>
+    <string name="relay_opt_out_help">This device does not relay clipboard sync for other devices</string>
 
     <!-- Both switches off leaves no way to reach anything. Shown under the pair, because it is about
          the pair; neither switch on its own is wrong. -->
@@ -88,13 +79,13 @@
     <string name="hint_text_kb">Text (KB)</string>
     <string name="hint_file_mb">File (MB)</string>
     <string name="hint_file_mb_local">File on LAN (MB)</string>
-    <string name="threads_label">Parallel connections per file</string>
+    <string name="threads_label">Parallel connections per file transfer</string>
 
     <!-- received files -->
     <string name="section_files">Received files</string>
     <string name="hint_path">Path</string>
-    <string name="helper_path">Under Download/ or Documents/ on internal storage</string>
-    <string name="hint_keep_hours">Keep unused for (hours, 0 = forever)</string>
+    <string name="helper_path">Must be under Download/ or Documents/ on internal storage</string>
+    <string name="hint_keep_hours">Retention period (hours, 0 = forever)</string>
     <string name="hint_keep_mb">Keep at most (MB, 0 = unlimited)</string>
 
     <!-- log page -->
@@ -112,8 +103,6 @@
     <string name="state_idle">Idle</string>
     <string name="state_connected">Connected (%1$d)</string>
     <string name="state_relay">Relay (%1$d)</string>
-    <string name="state_not_running">not running, restarting</string>
-    <string name="state_autostart_off">auto-start off</string>
     <string name="target_discovery">Local network</string>
     <!-- Shown against "Local network" in the sheet while discovery is on and has found nothing. It
          says what was looked for rather than just "nothing", because the three ordinary causes,
@@ -138,9 +127,6 @@
          and naming it twice would suggest otherwise. The half after the dash is what makes it
          actionable, or rather, what makes it clearly *not* actionable. -->
     <string name="peer_idle">Idle, screen off</string>
-    <!-- No trailing full stop and no object: every user-facing string on this side is a short phrase,
-         and "it" adds nothing a card the finger is already over does not say. -->
-    <string name="dialog_tap_to_copy">Tap a card to copy</string>
     <!-- Field labels inside a device card. Short, because they share a column with each other and
          the column is as wide as the longest of them. No trailing colon: the gap between the two
          columns is what separates a label from its value, and a colon in front of that gap reads as
@@ -170,9 +156,6 @@
 
     <!-- offering: this device has the key -->
     <string name="pair_offer_title">Pair new devices</string>
-    <!-- Says where to type it, because the code is useless on the device displaying it and that is
-         not obvious the first time. Plural, and "each": the window does not close on the first one. -->
-    <string name="pair_offer_body">On each new device, choose “I have another ClipSync device” and enter this code</string>
     <!-- Nine DIGITS, not nine dashes, and greyed rather than in the code's own colour. Digits
          because a dash and a digit do not draw to the same height, so a row of dashes still left the
          line to grow when the real code replaced it, the one thing the placeholder exists to
@@ -183,7 +166,7 @@
          here: it must be exactly as WIDE as a real code or the sheet changes width the moment the
          real one arrives, and eleven characters against nine is a fifth of the line. Same digit
          count (Pairing.CODE_DIGITS), same two spaces, same places. -->
-    <string name="pair_code_placeholder">114 514 191</string>
+    <string name="pair_code_placeholder" translatable="false">114 514 191</string>
     <!-- On screen for longer than "Starting" suggests: opening a window derives the channel key
          first (Pairing.SCRYPT_N), then binds a socket and registers an mDNS advertisement. It is
          deliberately not more specific, unlike the joining side, nobody has just typed anything,
@@ -198,7 +181,7 @@
          joined invites another go, five wrong codes is worth saying out loud, and a window that
          did its job should say so rather than report the clock. -->
     <string name="pair_offer_over">Finished. Every device that took the key is connecting now.</string>
-    <string name="pair_expired">Nobody joined before the code expired.</string>
+    <string name="pair_expired">Nobody joined before the code expired</string>
     <string name="pair_burned">Too many wrong codes, so the window was closed. Try again for a new code.</string>
     <string name="pair_cannot_open">Could not open a pairing window: %1$s</string>
 
@@ -258,21 +241,15 @@
          Named as a question with the device in the title so it is readable at a glance from across
          the room, where this dialog is usually seen. "Give the key" rather than "OK": the button
          says what it does, because what it does cannot be undone. -->
-    <string name="pair_ask_title">Give the key to this device?</string>
-    <string name="pair_ask_body">%1$s (%2$s) entered the code correctly.\n\nIf that is not a device of yours, say no, because somebody else on this network guessed the code.</string>
     <string name="pair_ask_yes">Give the key</string>
-    <string name="pair_ask_no">No</string>
 
     <!-- the welcome screen: the only thing a device with no key can usefully do -->
     <!-- Broken by hand, not left to wrap: the two halves are a pair and the line should land between
          them at every width, not wherever the measured text happens to run out. -->
     <string name="welcome_title">One clipboard,\nevery device</string>
-    <string name="welcome_body">ClipSync keeps the clipboard the same on all of your devices, over your own network.</string>
     <string name="welcome_next">Get started</string>
     <string name="welcome_choose_title">Set up this device</string>
     <string name="welcome_choose_body">Every device shares one key. Take it from a device that already has it, or make one here and hand it out.</string>
-    <string name="first_run_join">I have another ClipSync device</string>
-    <string name="first_run_generate">This is my first device</string>
     <!-- The escape hatch, and a neutral button rather than a peer of the other two: typing 64 hex
          characters is what pairing exists to avoid. -->
     <string name="first_run_manual">Set up manually</string>
@@ -288,4 +265,27 @@
          exception itself goes to the log; a class name in a Snackbar is not something anyone can
          act on. -->
     <string name="save_failed_generic">could not write the settings file</string>
+
+    <!-- status sheet -->
+    <string name="status_copy_hint">Tap a device to copy its details</string>
+
+    <!-- settings page: sections, notices and dialogs -->
+    <string name="settings_section_finding">Finding devices</string>
+    <string name="settings_battery_title">Battery optimisation</string>
+    <string name="settings_lan_title">Local network access</string>
+    <string name="settings_lan_blocked">Devices on the local network cannot connect until access is allowed</string>
+    <string name="settings_lan_allow">Allow</string>
+    <string name="settings_psk_replace_body">Every other device keeps the current key and stops connecting until the new key is entered there too</string>
+    <string name="settings_psk_rotate_body">Every 48 hours a new key is made and passed to the other devices, so a leaked key stops being useful within days. Older keys keep working for about a week, so a device left off for longer has to be paired again.</string>
+
+    <!-- welcome screen -->
+    <string name="welcome_summary">Text, images and files copied on one device are ready to paste on the others</string>
+    <string name="first_run_join_existing">Another device already has ClipSync</string>
+    <string name="first_run_first_device">This is the first device</string>
+
+    <!-- Pairing sheet. pair_offer_hint quotes first_run_join_existing, so the two change together. -->
+    <string name="pair_offer_hint">On each new device, choose “Another device already has ClipSync” and enter this code</string>
+    <string name="pair_ask_give_title">Give the key to %1$s?</string>
+    <string name="pair_ask_detail">%1$s (%2$s) entered the right code. Refuse if the device is unfamiliar, since someone else on the network may have guessed it.</string>
+    <string name="pair_ask_refuse">Refuse</string>
 </resources>

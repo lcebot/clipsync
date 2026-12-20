@@ -1,36 +1,53 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
 
 package io.github.lcebot.clipsync.ui.theme
 
+import android.content.Context
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.ui.common.ProvideBarTone
 
 /**
- * The one theme every screen and sheet is drawn under.
- *
- * The colour scheme is passed explicitly because MaterialExpressiveTheme's own default is a light
- * scheme only. Typography and shapes are Material's expressive defaults: nothing in this app has a
- * reason to differ from them, and a partial override would be one more thing to keep in step with
- * the library.
+ * The theme around each activity's content: the system's dynamic colours with the error family
+ * kept red, expressive motion, and the icons on the activity's system bars toned by what lies under
+ * them, as [ProvideBarTone] tones them.
  */
 @Composable
-fun ClipSyncTheme(
-    dark: Boolean = isSystemInDarkTheme(),
-    content: @Composable () -> Unit,
-) {
+fun ClipSyncTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
-    // Keyed on the configuration's context and the appearance, because a wallpaper change
-    // recreates the activity and with it this context; nothing else changes the palette.
+    val dark = isSystemInDarkTheme()
+    // A wallpaper change recreates the activity and with it this context; nothing else changes the palette.
     val scheme = remember(context, dark) { clipSyncColorScheme(context, dark) }
     MaterialExpressiveTheme(
         colorScheme = scheme,
         motionScheme = MotionScheme.expressive(),
-        content = content,
+    ) {
+        ProvideBarTone(content)
+    }
+}
+
+/**
+ * The wallpaper decides the accent but not what an error looks like: red separates a target that
+ * needs fixing from one deferring to a better route, so the error family always comes from
+ * `colors.xml`, which resolves it for the current appearance.
+ */
+private fun clipSyncColorScheme(context: Context, dark: Boolean): ColorScheme {
+    val base = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    fun color(id: Int) = Color(context.getColor(id))
+    return base.copy(
+        error = color(R.color.brand_error),
+        onError = color(R.color.brand_on_error),
+        errorContainer = color(R.color.brand_error_container),
+        onErrorContainer = color(R.color.brand_on_error_container),
     )
 }

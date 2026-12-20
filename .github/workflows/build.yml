@@ -1,0 +1,158 @@
+# Builds the ClipSync APK and the Windows package.
+#
+# Secrets (Settings > Secrets and variables > Actions), signing only:
+#   KEYSTORE_B64       - base64 of the keystore
+#   KEYSTORE_PASSWORD  - store password
+#   KEY_ALIAS          - optional, defaults to the store's only alias
+#   KEY_PASSWORD       - optional, defaults to KEYSTORE_PASSWORD
+#
+# Output: workflow artifact "clipsync" (APK and windows.zip). Publishing a release attaches both
+# files to that release.
+name: build
+on:
+  push:
+    branches: ["**"]
+    paths: ["android/**", "windows/**", ".github/workflows/build.yml"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: install SDK components
+        run: |
+          SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | tail -n1)
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-37.2" "build-tools;37.0.0" >/dev/null
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "9.9.4"
+
+      - name: decode keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "no keystore secret: the release APK will be unsigned"
+            exit 0
+          fi
+          clean=$(printf '%s' "$KEYSTORE_B64" | tr -cd 'A-Za-z0-9+/=')
+          printf '%s' "$clean" | base64 -d > "$RUNNER_TEMP/keystore.p12" 2>/dev/null || true
+          if ! head -c2 "$RUNNER_TEMP/keystore.p12" | od -An -tx1 | grep -q '30 82'; then
+            echo "KEYSTORE_B64 does not decode to a valid keystore"
+            exit 1
+          fi
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/keystore.p12" >> "$GITHUB_ENV"
+
+      - name: derive version
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "release" ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag=$(git describe --tags --abbrev=0 2>/dev/null || true)
+            if [ -z "$tag" ]; then
+              echo "no tag: using the fallback in build.gradle.kts"
+              exit 0
+            fi
+          fi
+          if ! printf '%s' "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            if [ "$GITHUB_EVENT_NAME" = "release" ]; then
+              echo "tag '$tag' is not vX.Y.Z"
+              exit 1
+            fi
+            echo "latest tag '$tag' is not vX.Y.Z: using fallback"
+            exit 0
+          fi
+          name="${tag#v}"
+          major=$((10#$(printf '%s' "$name" | cut -d. -f1)))
+          minor=$((10#$(printf '%s' "$name" | cut -d. -f2)))
+          patch=$((10#$(printf '%s' "$name" | cut -d. -f3)))
+          code=$(( major * 1000 + minor * 100 + patch ))
+          if [ "$GITHUB_EVENT_NAME" != "release" ]; then
+            name="$name+$(git rev-parse --short HEAD)"
+          fi
+          echo "VERSION_ARGS=-PversionNameOverride=$name -PversionCodeOverride=$code" >> "$GITHUB_ENV"
+          echo "$tag -> versionName=$name versionCode=$code"
+
+      # The tests run on the release variant with the same properties as the build, so the build
+      # finds the app already compiled; the daemon stays up between the two steps, and test results
+      # whose inputs have not changed come from the build cache.
+      - name: test
+        run: gradle :app:testReleaseUnitTest $VERSION_ARGS
+
+      - name: build
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleRelease $VERSION_ARGS
+
+      # The Windows side ships as its source tree without generated files. config.json is the one
+      # file that can hold a PSK, and the settings window writes it on first Apply, so a committed
+      # copy fails the build rather than shipping.
+      - name: package Windows side
+        working-directory: windows
+        run: |
+          if [ -e app/config.json ]; then
+            echo "windows/app/config.json is committed; it must stay local"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/pc"
+          cp configurator.py install.ps1 uninstall.ps1 "$RUNNER_TEMP/pc/"
+          cp -r app "$RUNNER_TEMP/pc/app"
+          rm -f "$RUNNER_TEMP/pc/app"/clipsync.log* "$RUNNER_TEMP/pc/app/config.json"
+          rm -rf "$RUNNER_TEMP/pc/app/__pycache__"
+          (cd "$RUNNER_TEMP/pc" && zip -q -r "$RUNNER_TEMP/windows.zip" .)
+
+      - name: collect files
+        working-directory: .
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/*.apk dist/
+          cp "$RUNNER_TEMP/windows.zip" dist/
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          name: clipsync
+          path: dist/
+          retention-days: 1
+
+      - name: attach to release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*
+
+      - name: delete older artifacts
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEEP: ${{ steps.upload.outputs.artifact-id }}
+        run: |
+          if [ -z "$KEEP" ]; then exit 0; fi
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=clipsync&per_page=100" \
+            --jq ".artifacts[] | select(.id != $KEEP) | .id" |
+          while read -r id; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" && echo "deleted artifact $id"
+          done

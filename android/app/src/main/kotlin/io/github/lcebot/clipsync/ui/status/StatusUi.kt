@@ -20,6 +20,8 @@ data class StatusUi(
     /** The service process exists and has not reported "stopped". Drives the Start or Stop pair. */
     val running: Boolean,
     val battery: Battery,
+    /** The system blocks this app's LAN traffic until local network access is granted. */
+    val lanBlocked: Boolean,
     val relayCount: Int,
     val peers: List<PeerUi>,
     val indirectPeers: List<IndirectPeerUi>,
@@ -33,7 +35,7 @@ data class StatusUi(
      * their own heading, where a number that included them would need explaining.
      */
     @Immutable
-    data class Chip(@StringRes val label: Int, val count: Int?, val dimmed: Boolean, val clickable: Boolean)
+    data class Chip(@StringRes val label: Int, val count: Int?, val dimmed: Boolean)
 
     enum class Battery {
         HIDDEN,
@@ -46,9 +48,10 @@ data class StatusUi(
     companion object {
         val Initial = StatusUi(
             link = Link.IDLE,
-            chip = Chip(R.string.state_stopped, null, dimmed = true, clickable = false),
+            chip = Chip(R.string.state_stopped, null, dimmed = true),
             running = false,
             battery = Battery.HIDDEN,
+            lanBlocked = false,
             relayCount = 0,
             peers = emptyList(),
             indirectPeers = emptyList(),
@@ -69,11 +72,12 @@ data class TargetUi(val target: String?, val reason: String?, val why: Status.Wh
 /**
  * The rules from one status snapshot to the screen.
  *
- * [alive] and [exemptFromBatteryOptimisation] are passed in, not read here, so the mapping itself
- * touches no clock and no system service: the caller reads both once, alongside the snapshot.
+ * [alive], [exemptFromBatteryOptimisation] and [lanAllowed] are passed in, not read here, so the
+ * mapping itself touches no clock and no system service: the caller reads them once, alongside the
+ * snapshot.
  */
 object StatusRules {
-    fun toUi(s: Status.Snapshot, alive: Boolean, exemptFromBatteryOptimisation: Boolean): StatusUi {
+    fun toUi(s: Status.Snapshot, alive: Boolean, exemptFromBatteryOptimisation: Boolean, lanAllowed: Boolean): StatusUi {
         // A process that is gone without writing "stopped" has been killed. The watchdog restarts
         // it, and until then the screen says it is not running and lists nothing, rather than
         // showing the last peers a dead process wrote.
@@ -110,12 +114,10 @@ object StatusRules {
                 label = label,
                 count = if (connected) s.count() else null,
                 dimmed = stopped,
-                // Tappable whenever there is anything to list, including "nothing is connected and
-                // here is why", the case the sheet is most worth opening for.
-                clickable = peers.isNotEmpty() || indirect.isNotEmpty() || targets.isNotEmpty(),
             ),
             running = !stopped,
             battery = battery,
+            lanBlocked = !lanAllowed,
             relayCount = if (killed) 0 else s.relayCount,
             peers = peers,
             indirectPeers = indirect,

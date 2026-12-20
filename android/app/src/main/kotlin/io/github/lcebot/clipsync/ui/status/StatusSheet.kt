@@ -1,71 +1,84 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
 
 package io.github.lcebot.clipsync.ui.status
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.clipsync.Node
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.Status
+import io.github.lcebot.clipsync.ui.common.LIST_TEXT_INSET
+import io.github.lcebot.clipsync.ui.common.ModalSheet
+import io.github.lcebot.clipsync.ui.common.PAGE_BOTTOM
+import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
+import io.github.lcebot.clipsync.ui.common.ROW_PADDING
+import io.github.lcebot.clipsync.ui.common.SECTION_GAP
+import io.github.lcebot.clipsync.ui.common.SECTION_TOP
+import io.github.lcebot.clipsync.ui.common.SectionHeader
+import io.github.lcebot.clipsync.ui.common.SectionNote
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
-import io.github.lcebot.clipsync.ui.theme.Dimens
+import io.github.lcebot.clipsync.ui.common.rememberSheetCloser
+import io.github.lcebot.clipsync.ui.common.segmentColors
+import io.github.lcebot.clipsync.ui.common.segmentShape
 
 /**
- * Peers, shown when the status chip is tapped.
- *
- * A bottom sheet rather than a dialog: M3 reserves dialogs for decisions that need an answer, and
- * this is supplementary content to glance at and dismiss. It renders the same [StatusUi] the chip
- * does, so "Connected (2)" can never sit above a sheet that lists one peer.
+ * The devices behind the status chip, shown when it is tapped. A sheet rather than a page or a
+ * dialog: it is supplementary content to glance at and dismiss, mostly while finding out why a
+ * device has not connected. It renders the same [StatusUi] the chip does, so "Connected (2)" can
+ * never sit above a sheet that lists one device. It opens in full, so a short list is never cut off
+ * by a sheet resting half open.
  */
 @Composable
 fun StatusSheet(status: StatusUi, onDismiss: () -> Unit, onCopy: (String) -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Text(
-            text = stringResource(R.string.sheet_title),
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = Dimens.SheetGutter),
-        )
-        // Under the title, not at the foot: a sheet arrives from the bottom edge, so its last line is
-        // the one the animation sweeps past and the one a partly open sheet cuts off.
-        Text(
-            text = stringResource(R.string.dialog_tap_to_copy),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = Dimens.SheetGutter, end = Dimens.SheetGutter, top = 2.dp, bottom = Dimens.SpacingField),
-        )
-        LazyColumn(Modifier.padding(bottom = Dimens.PageGutter)) {
-            val rows = rowsFor(status)
+    val closer = rememberSheetCloser(onDismiss)
+    val rows = rowsFor(status)
+    ModalSheet(closer) {
+        LazyColumn(contentPadding = PaddingValues(start = PAGE_SIDE, end = PAGE_SIDE, bottom = PAGE_BOTTOM)) {
+            item(key = "intro") {
+                // The hint sits under the title, not at the foot: a sheet arrives from the bottom
+                // edge, so its last line is the one a partly drawn sheet cuts off.
+                Column(Modifier.padding(horizontal = LIST_TEXT_INSET)) {
+                    Text(
+                        stringResource(R.string.sheet_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    SectionNote(stringResource(R.string.status_copy_hint), Modifier.padding(top = 4.dp))
+                }
+            }
             items(count = rows.size, key = { rows[it].key }) { i ->
-                val row = rows[i]
-                val motion = Modifier.animateItem()
-                when (row) {
-                    is SheetRow.Header -> Header(stringResource(row.text), motion)
-                    is SheetRow.Device -> DeviceCard(row, onCopy, motion)
+                val motion = animateRow()
+                when (val row = rows[i]) {
+                    is SheetRow.Header -> SectionHeader(
+                        stringResource(row.text),
+                        modifier = motion,
+                        // After the intro the first heading keeps the intro's 12dp, as an intro keeps
+                        // from whatever follows it; later headings start a section 24dp down.
+                        top = if (i == 0) SECTION_GAP else SECTION_TOP,
+                    )
+                    is SheetRow.Device -> DeviceRow(row, onCopy, motion, top = deviceTop(i, row))
                 }
             }
         }
@@ -73,7 +86,28 @@ fun StatusSheet(status: StatusUi, onDismiss: () -> Unit, onCopy: (String) -> Uni
 }
 
 /**
- * One row of the sheet. [key] is identity across refreshes, not a label, so a peer that moves
+ * Rows fade in and out and slide to their new places on the theme's default springs, the same specs
+ * for the heading of a group as for its devices, so a group that appears or leaves does so as one.
+ */
+@Composable
+private fun LazyItemScope.animateRow(): Modifier = Modifier.animateItem(
+    fadeInSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+    placementSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+    fadeOutSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+)
+
+/**
+ * The space above a device: the segmented gap between devices of one group, none under its
+ * heading, which keeps its own, and the intro's 12dp for the lone "nothing connected" row.
+ */
+private fun deviceTop(position: Int, row: SheetRow.Device): Dp = when {
+    row.index > 0 -> ListItemDefaults.SegmentedGap
+    position == 0 -> SECTION_GAP
+    else -> 0.dp
+}
+
+/**
+ * One row of the sheet. [key] is identity across refreshes, not a label, so a device that moves
  * between groups animates as itself.
  */
 @Immutable
@@ -86,9 +120,9 @@ private sealed interface SheetRow {
         override val key: String,
         val name: String,
         val fields: List<Field>,
-        /** What a tap copies, or null for the "nothing connected" card, which copies nothing. */
+        /** What a tap copies, or null for the "nothing connected" row, which copies nothing. */
         val copy: String?,
-        /** Where the card sits in its group, which decides its corners. */
+        /** Where the row sits in its group, which decides its corners. */
         val index: Int = 0,
         val count: Int = 1,
     ) : SheetRow
@@ -157,8 +191,8 @@ private fun rowsFor(s: StatusUi): List<SheetRow> {
 }
 
 /**
- * Each run of cards under one heading becomes one expressive group: large corners on the outside
- * of the run, small ones between its cards.
+ * Each run of devices under one heading becomes one segmented group: large corners on the outside
+ * of the run, small ones between its rows.
  */
 private fun shaped(rows: List<SheetRow>): List<SheetRow> {
     val out = rows.toMutableList()
@@ -180,7 +214,7 @@ private fun shaped(rows: List<SheetRow>): List<SheetRow> {
 }
 
 /**
- * Keys come from what peers report about themselves, which can repeat (a missing id, one device
+ * Keys come from what devices report about themselves, which can repeat (a missing id, one device
  * reached two ways); a repeated key crashes a lazy list. Later repeats get a suffix, so the first
  * keeps its identity and animation.
  */
@@ -198,60 +232,58 @@ private fun uniqueKeys(rows: List<SheetRow>): List<SheetRow> {
 
 private fun String?.orUnknown(): String = if (isNullOrEmpty()) "?" else this
 
-/** Same treatment as a Settings section title, so the two surfaces read as one app. */
-@Composable
-private fun Header(text: String, modifier: Modifier) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(start = Dimens.SheetGutter, end = Dimens.SheetGutter, top = Dimens.CardPadding, bottom = Dimens.SpacingGroup)
-            .semantics { heading() },
-    )
-}
-
 /**
- * One device: a peer that is up, or a target that is not. The whole card copies its details, and
- * the click is labelled, because nothing in the card's own text says what pressing it does.
- * Labelled fields in two columns, so values line up down a card and can be compared across cards.
+ * One device: a peer that is up, or a target that is not. The whole row copies its details. Labelled
+ * fields in two columns, so values line up down a group and can be compared across rows.
  */
 @Composable
-private fun DeviceCard(row: SheetRow.Device, onCopy: (String) -> Unit, modifier: Modifier) {
+private fun DeviceRow(row: SheetRow.Device, onCopy: (String) -> Unit, modifier: Modifier, top: Dp) {
     val haptics = rememberHaptics()
     val copyLabel = stringResource(R.string.card_copy)
-    val shapes = ListItemDefaults.segmentedShapes(index = row.index, count = row.count)
-    val copy = row.copy
-    val base = modifier
-        .fillMaxWidth()
-        .padding(start = Dimens.SheetGutter, end = Dimens.SheetGutter, bottom = ListItemDefaults.SegmentedGap)
-    SegmentedListItem(
-        shapes = shapes,
-        // A plain item made clickable, rather than the clickable item overload, because only
-        // clickable takes a label for the action; the clip keeps the ripple on the item's shape.
-        modifier = if (copy == null) base else base
-            .clip(shapes.shape)
-            .clickable(onClickLabel = copyLabel, onClick = haptics.ticking { onCopy(copy) }),
-        supportingContent = if (row.fields.isEmpty()) null else {
-            {
-                // A field is closer to its neighbours than the fields are to the name, which is
-                // what makes them read as one block under it.
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(Dimens.SpacingSeam),
-                    modifier = Modifier.padding(top = Dimens.SpacingSeam),
-                ) {
-                    row.fields.forEach { FieldRow(it) }
-                }
+    val shapes = ListItemDefaults.shapes(shape = segmentShape(row.index, row.count))
+    val base = modifier.fillMaxWidth().padding(top = top)
+    val supporting: (@Composable () -> Unit)? = if (row.fields.isEmpty()) null else {
+        {
+            // A field is closer to its neighbours than the fields are to the name, which is what
+            // makes them read as one block under it.
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 4.dp)) {
+                row.fields.forEach { FieldRow(it) }
             }
-        },
-        content = {
-            Text(
-                text = row.name.ifEmpty { stringResource(R.string.sheet_none) },
-                style = MaterialTheme.typography.titleMedium,
-            )
-        },
-    )
+        }
+    }
+    val name: @Composable () -> Unit = { Text(row.name.ifEmpty { stringResource(R.string.sheet_none) }) }
+    val copy = row.copy
+    if (copy == null) {
+        SegmentedListItem(
+            shapes = shapes,
+            colors = segmentColors(),
+            contentPadding = ROW_PADDING,
+            modifier = base,
+            supportingContent = supporting,
+            content = name,
+        )
+    } else {
+        val copyIt = {
+            // Copying is an outcome, so it gets the confirming feel rather than a press tick.
+            haptics.confirm()
+            onCopy(copy)
+        }
+        SegmentedListItem(
+            onClick = copyIt,
+            shapes = shapes,
+            colors = segmentColors(),
+            contentPadding = ROW_PADDING,
+            // Nothing in the row's own text says what pressing it does, so the click is named.
+            modifier = base.semantics {
+                onClick(label = copyLabel) {
+                    copyIt()
+                    true
+                }
+            },
+            supportingContent = supporting,
+            content = name,
+        )
+    }
 }
 
 /**
@@ -281,7 +313,7 @@ private fun FieldRow(field: Field) {
 }
 
 /**
- * Red means the user has something to fix; tertiary is a peer that announced it is asleep, an accent
+ * Red means there is something to fix; tertiary is a device that announced it is asleep, an accent
  * and not an alarm; a note (such as "same device as") recedes; everything else reads as ordinary.
  */
 @Composable

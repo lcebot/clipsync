@@ -49,16 +49,21 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
+import io.github.lcebot.clipsync.ui.common.PAGE_BOTTOM
+import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
+import io.github.lcebot.clipsync.ui.common.PAGE_TOP
+import io.github.lcebot.clipsync.ui.common.SECTION_GAP
+import io.github.lcebot.clipsync.ui.common.SECTION_TOP
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.sharedAxisX
-import io.github.lcebot.clipsync.ui.theme.Dimens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
  * Setting up ClipSync, as a screen rather than a dialog: a dialog's padding is not symmetric and
- * everything inside inherits that, while here one gutter ([Dimens.WelcomeGutter]) is the only
- * horizontal measurement on both pages.
+ * everything inside inherits that, while here the page side ([PAGE_SIDE]) is the only horizontal
+ * measurement on both pages, so text and buttons share one edge.
  */
 @Composable
 fun WelcomeScreen(
@@ -75,30 +80,28 @@ fun WelcomeScreen(
     // Only the second page consumes back. On the first, back is the system's, so its predictive
     // animation shows the user where they are going.
     BackHandler(enabled = page == 1) {
+        haptics.tap()
         page = 0
-        haptics.tick()
     }
 
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
         AnimatedContent(
             targetState = page,
             // Shared X axis: the two pages are steps in a sequence, which is what lateral motion means.
-            transitionSpec = {
-                sharedAxisX(targetState > initialState, motion.defaultEffectsSpec(), motion.defaultSpatialSpec())
-            },
+            transitionSpec = { sharedAxisX(targetState > initialState, motion) },
             label = "welcome page",
             modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
         ) { p ->
             if (p == 0) {
                 IntroPage(animateEntrance = !entered, onEntered = { entered = true }) {
+                    haptics.tap()
                     page = 1
-                    haptics.tick()
                 }
             } else {
                 ChoosePage(
-                    onJoin = haptics.ticking(onJoin),
-                    onGenerate = haptics.ticking(onGenerate),
-                    onManual = haptics.ticking(onManual),
+                    onJoin = { haptics.tap(); onJoin() },
+                    onGenerate = { haptics.tap(); onGenerate() },
+                    onManual = { haptics.tap(); onManual() },
                 )
             }
         }
@@ -108,7 +111,7 @@ fun WelcomeScreen(
 @Composable
 private fun IntroPage(animateEntrance: Boolean, onEntered: () -> Unit, onNext: () -> Unit) {
     val rise = rememberRise(count = 4, animate = animateEntrance, onDone = onEntered)
-    Column(Modifier.fillMaxSize().padding(horizontal = Dimens.WelcomeGutter, vertical = 32.dp)) {
+    Column(Modifier.fillMaxSize().padding(start = PAGE_SIDE, end = PAGE_SIDE, top = PAGE_TOP, bottom = PAGE_BOTTOM)) {
         // The hero, in a tonal container, because a bare glyph on a surface reads as an icon that
         // lost its button. One of M3 Expressive's own shapes rather than a circle: this is the first
         // thing a new install shows and the one place the app can afford a bit of character. The
@@ -118,8 +121,8 @@ private fun IntroPage(animateEntrance: Boolean, onEntered: () -> Unit, onNext: (
         val heroShape = MaterialShapes.Cookie9Sided.toShape()
         Box(
             Modifier
-                .padding(top = 24.dp)
-                .size(120.dp)
+                .padding(top = SECTION_TOP)
+                .size(HERO_SIZE)
                 .align(Alignment.CenterHorizontally)
                 .then(rise.modifier(0, scaleFrom = HERO_SCALE))
                 .background(MaterialTheme.colorScheme.primaryContainer, heroShape),
@@ -135,13 +138,13 @@ private fun IntroPage(animateEntrance: Boolean, onEntered: () -> Unit, onNext: (
             text = stringResource(R.string.welcome_title),
             style = MaterialTheme.typography.displaySmallEmphasized,
             color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(top = 40.dp).fillMaxWidth().then(rise.modifier(1)),
+            modifier = Modifier.padding(top = HERO_GAP).fillMaxWidth().then(rise.modifier(1)),
         )
         Text(
-            text = stringResource(R.string.welcome_body),
+            text = stringResource(R.string.welcome_summary),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 16.dp).fillMaxWidth().then(rise.modifier(2)),
+            modifier = Modifier.padding(top = SECTION_GAP).fillMaxWidth().then(rise.modifier(2)),
         )
         Spacer(Modifier.weight(1f))
         Button(
@@ -156,7 +159,7 @@ private fun IntroPage(animateEntrance: Boolean, onEntered: () -> Unit, onNext: (
 
 @Composable
 private fun ChoosePage(onJoin: () -> Unit, onGenerate: () -> Unit, onManual: () -> Unit) {
-    Column(Modifier.fillMaxSize().padding(horizontal = Dimens.WelcomeGutter, vertical = 32.dp)) {
+    Column(Modifier.fillMaxSize().padding(start = PAGE_SIDE, end = PAGE_SIDE, top = PAGE_TOP, bottom = PAGE_BOTTOM)) {
         // One part of space above the text for two below it: text hung slightly above the middle is
         // the shape the eye expects to read from, and dead centre looks like it fell.
         Spacer(Modifier.weight(1f))
@@ -169,23 +172,23 @@ private fun ChoosePage(onJoin: () -> Unit, onGenerate: () -> Unit, onManual: () 
             text = stringResource(R.string.welcome_choose_body),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 12.dp),
+            modifier = Modifier.padding(top = SECTION_GAP),
         )
         Art()
         // Filled, then tonal, then text: the emphasis ladder IS the recommendation. Taking the key
         // from a device that has it is what almost everyone should do, making one is what the first
         // device does once, and typing 64 hex characters is what pairing exists to avoid.
         Button(onClick = onJoin, shapes = ButtonDefaults.shapes(), modifier = Modifier.fillMaxWidth().heightIn(min = BIG_BUTTON)) {
-            Text(stringResource(R.string.first_run_join), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.first_run_join_existing), style = MaterialTheme.typography.titleMedium)
         }
         FilledTonalButton(
             onClick = onGenerate,
             shapes = ButtonDefaults.shapes(),
-            modifier = Modifier.padding(top = 12.dp).fillMaxWidth().heightIn(min = BIG_BUTTON),
+            modifier = Modifier.padding(top = CONTROL_GAP).fillMaxWidth().heightIn(min = BIG_BUTTON),
         ) {
-            Text(stringResource(R.string.first_run_generate), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.first_run_first_device), style = MaterialTheme.typography.titleMedium)
         }
-        TextButton(onClick = onManual, modifier = Modifier.padding(top = 4.dp).fillMaxWidth()) {
+        TextButton(onClick = onManual, shapes = ButtonDefaults.shapes(), modifier = Modifier.padding(top = 4.dp).fillMaxWidth()) {
             Text(stringResource(R.string.first_run_manual))
         }
     }
@@ -207,7 +210,7 @@ private fun ColumnScope.Art() {
         modifier = Modifier
             .weight(2f)
             .fillMaxWidth()
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+            .padding(horizontal = ART_INSET, vertical = SECTION_TOP),
     )
 }
 
@@ -246,6 +249,14 @@ private fun rememberRise(count: Int, animate: Boolean, onDone: () -> Unit): Rise
 }
 
 private val RISE = 32.dp
+
+private val HERO_SIZE = 120.dp
+
+/** The illustration keeps further in than the text, so it reads as a picture and not a banner. */
+private val ART_INSET = 32.dp
+
+/** Between the hero and the title: more than a section's gap, since the hero heads the whole page. */
+private val HERO_GAP = 40.dp
 
 /** The expressive medium button height: the choices on this screen are the whole screen's point. */
 private val BIG_BUTTON = 56.dp
