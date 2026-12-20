@@ -51,6 +51,11 @@ def main():
         "--lto=yes",
         # -OO drops asserts and docstrings; nothing here reads either at run time.
         "--python-flag=-OO",
+        # Standard library that only optional imports reach: shutil tries the compressors and asyncio
+        # tries ssl, and both carry on without them. Left out, they take their DLLs with them.
+        "--nofollow-import-to=" + ",".join([
+            "ssl", "lzma", "bz2", "compression.zstd", "decimal", "_pydecimal", "xml",
+            "multiprocessing", "concurrent.futures.process"]),
         "--jobs={}".format(args.jobs),
         "--assume-yes-for-downloads",
         "--remove-output",

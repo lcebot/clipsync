@@ -47,8 +47,7 @@ import struct
 import threading
 import time
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from clipsync_aead import ChaCha20Poly1305, InvalidTag
 
 __all__ = [
     "T_HELLO", "T_BYE", "T_PING", "T_PONG", "T_KEYS", "T_CLIP",

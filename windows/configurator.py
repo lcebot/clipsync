@@ -381,11 +381,11 @@ def move_firewall(old_port: int, new_port: int) -> str:
     """
     # The span the provider searches and the span install.ps1 opened are one number, so it is taken
     # from the module that owns it rather than written down a third time. Imported here and not at
-    # the top: clipsync_pair pulls in cryptography, and a PC missing it must still be able to open
-    # this window and fix its settings.
+    # the top: clipsync_pair loads OpenSSL through clipsync_aead, and a PC where that fails must still
+    # be able to open this window and fix its settings.
     try:
         from clipsync_pair import PAIR_PORT_SPAN
-    except ImportError:
+    except (ImportError, OSError):
         return "the pairing module could not be loaded, so the rules were left alone"
     result = _powershell(_FIREWALL_SCRIPT, {
         "CLIPSYNC_OLD_PORT": str(old_port), "CLIPSYNC_NEW_PORT": str(new_port),
@@ -1049,7 +1049,7 @@ class App:
             return
         try:
             import clipsync_pair
-        except ImportError as e:                    # pragma: no cover - a broken install
+        except (ImportError, OSError) as e:         # pragma: no cover - a broken install
             messagebox.showerror("Cannot pair", str(e), parent=self.root)
             return
 
@@ -1141,7 +1141,7 @@ class App:
             return
         try:
             import clipsync_pair
-        except ImportError as e:                    # pragma: no cover - a broken install
+        except (ImportError, OSError) as e:         # pragma: no cover - a broken install
             messagebox.showerror("Cannot share", str(e), parent=self.root)
             return
 

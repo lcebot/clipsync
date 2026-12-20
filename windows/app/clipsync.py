@@ -36,10 +36,11 @@ partial and the next OFFER/WANT moves only what is missing.  Two size limits: ma
 for clients on the internet, max_file_bytes_local for clients on the LAN (the client says which
 in HELLO: it connected via mDNS, or the peer address is on one of its own prefixes).
 
-Received files are stored in `files_dir` (default: received/ next to this script), which is also
+Received files are stored in `files_dir` (default: received/ next to config.json), which is also
 the transfer cache (a file still there is never transferred again), and put on the clipboard as
 a file (CF_HDROP: Ctrl+V in Explorer or any app that accepts dropped files); images additionally
-as "PNG" and, when Pillow is installed, CF_DIB so image editors / chat apps paste them as pictures.
+as "PNG" and CF_DIB (converted through WIC, see clipsync_image) so image editors and chat apps
+paste them as pictures.
 Locally, a copied file (Explorer) or image (screenshot, browser) is offered; text goes as CLIP.
 
 Discovery has two independent halves, named for how a peer is found rather than for the route
@@ -56,7 +57,6 @@ import ctypes
 import ctypes.wintypes as wt
 import hashlib
 import hmac
-import io
 import ipaddress
 import json
 import logging
@@ -74,13 +74,6 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
-
-try:                                   # optional: converts between DIB and PNG for image clips
-    from PIL import Image
-except ImportError:                    # pragma: no cover
-    Image = None
-
 # ----------------------------------------------------------------------------- config
 # Defaults, parsing, validation and the ini writer live in clipsync_config so that configurator.py
 # can import the rules instead of restating them. That module is deliberately free of side effects;
@@ -89,6 +82,7 @@ except ImportError:                    # pragma: no cover
 from clipsync_config import (CHUNK, LOG_PATH, Cfg, is_self, Schedule, schedule_from_raw,  # noqa: E402
                              schedule_to_raw, save_schedule, read_config, random_psk_hex,
                              short_key, as_bool, check_psk, EXTEND_MS, PRE_RETIRE_MS)
+from clipsync_image import bmp_to_png, png_and_dib   # noqa: E402
 from clipsync_node import declaration, node_id, node_name, short_id   # noqa: E402
 # Frame types, the key schedule and SecureChannel, so that clipsync_pair.py can speak the protocol
 # without importing this module and its side effects.  A star import, unusually, because these are
@@ -656,11 +650,11 @@ def clipboard_read(cfg: Cfg):
             h = user32.GetClipboardData(CF_DIB)
             if h:
                 bmp = dib_to_bmp(_global_bytes(h))
-                if Image is not None:
-                    out = io.BytesIO()
-                    Image.open(io.BytesIO(bmp)).save(out, "PNG")
-                    png = out.getvalue()
-                else:
+                try:
+                    png = bmp_to_png(bmp)
+                except OSError as e:
+                    # A DIB layout WIC does not read still travels, as the BMP it already is.
+                    log.info("DIB to PNG conversion failed, sending the BMP: %s", e)
                     path = unique_path(cfg.files_dir, time.strftime("clip_%Y%m%d_%H%M%S.bmp"))
                     with open(path, "wb") as f:
                         f.write(bmp)
@@ -738,18 +732,11 @@ def clipboard_set_file(path: str, mime: str) -> int:
         with open(path, "rb") as f:
             data = f.read()
         png = data if mime == "image/png" else None
-        if Image is not None:
-            try:
-                im = Image.open(io.BytesIO(data))
-                if png is None:
-                    out = io.BytesIO()
-                    im.save(out, "PNG")
-                    png = out.getvalue()
-                bmp = io.BytesIO()
-                im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB").save(bmp, "BMP")
-                images.append((CF_DIB, bmp.getvalue()[14:]))
-            except Exception as e:
-                log.info("image conversion skipped: %s", e)
+        try:
+            png, dib = png_and_dib(data, mime == "image/png")
+            images.append((CF_DIB, dib))
+        except OSError as e:
+            log.info("image conversion skipped: %s", e)
         if png:
             images.append((CF_PNG, png))
     return _clipboard_write((CF_HDROP, drop), *images)
@@ -3411,8 +3398,6 @@ def main():
     # First line of every run. The id is per-process (see clipsync_node), so this is what ties every
     # later "client <id> connected" in this file to the session it belongs to.
     log.info("ClipSync %s, node %s (protocol %d)", node_name(), short_id(node_id()), PROTOCOL_VERSION)
-    if Image is None:
-        log.info("Pillow not installed: images are still exchanged as files; install 'pillow' to paste them as pictures")
 
     # A key with no recorded start date is 55 years old by arithmetic and zero seconds old by
     # intent, and schedule_from_raw resolves that to "now" in memory only, so every restart reset

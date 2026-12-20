@@ -23,7 +23,7 @@ import socket
 import threading
 import time
 
-from cryptography.exceptions import InvalidTag
+from clipsync_aead import InvalidTag
 
 from clipsync_proto import (PROTOCOL_VERSION, T_HELLO, T_PAIR_ASK, T_PAIR_KEY, SecureChannel)
 
