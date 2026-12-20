@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,12 +40,14 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.Label
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -113,6 +116,7 @@ import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.segmentColors
 import io.github.lcebot.clipsync.ui.common.segmentShape
 import io.github.lcebot.clipsync.ui.status.StatusUi
+import io.github.lcebot.clipsync.ui.theme.withTabularFigures
 import kotlinx.coroutines.flow.drop
 import kotlin.math.roundToInt
 
@@ -367,8 +371,8 @@ internal fun SettingsPage(
         TonedAlertDialog(
             onDismissRequest = { confirmReplace = false },
             icon = R.drawable.ic_dice,
-            title = stringResource(R.string.psk_replace_title),
-            body = stringResource(R.string.settings_psk_replace_body),
+            title = { Text(stringResource(R.string.psk_replace_title)) },
+            text = { Text(stringResource(R.string.settings_psk_replace_body)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -386,19 +390,18 @@ internal fun SettingsPage(
             },
         )
     }
+    // Only OK, with nothing to decline: the switch is already on, and turning it off is the way back.
     if (explainRotation) {
         TonedAlertDialog(
             onDismissRequest = { explainRotation = false },
             icon = R.drawable.ic_restart,
-            title = stringResource(R.string.psk_rotate_title),
-            body = stringResource(R.string.settings_psk_rotate_body),
+            title = { Text(stringResource(R.string.psk_rotate_title)) },
+            text = { Text(stringResource(R.string.settings_psk_rotate_body)) },
             confirmButton = {
                 TextButton(onClick = { haptics.tap(); explainRotation = false }, shapes = ButtonDefaults.shapes()) {
                     Text(stringResource(android.R.string.ok))
                 }
             },
-            // Nothing to decline: the switch is already on, and turning it off is the way back.
-            dismissButton = {},
         )
     }
 }
@@ -584,7 +587,7 @@ private fun NumberRow(
                 state = state,
                 isError = error != null,
                 lineLimits = TextFieldLineLimits.SingleLine,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.End, fontFeatureSettings = "tnum"),
+                textStyle = MaterialTheme.typography.bodyLarge.withTabularFigures().copy(textAlign = TextAlign.End),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false, imeAction = ImeAction.Next),
                 contentPadding = OutlinedTextFieldDefaults.contentPaddingWithoutLabel(top = NUMBER_FIELD_INSET, bottom = NUMBER_FIELD_INSET),
                 placeholder = placeholder?.let { id ->
@@ -712,8 +715,11 @@ private val NUMBER_ROW_PADDING = PaddingValues(horizontal = 16.dp, vertical = 8.
 private val SETTING_ICON_SIZE = 40.dp
 
 /**
- * A slider over an index into a table of unevenly spaced steps, as a row: the label names the
- * setting and shows the value, and a screen reader hears the real value ("4000 ms"), never the
+ * A slider over an index into a table of unevenly spaced steps, as a row: the setting's name, with
+ * its value at rest on the name's line as a list item's trailing supporting text, and under them the
+ * slider across the row's full width. While held, the value also shows above the handle, in a pill
+ * of the inverse surface colours, since Compose's slider draws no value indicator of its own and the
+ * finger on the handle covers the row. A screen reader hears the real value ("4000 ms"), never the
  * index. Feedback on grab, on each step while dragging, and on release.
  */
 @Composable
@@ -737,14 +743,11 @@ private fun StepSlider(
         if ((state.value * last).roundToInt() != index) state.value = index / last
     }
     val current by rememberUpdatedState(index)
-    ContentRow(shape = shape, contentPadding = ROW_PADDING) {
-        Column(Modifier.fillMaxWidth()) {
-            // The setting's name at the start, its value at the end in the accent colour, the way
-            // system settings show a slider's current value.
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(label, modifier = Modifier.weight(1f))
-                Text(valueText, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            }
+    SegmentedListItem(
+        shapes = ListItemDefaults.shapes(shape = shape),
+        colors = segmentColors(),
+        contentPadding = ROW_PADDING,
+        supportingContent = {
             Slider(
                 state = state,
                 onValueChange = { v ->
@@ -757,13 +760,55 @@ private fun StepSlider(
                     }
                 },
                 interactionSource = interactions,
+                thumb = {
+                    Label(
+                        label = {
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = VALUE_INDICATOR_MIN_WIDTH, minHeight = VALUE_INDICATOR_MIN_HEIGHT)
+                                    .background(MaterialTheme.colorScheme.inverseSurface, CircleShape)
+                                    .padding(VALUE_INDICATOR_PADDING),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    valueText,
+                                    style = MaterialTheme.typography.labelLarge.withTabularFigures(),
+                                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        },
+                        interactionSource = interactions,
+                    ) {
+                        SliderDefaults.Thumb(interactionSource = interactions)
+                    }
+                },
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .padding(top = CONTROL_GAP)
                     .semantics {
                         contentDescription = label
                         stateDescription = valueText
                     },
             )
+        },
+    ) {
+        // Figures of one width keep the name still as the value changes.
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, modifier = Modifier.weight(1f))
+            Text(
+                valueText,
+                style = MaterialTheme.typography.labelSmall.withTabularFigures(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = CONTROL_GAP),
+            )
         }
     }
 }
+
+/**
+ * A slider's value indicator, as Material's own slider label measures it: 10dp beside the value,
+ * the value indicator's 12dp above and below it, and no smaller than 28 by 32dp.
+ */
+private val VALUE_INDICATOR_PADDING = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
+private val VALUE_INDICATOR_MIN_WIDTH = 28.dp
+private val VALUE_INDICATOR_MIN_HEIGHT = 32.dp

@@ -32,10 +32,10 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
+import io.github.lcebot.clipsync.ui.theme.withTabularFigures
 
 /**
  * The connection at a glance, in the top bar: a dot in the colour of the link and a word or two,
@@ -112,6 +112,3 @@ private fun StatusLabel(text: String) {
         Text(shown, style = style, maxLines = 1, softWrap = false)
     }
 }
-
-/** Figures of one width, keeping the theme's typeface, where a monospace family would set them apart. */
-private fun TextStyle.withTabularFigures(): TextStyle = copy(fontFeatureSettings = "tnum")

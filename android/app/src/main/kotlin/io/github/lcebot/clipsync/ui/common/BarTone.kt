@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -226,17 +225,18 @@ internal fun ToneBars(statusBar: () -> Float, navigationBar: () -> Float, button
  * Material's alert dialog, whose window dims what lies behind it, so its bars are toned by the
  * window's backdrop as dimmed. The toning rides in the icon slot, which every dialog of the app
  * fills, since it lays out nothing of its own there and so leaves the dialog's layout as it is. Only
- * the title is centred under the icon; the [body] keeps the start alignment Material gives it, since
- * it can run to several sentences and centred lines of prose are hard to follow.
+ * the title is centred under the icon; the [text] keeps the start alignment Material gives it, since
+ * it can run to several sentences and centred lines of prose are hard to follow. A dialog that only
+ * informs has no [dismissButton], since there is nothing to decline.
  */
 @Composable
 internal fun TonedAlertDialog(
     onDismissRequest: () -> Unit,
     @DrawableRes icon: Int,
-    title: String,
-    body: String,
+    title: @Composable () -> Unit,
+    text: @Composable () -> Unit,
     confirmButton: @Composable () -> Unit,
-    dismissButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null,
 ) {
     AlertDialog(
         onDismissRequest = onDismissRequest,
@@ -246,8 +246,8 @@ internal fun TonedAlertDialog(
             DimmedBars()
             Icon(painterResource(icon), contentDescription = null)
         },
-        title = { Text(title) },
-        text = { Text(body) },
+        title = title,
+        text = text,
     )
 }
 

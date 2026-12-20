@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.ui.common.ProvideBarTone
 
@@ -51,3 +52,10 @@ private fun clipSyncColorScheme(context: Context, dark: Boolean): ColorScheme {
         onErrorContainer = color(R.color.brand_on_error_container),
     )
 }
+
+/**
+ * Figures of one width, for a number that changes while it is read, so the text around it keeps
+ * still as the digits change. The font feature keeps the theme's own typeface, where a monospace
+ * family would set the number apart from the text around it.
+ */
+internal fun TextStyle.withTabularFigures(): TextStyle = copy(fontFeatureSettings = "tnum")

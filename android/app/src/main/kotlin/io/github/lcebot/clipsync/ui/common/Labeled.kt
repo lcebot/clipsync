@@ -15,10 +15,13 @@ import androidx.compose.ui.res.stringResource
 
 /** Icon-only controls name themselves in a tooltip on long press, as well as to screen readers. */
 @Composable
-internal fun Labeled(@StringRes label: Int, content: @Composable () -> Unit) {
+internal fun Labeled(@StringRes label: Int, content: @Composable () -> Unit) = Labeled(stringResource(label), content)
+
+@Composable
+internal fun Labeled(label: String, content: @Composable () -> Unit) {
     TooltipBox(
         positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-        tooltip = { PlainTooltip { Text(stringResource(label)) } },
+        tooltip = { PlainTooltip { Text(label) } },
         state = rememberTooltipState(),
         content = content,
     )
