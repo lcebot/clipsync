@@ -20,11 +20,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -66,9 +64,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -97,6 +92,7 @@ import io.github.lcebot.clipsync.ui.common.DICE_ICON
 import io.github.lcebot.clipsync.ui.common.ERROR_ICON
 import io.github.lcebot.clipsync.ui.common.HIDE_ICON
 import io.github.lcebot.clipsync.ui.common.Haptics
+import io.github.lcebot.clipsync.ui.common.KeyboardAway
 import io.github.lcebot.clipsync.ui.common.LIST_TEXT_INSET
 import io.github.lcebot.clipsync.ui.common.NoLineBreaks
 import io.github.lcebot.clipsync.ui.common.PAGE_BOTTOM
@@ -142,14 +138,11 @@ fun SettingsPage(
     onLocalNetworkFix: () -> Unit,
     onPair: () -> Unit,
     onSetup: () -> Unit,
+    keyboardAway: KeyboardAway,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHaptics()
     val problem = settings.saveProblem
-    val focus = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    val ime = WindowInsets.ime
-    val density = LocalDensity.current
     var confirmReplace by remember { mutableStateOf(false) }
     var explainRotation by remember { mutableStateOf(false) }
 
@@ -158,25 +151,13 @@ fun SettingsPage(
         snapshotFlow { settings.values() }.drop(1).collect { settings.saveProblem = null }
     }
 
-    // A field lets go of its focus once the keyboard is all the way down, whoever put it away, so no
-    // cursor is left blinking in a field nobody is typing in. Not before then: a field losing its
-    // focus restarts the keyboard's input, which cuts its slide short.
-    LaunchedEffect(ime, density, focus) {
-        snapshotFlow { ime.getBottom(density) == 0 }.drop(1).collect { down -> if (down) focus.clearFocus() }
-    }
-
     // No arranged spacing: each block carries its own gap, so a block that folds away takes its gap
     // with it inside the same animation instead of dropping it at the end.
     Column(
         modifier = modifier
             .fillMaxSize()
-            // A tap that no control takes puts the keyboard away, and the focus follows it down.
-            // Without a soft keyboard up, the focus goes at once.
-            .pointerInput(focus, keyboard, ime) {
-                detectTapGestures {
-                    if (ime.getBottom(this) > 0) keyboard?.hide() else focus.clearFocus()
-                }
-            }
+            // A tap that no control takes puts the keyboard away.
+            .pointerInput(keyboardAway) { detectTapGestures { keyboardAway.putAway() } }
             .verticalScroll(scroll)
             .padding(contentPadding)
             .padding(start = PAGE_SIDE, end = PAGE_SIDE, top = PAGE_TOP),
@@ -212,8 +193,9 @@ fun SettingsPage(
         // The ways to bring a device into the group come first: they are what a new device needs,
         // and each opens a flow of its own rather than editing a value here.
         Section(title = stringResource(R.string.section_quick_pair), first = true) {
-            row { NavRow(R.drawable.ic_pair, PAIR_ICON, R.string.pair_button, R.string.pair_summary, it, onPair) }
-            row { NavRow(R.drawable.ic_setup, SETUP_ICON, R.string.setup_button, R.string.setup_summary, it, onSetup) }
+            // Each opens a window of its own, which goes up as the keyboard goes down.
+            row { NavRow(R.drawable.ic_pair, PAIR_ICON, R.string.pair_button, R.string.pair_summary, it) { keyboardAway.putAway(onPair) } }
+            row { NavRow(R.drawable.ic_setup, SETUP_ICON, R.string.setup_button, R.string.setup_summary, it) { keyboardAway.putAway(onSetup) } }
         }
 
         // The service's own settings, under the switch's name: how this device is reached and
@@ -230,7 +212,7 @@ fun SettingsPage(
                             // Replacing a usable key cuts off every other device at once; a mis-tap
                             // that costs re-pairing the household is asked about first.
                             if (Config.checkPsk(settings.psk.text.toString()) != null) settings.newPsk()
-                            else confirmReplace = true
+                            else keyboardAway.putAway { confirmReplace = true }
                         },
                     )
                 }
@@ -244,7 +226,7 @@ fun SettingsPage(
                         settings.pskRotate = on
                         // Said once, when it is turned on: how often, who is still let in, and the
                         // one bad outcome.
-                        if (on) explainRotation = true
+                        if (on) keyboardAway.putAway { explainRotation = true }
                     },
                 )
             }

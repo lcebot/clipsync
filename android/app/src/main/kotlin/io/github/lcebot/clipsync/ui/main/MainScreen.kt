@@ -62,7 +62,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -72,6 +71,7 @@ import io.github.lcebot.clipsync.ui.common.OUTER_CORNER
 import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
 import io.github.lcebot.clipsync.ui.common.fadeThrough
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
+import io.github.lcebot.clipsync.ui.common.rememberKeyboardAway
 import io.github.lcebot.clipsync.ui.common.showLatest
 import io.github.lcebot.clipsync.ui.log.LogPage
 import io.github.lcebot.clipsync.ui.settings.SettingsPage
@@ -125,7 +125,7 @@ fun MainScreen(
     val logList = rememberLazyListState()
     val dirty by remember(settings) { derivedStateOf { settings.dirty } }
     val topBar = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val keyboard = LocalSoftwareKeyboardController.current
+    val keyboardAway = rememberKeyboardAway()
 
     // A newer message takes the place of the one showing rather than waiting behind it.
     LaunchedEffect(vm) {
@@ -171,7 +171,7 @@ fun MainScreen(
             MediumFlexibleTopAppBar(
                 title = { Text(stringResource(R.string.app_name), maxLines = 1) },
                 actions = {
-                    StatusChip(status, onClick = { sheetOpen = true })
+                    StatusChip(status, onClick = { keyboardAway.putAway { sheetOpen = true } })
                 },
                 scrollBehavior = topBar,
             )
@@ -229,6 +229,7 @@ fun MainScreen(
                             onLocalNetworkFix = onLocalNetworkFix,
                             onPair = onPair,
                             onSetup = onSetup,
+                            keyboardAway = keyboardAway,
                         )
                         Tab.LOG -> LogPage(
                             state = vm.log,
@@ -254,13 +255,13 @@ fun MainScreen(
                 sides = cutout,
                 onRevert = {
                     haptics.tap()
-                    keyboard?.hide()
+                    keyboardAway.putAway()
                     vm.revert()
                 },
                 onApply = {
                     if (vm.apply()) {
                         haptics.confirm()
-                        keyboard?.hide()
+                        keyboardAway.putAway()
                     } else {
                         haptics.reject()
                     }
