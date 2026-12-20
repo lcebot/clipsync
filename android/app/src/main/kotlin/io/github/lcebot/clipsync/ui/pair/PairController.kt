@@ -6,6 +6,7 @@ import io.github.lcebot.clipsync.Config
 import io.github.lcebot.clipsync.Crypto
 import io.github.lcebot.clipsync.Logger
 import io.github.lcebot.clipsync.Mdns
+import io.github.lcebot.clipsync.PairFailure
 import io.github.lcebot.clipsync.PairJoiner
 import io.github.lcebot.clipsync.PairProvider
 import io.github.lcebot.clipsync.Pairing
@@ -113,6 +114,20 @@ class PairController(
 
     private val _ask = MutableStateFlow<PairAsk?>(null)
     val ask: StateFlow<PairAsk?> = _ask.asStateFlow()
+
+    /**
+     * A message for the sheet to show once, as it opens, about something done on the way to it.
+     * Here and not on the page: the sheet is a window over the page, so the page's snackbar would
+     * show under it.
+     */
+    @Volatile
+    var notice: Int? = null
+
+    fun takeNotice(): Int? {
+        val n = notice
+        notice = null
+        return n
+    }
 
     // ------------------------------------------------------------------ offering
 
@@ -267,7 +282,7 @@ class PairController(
                 finish(offering = false, message = app.getString(R.string.pair_join_done, r.device))
             } catch (e: Exception) {
                 Logger.i("pairing: $e")
-                set(PairUi.EnteringCode(device, e.message ?: e.javaClass.simpleName))
+                set(PairUi.EnteringCode(device, failureText(e)))
             }
         }
     }
@@ -287,6 +302,18 @@ class PairController(
         _ask.value?.answer?.complete(false)
         _ask.value = null
         p?.close()
+    }
+
+    /**
+     * The sheet's wording for a failed join. Anything that is not a [PairFailure] keeps its own
+     * message: it is rare, and the log has the rest.
+     */
+    private fun failureText(e: Exception): String = when (e) {
+        is PairFailure.OtherVersion -> app.getString(R.string.pair_other_version)
+        is PairFailure.NotOffering -> app.getString(R.string.pair_not_offering)
+        is PairFailure.WrongCode -> app.getString(R.string.pair_wrong_code)
+        is PairFailure.Unreachable -> app.getString(R.string.pair_unreachable)
+        else -> e.message ?: e.javaClass.simpleName
     }
 
     private fun isClosed(): Boolean = synchronized(lock) { closed }

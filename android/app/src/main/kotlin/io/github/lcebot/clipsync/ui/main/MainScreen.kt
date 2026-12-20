@@ -5,19 +5,13 @@ package io.github.lcebot.clipsync.ui.main
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
@@ -26,7 +20,6 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,7 +46,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -67,7 +59,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lcebot.clipsync.R
@@ -91,7 +82,8 @@ enum class Tab(val label: Int, val icon: Int) {
 /**
  * Two pages behind a navigation bar, under one collapsing top app bar whose only action is the
  * connection status. Settings is the home page, since the app is set up once and then runs in the
- * background. The floating actions are a different pair per page.
+ * background, so nothing floats over it until there is something to apply. The Log carries its own
+ * actions in a floating toolbar.
  *
  * The pages fade through and never slide: M3 reserves lateral motion for steps in a sequence, and
  * navigation bar destinations are peers.
@@ -103,13 +95,12 @@ fun MainScreen(
     onSetup: () -> Unit,
     onBatteryFix: () -> Unit,
     onLocalNetworkFix: () -> Unit,
-    onCopy: (text: String, message: Int) -> Unit,
+    onCopy: (text: String) -> Unit,
 ) {
     val status by vm.status.collectAsStateWithLifecycle()
     val actionState by vm.actions.collectAsStateWithLifecycle()
     val settings = vm.settings
-    // One pass per change of any field: it gates Apply, colours every field and opens the
-    // own-addresses group when it holds an error.
+    // One pass per change of any field: it gates Apply and colours every field.
     val validation by remember(settings) { derivedStateOf { settings.validate() } }
 
     var tab by rememberSaveable { mutableStateOf(Tab.SETTINGS) }
@@ -121,6 +112,7 @@ fun MainScreen(
 
     val settingsScroll = rememberScrollState()
     val logList = rememberLazyListState()
+    val dirty by remember(settings) { derivedStateOf { settings.dirty } }
     val topBar = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val fabThreshold = with(LocalDensity.current) { FAB_SCROLL_THRESHOLD.toPx() }
     val fabs = remember(fabThreshold) { FabExpansion(fabThreshold) }
@@ -192,25 +184,12 @@ fun MainScreen(
             }
         },
         floatingActionButton = {
-            ActionBar(
-                tab = tab,
-                actions = actionState.settingsActions(validation.ok),
-                expanded = fabs.expanded || !(if (tab == Tab.SETTINGS) settingsScroll.canScrollBackward else logList.canScrollBackward),
-                onApply = {
-                    haptics.tap()
-                    vm.apply()
-                },
-                onStop = {
-                    haptics.tap()
-                    vm.stop()
-                },
-                onCopyLog = {
-                    haptics.confirm()
-                    onCopy(vm.log.text(), R.string.snack_log_copied)
-                },
-                onClearLog = {
-                    haptics.tap()
-                    vm.log.clear()
+            ApplyFab(
+                visible = tab == Tab.SETTINGS && dirty,
+                enabled = validation.ok,
+                expanded = fabs.expanded || !settingsScroll.canScrollBackward,
+                onClick = {
+                    if (vm.apply()) haptics.confirm() else haptics.reject()
                 },
             )
         },
@@ -232,6 +211,18 @@ fun MainScreen(
                     validation = validation,
                     battery = status.battery,
                     lanBlocked = status.lanBlocked,
+                    serviceOn = actionState.switchOn,
+                    serviceBusy = actionState.switchBusy,
+                    onService = { on ->
+                        if (!on) {
+                            haptics.toggle(false)
+                            vm.stop()
+                        } else if (vm.apply(start = true)) {
+                            haptics.toggle(true)
+                        } else {
+                            haptics.reject()
+                        }
+                    },
                     scroll = settingsScroll,
                     contentPadding = padding,
                     onBatteryFix = onBatteryFix,
@@ -243,6 +234,14 @@ fun MainScreen(
                     state = vm.log,
                     listState = logList,
                     contentPadding = padding,
+                    onClear = {
+                        haptics.tap()
+                        vm.log.clear()
+                    },
+                    onCopy = {
+                        haptics.confirm()
+                        onCopy(vm.log.text())
+                    },
                 )
             }
         }
@@ -252,7 +251,7 @@ fun MainScreen(
         StatusSheet(
             status = status,
             onDismiss = { sheetOpen = false },
-            onCopy = { onCopy(it, R.string.snack_copied) },
+            onCopy = onCopy,
         )
     }
 }
@@ -269,131 +268,46 @@ private fun combine(inner: PaddingValues, cutout: PaddingValues): PaddingValues 
 }
 
 /**
- * The page's two actions, side by side and both labelled: on Settings, Start alone while the
- * service is stopped, Stop and Apply while it runs; on Log, Clear and Copy. Deliberately not a FAB
- * menu, a floating toolbar or a split button: each of those hides one of two peer actions behind a
- * press or a collapse, and both of these must be reachable at a glance. They shrink to their icons
- * while the page scrolls down and extend again on the way up or at the top.
- *
- * The pair swaps as one when the page changes, small parts on the fast springs, and the box around
- * it resizes on the same spring the pair scales on, unclipped so the shadows are not cut off.
+ * Apply, while the form differs from the file. It arrives and leaves on the fast springs as a small
+ * part of the page, unclipped so its shadow is whole, and shrinks to its icon while the page scrolls
+ * down. Disabled while a field holds an error, with M3's disabled treatment (onSurface at 12 % and
+ * 38 %), no elevation, no click, and announced as disabled; the colours cross over on the fast
+ * effects spring, so fixing the last error reads as the button settling rather than blinking.
  */
 @Composable
-private fun ActionBar(
-    tab: Tab,
-    actions: SettingsActions,
-    expanded: Boolean,
-    onApply: () -> Unit,
-    onStop: () -> Unit,
-    onCopyLog: () -> Unit,
-    onClearLog: () -> Unit,
-) {
+private fun ApplyFab(visible: Boolean, enabled: Boolean, expanded: Boolean, onClick: () -> Unit) {
     val motion = MaterialTheme.motionScheme
-    AnimatedContent(
-        targetState = tab,
-        transitionSpec = {
-            (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = ACTIONS_SCALE)) togetherWith
-                (fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = ACTIONS_SCALE)) using
-                SizeTransform(clip = false) { _, _ -> motion.fastSpatialSpec<IntSize>() }
-        },
-        contentAlignment = Alignment.BottomEnd,
-        label = "actions",
-    ) { page ->
-        Row(verticalAlignment = Alignment.Bottom) {
-            when (page) {
-                Tab.SETTINGS -> {
-                    StopSlot(visible = actions.showStop) {
-                        ActionFab(R.string.action_stop, R.drawable.ic_stop, primary = false, actions.stopEnabled, expanded, onStop)
-                    }
-                    val start = actions.primary == SettingsActions.Primary.START
-                    ActionFab(
-                        text = if (start) R.string.action_start else R.string.action_apply,
-                        icon = if (start) R.drawable.ic_play else R.drawable.ic_restart,
-                        primary = true,
-                        enabled = actions.primaryEnabled,
-                        expanded = expanded,
-                        onClick = onApply,
-                    )
-                }
-                Tab.LOG -> {
-                    ActionFab(R.string.log_clear, R.drawable.ic_clear, primary = false, enabled = true, expanded, onClearLog)
-                    Spacer(Modifier.width(ACTION_GAP))
-                    ActionFab(R.string.log_copy, R.drawable.ic_copy, primary = true, enabled = true, expanded, onCopyLog)
-                }
-            }
-        }
-    }
-}
-
-/**
- * The Stop button and the gap after it, coming and going as one, so the gap never lingers beside
- * Apply once Stop has gone: growing from the end beside Apply and fading and scaling in place, on
- * the fast springs as a small part of the page. Unclipped, so its shadow and press shape are whole
- * while it grows.
- */
-@Composable
-private fun StopSlot(visible: Boolean, content: @Composable () -> Unit) {
-    val motion = MaterialTheme.motionScheme
-    val effects = motion.fastEffectsSpec<Float>()
-    val spatial = motion.fastSpatialSpec<Float>()
-    val resize = motion.fastSpatialSpec<IntSize>()
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(effects) + scaleIn(spatial) + expandHorizontally(resize, expandFrom = Alignment.End, clip = false),
-        exit = fadeOut(effects) + scaleOut(spatial) + shrinkHorizontally(resize, shrinkTowards = Alignment.End, clip = false),
-    ) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            content()
-            Spacer(Modifier.width(ACTION_GAP))
-        }
-    }
-}
-
-/**
- * An extended FAB that can be disabled, which the component itself cannot: a pressed Stop or Start
- * waits greyed out for the service to arrive. M3's disabled treatment (onSurface at 12 % and 38 %),
- * no elevation, no click, and announced as disabled. The colours cross over on the fast effects
- * spring, so the wait reads as the button settling rather than blinking.
- */
-@Composable
-private fun ActionFab(text: Int, icon: Int, primary: Boolean, enabled: Boolean, expanded: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val fade = MaterialTheme.motionScheme.fastEffectsSpec<Color>()
+    val fade = motion.fastEffectsSpec<Color>()
     val container by animateColorAsState(
-        when {
-            !enabled -> colors.onSurface.copy(alpha = 0.12f)
-            primary -> colors.primaryContainer
-            else -> colors.surfaceContainerHigh
-        },
-        fade,
-        label = "fab-container",
+        if (enabled) colors.primaryContainer else colors.onSurface.copy(alpha = 0.12f), fade, label = "fab-container",
     )
     val content by animateColorAsState(
-        when {
-            !enabled -> colors.onSurface.copy(alpha = 0.38f)
-            primary -> colors.onPrimaryContainer
-            else -> colors.onSurface
-        },
-        fade,
-        label = "fab-content",
+        if (enabled) colors.onPrimaryContainer else colors.onSurface.copy(alpha = 0.38f), fade, label = "fab-content",
     )
-    ExtendedFloatingActionButton(
-        onClick = { if (enabled) onClick() },
-        expanded = expanded,
-        icon = { Icon(painterResource(icon), contentDescription = null) },
-        text = { Text(stringResource(text)) },
-        containerColor = container,
-        contentColor = content,
-        elevation = if (enabled) FloatingActionButtonDefaults.elevation() else FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
-        modifier = Modifier.semantics { if (!enabled) disabled() },
-    )
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = FAB_SCALE),
+        exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = FAB_SCALE),
+    ) {
+        ExtendedFloatingActionButton(
+            onClick = { if (enabled) onClick() },
+            expanded = expanded,
+            icon = { Icon(painterResource(R.drawable.ic_check), contentDescription = null) },
+            text = { Text(stringResource(R.string.action_apply)) },
+            containerColor = container,
+            contentColor = content,
+            elevation = if (enabled) FloatingActionButtonDefaults.elevation() else FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
+            modifier = Modifier.semantics { if (!enabled) disabled() },
+        )
+    }
 }
 
 /**
- * Whether the floating actions show their labels, decided with hysteresis: they shrink after the
- * page has travelled [thresholdPx] downwards and extend after the same distance upwards. Reacting to
- * every scroll event makes a slow drag, which alternates tiny moves in both directions, flicker the
- * pair between the two widths.
+ * Whether Apply shows its label, decided with hysteresis: it shrinks after the page has travelled
+ * [thresholdPx] downwards and extends after the same distance upwards. Reacting to every scroll
+ * event makes a slow drag, which alternates tiny moves in both directions, flicker the button between
+ * the two widths.
  */
 @Stable
 private class FabExpansion(private val thresholdPx: Float) : NestedScrollConnection {
@@ -422,8 +336,5 @@ private class FabExpansion(private val thresholdPx: Float) : NestedScrollConnect
 
 private val FAB_SCROLL_THRESHOLD = 48.dp
 
-/** The gap between the two actions of the pair. */
-private val ACTION_GAP = 12.dp
-
-/** How small the pair is as it scales in or away while the page changes. */
-private const val ACTIONS_SCALE = 0.6f
+/** How small Apply is as it scales in or away. */
+private const val FAB_SCALE = 0.6f

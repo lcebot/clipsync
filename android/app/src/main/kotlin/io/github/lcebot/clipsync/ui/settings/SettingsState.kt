@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import io.github.lcebot.clipsync.ConfigProblem
 
 /**
  * One editable address list: the rows, and whether the list is switched on.
@@ -93,12 +94,17 @@ class SettingsState(initial: SettingsValues) {
 
     private var directOn by mutableStateOf(false)
 
-    /** The peer list follows this switch: its rows are only editable and checked while it is on. */
+    /**
+     * Both address lists follow this switch: their rows are only editable and checked while it is
+     * on. This device's own addresses only ever answer whether a listed address is this device, so
+     * without listed addresses they have nothing to do.
+     */
     var direct: Boolean
         get() = directOn
         set(on) {
             directOn = on
             peers.enabled = on
+            ownAddresses.enabled = on
         }
 
     var pskRotate by mutableStateOf(false)
@@ -106,14 +112,25 @@ class SettingsState(initial: SettingsValues) {
     var threadsIndex by mutableStateOf(0)
     var browseIndex by mutableStateOf(0)
 
-    var ownExpanded by mutableStateOf(false)
-        private set
-
     /**
      * A save the file refused although the form passed. Shown on its field until the next edit or
      * the next successful Apply.
      */
     var saveProblem by mutableStateOf<SaveProblem?>(null)
+
+    /** What the file holds, as far as this form knows: the last values loaded or saved. */
+    private var saved by mutableStateOf<SettingsValues?>(null)
+
+    /**
+     * Whether the form differs from the file, which is when Apply is offered. Blank address rows are
+     * left out of the comparison, since they are never stored and adding one changes nothing yet.
+     */
+    val dirty: Boolean
+        get() = saved?.let { comparable(values()) != comparable(it) } ?: false
+
+    fun markSaved(v: SettingsValues) {
+        saved = v
+    }
 
     init {
         load(initial)
@@ -130,9 +147,7 @@ class SettingsState(initial: SettingsValues) {
         peers.setValues(v.peers)
         peers.enabled = v.direct
         ownAddresses.setValues(v.ownAddresses)
-        // Collapsed by default, but never over content: a device with an address of its own shows
-        // it, and a group the user cannot see is worse than one that takes a tap.
-        ownExpanded = v.ownAddresses.isNotEmpty()
+        ownAddresses.enabled = v.direct
         port.setTextAndPlaceCursorAtEnd(v.port)
         psk.setTextAndPlaceCursorAtEnd(v.psk)
         pskRotate = v.pskRotate
@@ -145,6 +160,7 @@ class SettingsState(initial: SettingsValues) {
         keepMb.setTextAndPlaceCursorAtEnd(v.keepMb)
         threadsIndex = v.threadsIndex
         browseIndex = v.browseIndex
+        saved = v
     }
 
     fun values(): SettingsValues = SettingsValues(
@@ -168,26 +184,8 @@ class SettingsState(initial: SettingsValues) {
 
     fun validate(): Validation = SettingsRules.validate(values())
 
-    /**
-     * Opens or closes the own-addresses group. Closing is refused while the group holds an error:
-     * the message is inside it, and hiding it would leave Apply disabled with nothing on screen to
-     * say why. Refusing is not a dead end, because the reason is the red line the user is looking at.
-     *
-     * @return whether the group is now in the requested state
-     */
-    fun setOwnExpanded(open: Boolean, validation: Validation): Boolean {
-        if (!open && validation.ownHasError) return false
-        ownExpanded = open
-        return true
-    }
-
-    /**
-     * An error inside a collapsed group is an error nobody can act on, so a validation pass that
-     * finds one opens the group.
-     */
-    fun reveal(validation: Validation) {
-        if (validation.ownHasError) ownExpanded = true
-    }
+    private fun comparable(v: SettingsValues): SettingsValues =
+        v.copy(peers = AddressRules.values(v.peers), ownAddresses = AddressRules.values(v.ownAddresses))
 
     /**
      * Pairing is mDNS at both ends, so it turns discovery on in the form rather than refusing: the
@@ -204,14 +202,4 @@ class SettingsState(initial: SettingsValues) {
 }
 
 /** A save refused by Config.from, mapped back to the field that caused it. */
-data class SaveProblem(val key: String, val message: String) {
-    companion object {
-        /** Config.from reports "key: problem"; anything else is shown on the port field. */
-        fun parse(raw: String?): SaveProblem {
-            val text = raw ?: "invalid value"
-            val colon = text.indexOf(':')
-            return if (colon > 0) SaveProblem(text.substring(0, colon), text.substring(colon + 1).trim())
-            else SaveProblem("port", text)
-        }
-    }
-}
+data class SaveProblem(val key: String, val problem: ConfigProblem)

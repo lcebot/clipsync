@@ -24,9 +24,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -38,6 +37,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.IntSize
+import io.github.lcebot.clipsync.ConfigProblem
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
 import io.github.lcebot.clipsync.ui.common.NoLineBreaks
@@ -63,7 +63,7 @@ import io.github.lcebot.clipsync.ui.common.rememberHaptics
 fun AddressListEditor(
     state: AddressListState,
     problems: List<RowProblem?>,
-    firstRowOverride: String? = null,
+    firstRowOverride: ConfigProblem? = null,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHaptics()
@@ -87,14 +87,14 @@ fun AddressListEditor(
                     }
                 }
                 val problem = problems.getOrNull(i)?.let { text(it, switchName) }
-                    ?: firstRowOverride.takeIf { i == 0 }
+                    ?: firstRowOverride?.takeIf { i == 0 }?.let { problemText(it) }
                 AnimatedVisibility(
                     visibleState = shown,
                     enter = fadeIn(effects) + expandVertically(spatial),
                     exit = fadeOut(effects) + shrinkVertically(spatial),
                 ) {
                     Column {
-                        TextField(
+                        OutlinedTextField(
                             state = row.field,
                             enabled = state.enabled,
                             label = { Text(stringResource(R.string.hint_peer, i + 1)) },
@@ -120,8 +120,6 @@ fun AddressListEditor(
                             // never get into it.
                             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
                             inputTransformation = NoLineBreaks,
-                            shape = TextFieldDefaults.roundedShape,
-                            colors = TextFieldDefaults.tonalColors(),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Spacer(Modifier.height(CONTROL_GAP))
@@ -153,7 +151,7 @@ fun AddressListEditor(
 private fun text(problem: RowProblem, switchName: String): String = when (problem) {
     is RowProblem.Required ->
         if (problem.lastRow) stringResource(R.string.peer_empty_last, switchName) else stringResource(R.string.peer_empty)
-    is RowProblem.Invalid -> problem.message
+    is RowProblem.Invalid -> problemText(problem.problem)
     RowProblem.Duplicate -> stringResource(R.string.peer_duplicate)
     RowProblem.IsSelf -> stringResource(R.string.peer_is_self)
 }

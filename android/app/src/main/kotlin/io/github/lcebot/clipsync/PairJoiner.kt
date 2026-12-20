@@ -78,15 +78,12 @@ object PairJoiner {
         if (theirV != null && !theirV.isEmpty() &&
             theirV != Connection.PROTOCOL_VERSION.toString()
         ) {
-            throw IOException(
-                "that device is running a different version of ClipSync" +
-                    " (it speaks " + theirV + ", this one speaks " + Connection.PROTOCOL_VERSION + ")",
-            )
+            throw PairFailure.OtherVersion(theirV)
         }
         val salt = Crypto.fromHex(provider.attrs[Pairing.TXT_SALT])
             // Either not one of ours or a truncated record. Refusing beats guessing a salt: a wrong
             // one produces the same decrypt failure as a wrong code and would be blamed on the user.
-            ?: throw IOException("that device is not offering to pair (no salt in its advertisement)")
+            ?: throw PairFailure.NotOffering()
         val key = Pairing.channelKey(code, salt)
         if (derived != null) derived()
         try {
@@ -146,12 +143,12 @@ object PairJoiner {
                 // IOException a dropped connection could produce. Reporting them the same way is
                 // correct, because either way the attempt is spent and the user's only useful next
                 // move is the same.
-                throw IOException("wrong code, or the pairing window has already closed", e)
+                throw PairFailure.WrongCode(e)
             } finally {
                 c.close()
             }
         }
-        throw last ?: IOException("could not reach it")
+        throw PairFailure.Unreachable(last)
     }
 
     /**
@@ -177,4 +174,22 @@ object PairJoiner {
         if (r.port > 0) v.setProperty("port", r.port.toString())
         Config.save(ctx, v)
     }
+}
+
+/**
+ * Why joining failed, as a kind rather than a sentence, so the sheet can word it in the reader's
+ * language. The English message is what the log shows.
+ */
+sealed class PairFailure(message: String, cause: Throwable? = null) : IOException(message, cause) {
+    /** [theirs] is the protocol version the provider advertised. */
+    class OtherVersion(val theirs: String) : PairFailure(
+        "that device is running a different version of ClipSync" +
+            " (it speaks " + theirs + ", this one speaks " + Connection.PROTOCOL_VERSION + ")",
+    )
+
+    class NotOffering : PairFailure("that device is not offering to pair (no salt in its advertisement)")
+
+    class WrongCode(cause: Throwable) : PairFailure("wrong code, or the pairing window has already closed", cause)
+
+    class Unreachable(cause: IOException?) : PairFailure("could not reach it", cause)
 }

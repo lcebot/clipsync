@@ -51,8 +51,8 @@ class Config private constructor(p: Properties) {
     val discovery: Boolean     // look for peers on the local network (mDNS)
     /**
      * The names and literals that point at THIS device, typically a domain a dynamic DNS client
-     * here keeps pointed at it. Read whether or not [direct] is on:
-     * it is what the node knows itself by, which stays true when it is dialling nobody.
+     * here keeps pointed at it. Empty unless [direct] is on: they only tell a listed address apart
+     * as this device, and discovery recognises this device by its id instead.
      */
     val ownAddresses: List<String>
     /** [ownAddresses] normalised, for the membership tests that actually run. */
@@ -90,7 +90,7 @@ class Config private constructor(p: Properties) {
         direct = bool(p.getProperty("direct", "true"))
         discovery = bool(p.getProperty("discovery", "true"))
         peers = if (direct) peerList(p.getProperty("peers", "")) else java.util.List.of()
-        ownAddresses = peerList(p.getProperty("own_addresses", ""))
+        ownAddresses = if (direct) peerList(p.getProperty("own_addresses", "")) else java.util.List.of()
         own = java.util.Set.copyOf(ownAddresses)          // peerList already normalised and deduped them
         port = jtrim(p.getProperty("port")).toInt()
         pskHex = lower(jtrim(p.getProperty("psk")))
@@ -362,7 +362,7 @@ class Config private constructor(p: Properties) {
             return p
         }
 
-        /** @throws IllegalArgumentException with a field-prefixed, user-readable message */
+        /** @throws ConfigRefused naming the key and the problem with it */
         fun load(ctx: Context): Config {
             return from(raw(ctx))
         }
@@ -373,8 +373,10 @@ class Config private constructor(p: Properties) {
             // discovery and direct are independent switches, so this is the one state they can jointly
             // reach that leaves no way to find any peer at all, and it is checked for exactly that reason
             if (!direct && !discovery)
-                throw IllegalArgumentException("discovery: turn on local network discovery or direct connections")
-            fail("own_addresses", checkAddresses(p.getProperty("own_addresses", ""), true, java.util.Set.of()))
+                throw ConfigRefused("discovery", ConfigProblem.NoPath)
+            // Kept in the file while direct connections are off, like the peer list, but neither is
+            // read or checked then.
+            if (direct) fail("own_addresses", checkAddresses(p.getProperty("own_addresses", ""), true, java.util.Set.of()))
             // Checked against the own list, so this device's own name pasted into the peer list is
             // refused here rather than dialled, connected, handshaken and discarded. The id comparison
             // in HELLO stays the authority: a second name for the same host looks like any other name.
@@ -412,8 +414,8 @@ class Config private constructor(p: Properties) {
             return Config(p)
         }
 
-        private fun fail(key: String, problem: String?) {
-            if (problem != null) throw IllegalArgumentException("$key: $problem")
+        private fun fail(key: String, problem: ConfigProblem?) {
+            if (problem != null) throw ConfigRefused(key, problem)
         }
 
         /**
@@ -440,20 +442,20 @@ class Config private constructor(p: Properties) {
          * not require dynamic DNS; a static address, a LAN address, a `.local` name or a VPN address
          * are all equally valid, and all are resolved the same way.
          */
-        fun checkPeer(s: String): String? {
+        fun checkPeer(s: String): ConfigProblem? {
             val t = normalisePeer(s)
-            if (t.isEmpty()) return "required"
-            if (t.contains("://")) return "just the host or address, without http://"
-            if (t.contains("%")) return "an interface name means nothing on another device"
+            if (t.isEmpty()) return ConfigProblem.Required
+            if (t.contains("://")) return ConfigProblem.WithScheme
+            if (t.contains("%")) return ConfigProblem.InterfaceName
             if (isIpLiteral(t)) return null                 // covers IPv4 and every IPv6 form
             // only now can a colon mean a port: an IPv6 literal is nothing but colons
-            if (t.matches(Regex(".+:\\d+"))) return "the port has its own field"
+            if (t.matches(Regex(".+:\\d+"))) return ConfigProblem.PortInAddress
             val h = if (t.endsWith(".")) t.substring(0, t.length - 1) else t   // a trailing dot is legal
-            if (h.length > 253) return "too long for a host name"
+            if (h.length > 253) return ConfigProblem.HostTooLong
             for (label in h.split(".")) {
-                if (label.isEmpty() || label.length > 63) return "not a valid host name"
-                if (label.startsWith("-") || label.endsWith("-")) return "not a valid host name"
-                if (!label.matches(Regex("[a-z0-9-]+"))) return "not a valid host name"
+                if (label.isEmpty() || label.length > 63) return ConfigProblem.BadHostName
+                if (label.startsWith("-") || label.endsWith("-")) return ConfigProblem.BadHostName
+                if (!label.matches(Regex("[a-z0-9-]+"))) return ConfigProblem.BadHostName
             }
             return null
         }
@@ -468,7 +470,7 @@ class Config private constructor(p: Properties) {
          *
          * @param own normalised own-address list; empty when checking the own list itself
          */
-        fun checkAddresses(stored: String, allowEmpty: Boolean, own: Set<String>): String? {
+        fun checkAddresses(stored: String, allowEmpty: Boolean, own: Set<String>): ConfigProblem? {
             val seen = ArrayList<String>()
             var any = false
             for (s in stored.split(",")) {
@@ -477,11 +479,11 @@ class Config private constructor(p: Properties) {
                 val problem = checkPeer(s)
                 if (problem != null) return problem
                 val t = normalisePeer(s)
-                if (seen.contains(t)) return "listed twice: $t"
-                if (own.contains(t)) return "that is this device: $t"
+                if (seen.contains(t)) return ConfigProblem.ListedTwice(t)
+                if (own.contains(t)) return ConfigProblem.IsSelf(t)
                 seen.add(t)
             }
-            if (!any && !allowEmpty) return "add an address, or turn direct connections off"
+            if (!any && !allowEmpty) return ConfigProblem.NeedsAddress
             return null
         }
 
@@ -514,45 +516,40 @@ class Config private constructor(p: Properties) {
             }
         }
 
-        fun checkPort(s: String): String? {
+        fun checkPort(s: String): ConfigProblem? {
             return checkRange(s, 1, 65535, "")
         }
 
         /** [checkPsk], but "no key" is a legal answer, which it is for a successor, not for a PSK. */
-        fun checkPskOrEmpty(s: String): String? {
+        fun checkPskOrEmpty(s: String): ConfigProblem? {
             return if (jtrim(s).isEmpty()) null else checkPsk(s)
         }
 
-        fun checkPsk(s: String): String? {
+        fun checkPsk(s: String): ConfigProblem? {
             val t = jtrim(s)
-            if (t.isEmpty()) return "required"
-            if (!lower(t).matches(Regex("[0-9a-f]{64}"))) return "must be 64 hex characters (" + t.length + " given)"
+            if (t.isEmpty()) return ConfigProblem.Required
+            if (t.length != 64) return ConfigProblem.PskLength(t.length)
+            if (!lower(t).matches(Regex("[0-9a-f]+"))) return ConfigProblem.PskNotHex
             return null
         }
 
-        fun checkPath(s: String): String? {
+        fun checkPath(s: String): ConfigProblem? {
             val t = jtrim(s)
-            if (t.isEmpty()) return "required"
-            return try {
-                relativePathOf(t)
-                null
-            } catch (e: IllegalArgumentException) {
-                e.message
-            }
+            if (t.isEmpty()) return ConfigProblem.Required
+            return resolvePath(t).second
         }
 
         /** Integer in [min, max]; unit only decorates the message. */
-        fun checkRange(s: String, min: Long, max: Long, unit: String): String? {
+        fun checkRange(s: String, min: Long, max: Long, unit: String): ConfigProblem? {
             val t = jtrim(s)
-            if (t.isEmpty()) return "required"
+            if (t.isEmpty()) return ConfigProblem.Required
             val v: Long
             try {
                 v = t.toLong()
             } catch (e: NumberFormatException) {
-                return "must be a whole number"
+                return ConfigProblem.NotWholeNumber
             }
-            val u = if (unit.isEmpty()) "" else " $unit"
-            if (v < min || v > max) return "must be $min to $max$u"
+            if (v < min || v > max) return ConfigProblem.OutOfRange(min, max, unit)
             return null
         }
 
@@ -576,20 +573,24 @@ class Config private constructor(p: Properties) {
          * Download/ or Documents/ (Pictures/, Movies/, Music/ reject non-matching MIME types).
          */
         fun relativePathOf(abs: String): String {
+            val (path, problem) = resolvePath(abs)
+            if (problem != null) throw IllegalArgumentException(problem.toString())
+            return path
+        }
+
+        /** The relative path [relativePathOf] gives, or why there is none. */
+        private fun resolvePath(abs: String): Pair<String, ConfigProblem?> {
             val root = android.os.Environment.getExternalStorageDirectory().path
             var s = jtrim(abs.replace('\\', '/'))
             while (s.endsWith("/")) s = s.substring(0, s.length - 1)
             for (prefix in arrayOf("$root/", "/sdcard/", "/storage/emulated/0/", "/storage/self/primary/")) {
                 if (s.startsWith(prefix)) { s = s.substring(prefix.length); break }
             }
-            if (s.startsWith("/")) throw IllegalArgumentException("must be on internal storage ($root/…)")
-            if (s.isEmpty() || s.contains("..")) {
-                throw IllegalArgumentException("must name a folder under Download/ or Documents/")
-            }
+            if (s.startsWith("/")) return s to ConfigProblem.NotInternalStorage(root)
+            if (s.isEmpty() || s.contains("..")) return s to ConfigProblem.NotAFolder
             val top = if (s.contains("/")) s.substring(0, s.indexOf('/')) else s
-            if (top != "Download" && top != "Documents")
-                throw IllegalArgumentException("must be under Download/ or Documents/")
-            return s
+            if (top != "Download" && top != "Documents") return s to ConfigProblem.NotDownloadOrDocuments
+            return s to null
         }
 
         private fun bool(s: String): Boolean {

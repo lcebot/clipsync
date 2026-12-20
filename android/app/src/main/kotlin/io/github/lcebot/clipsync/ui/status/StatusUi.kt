@@ -97,7 +97,11 @@ object StatusRules {
         }
         val peers = if (killed) emptyList() else s.peers.map { PeerUi(it.id, it.name, it.type, it.addr, it.lan) }
         val indirect = if (killed) emptyList() else s.indirectPeers.map { IndirectPeerUi(it.id, it.name, it.type, it.via) }
-        val targets = if (killed) emptyList() else s.targets.map { TargetUi(it.target, it.reason, it.why) }
+        // A target that turned out to be this device is left out, so it can neither fill the
+        // "not connected" group on its own nor keep the sheet from saying nothing is connected.
+        val targets = if (killed) emptyList() else s.targets
+            .filter { it.why != Status.Why.SELF }
+            .map { TargetUi(it.target, it.reason, it.why) }
 
         val battery = when {
             exemptFromBatteryOptimisation && !s.suspended -> StatusUi.Battery.HIDDEN
@@ -112,7 +116,8 @@ object StatusRules {
             },
             chip = StatusUi.Chip(
                 label = label,
-                count = if (connected) s.count() else null,
+                // A relay names itself in place of the count; see state_relay.
+                count = if (state == "connected") s.count() else null,
                 dimmed = stopped,
             ),
             running = !stopped,

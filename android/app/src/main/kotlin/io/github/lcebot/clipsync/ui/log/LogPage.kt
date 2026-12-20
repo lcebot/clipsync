@@ -1,29 +1,46 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package io.github.lcebot.clipsync.ui.log
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalFloatingToolbar
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.ui.common.CLEAR_ICON
+import io.github.lcebot.clipsync.ui.common.COPY_ICON
+import io.github.lcebot.clipsync.ui.common.Labeled
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -44,10 +61,20 @@ import kotlinx.coroutines.withContext
  * process writes.
  *
  * [contentPadding] keeps the text clear of the bars and a display cutout; the page adds its own
- * gutter and the room its last line needs to scroll clear of the floating actions.
+ * gutter and the room its last line needs to scroll clear of the toolbar.
+ *
+ * Clear and Copy act on the whole log, so they float over it in one toolbar at the bottom, the
+ * page's own, rather than beside the connection status in the app bar, which is about something
+ * else. Icon only, each named in a tooltip and to screen readers.
  */
 @Composable
-fun LogPage(state: LogState, listState: LazyListState, contentPadding: PaddingValues) {
+fun LogPage(
+    state: LogState,
+    listState: LazyListState,
+    contentPadding: PaddingValues,
+    onClear: () -> Unit,
+    onCopy: () -> Unit,
+) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     LaunchedEffect(state, listState, lifecycle) {
@@ -83,34 +110,53 @@ fun LogPage(state: LogState, listState: LazyListState, contentPadding: PaddingVa
     }
 
     val layoutDirection = LocalLayoutDirection.current
-    SelectionContainer {
-        LazyColumn(
-            state = listState,
-            contentPadding = PaddingValues(
-                start = contentPadding.calculateStartPadding(layoutDirection) + LOG_GUTTER,
-                top = contentPadding.calculateTopPadding() + LOG_GUTTER,
-                end = contentPadding.calculateEndPadding(layoutDirection) + LOG_GUTTER,
-                bottom = contentPadding.calculateBottomPadding() + LOG_GUTTER + ACTIONS_CLEARANCE,
-            ),
-            // Two entries sit further apart than two wrapped lines of one entry, so where one entry
-            // ends is visible at a glance without a timestamp hunt.
-            verticalArrangement = Arrangement.spacedBy(ENTRY_GAP),
+    Box(Modifier.fillMaxSize()) {
+        SelectionContainer {
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(
+                    start = contentPadding.calculateStartPadding(layoutDirection) + LOG_GUTTER,
+                    top = contentPadding.calculateTopPadding() + LOG_GUTTER,
+                    end = contentPadding.calculateEndPadding(layoutDirection) + LOG_GUTTER,
+                    bottom = contentPadding.calculateBottomPadding() + TOOLBAR_CLEARANCE,
+                ),
+                // Two entries sit further apart than two wrapped lines of one entry, so where one entry
+                // ends is visible at a glance without a timestamp hunt.
+                verticalArrangement = Arrangement.spacedBy(ENTRY_GAP),
+                modifier = Modifier
+                    .fillMaxSize()
+                    // The pane recedes behind its text: one step below the navigation bar's container.
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
+            ) {
+                items(count = state.lines.size) { i ->
+                    // 12 sp and a stated monospace family rather than a type-scale role: a log wants
+                    // density and aligned columns, a role would bring its own family and tracking, and
+                    // 12 sp is the floor below which the text stops being legible to those who need it.
+                    // sp, so it still follows the system font size. Wrapped lines of one entry sit at
+                    // close to single spacing; the gap between entries comes from the list.
+                    Text(
+                        text = state.lines[i],
+                        style = LogLine,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+        HorizontalFloatingToolbar(
+            expanded = true,
             modifier = Modifier
-                .fillMaxSize()
-                // The pane recedes behind its text: one step below the navigation bar's container.
-                .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                .align(Alignment.BottomCenter)
+                .padding(bottom = contentPadding.calculateBottomPadding() + TOOLBAR_OFFSET),
         ) {
-            items(count = state.lines.size) { i ->
-                // 12 sp and a stated monospace family rather than a type-scale role: a log wants
-                // density and aligned columns, a role would bring its own family and tracking, and
-                // 12 sp is the floor below which the text stops being legible to those who need it.
-                // sp, so it still follows the system font size. Wrapped lines of one entry sit at
-                // close to single spacing; the gap between entries comes from the list.
-                Text(
-                    text = state.lines[i],
-                    style = LogLine,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+            Labeled(R.string.log_clear) {
+                IconButton(onClick = onClear, shapes = IconButtonDefaults.shapes()) {
+                    Icon(painterResource(R.drawable.ic_clear), stringResource(R.string.log_clear), Modifier.size(CLEAR_ICON))
+                }
+            }
+            Labeled(R.string.log_copy) {
+                IconButton(onClick = onCopy, shapes = IconButtonDefaults.shapes()) {
+                    Icon(painterResource(R.drawable.ic_copy), stringResource(R.string.log_copy), Modifier.size(COPY_ICON))
+                }
             }
         }
     }
@@ -134,5 +180,8 @@ private val ENTRY_GAP = 9.dp
  */
 private val LOG_GUTTER = 12.dp
 
-/** The height of the floating actions and the space under them, which the last line scrolls clear of. */
-private val ACTIONS_CLEARANCE = 80.dp
+/** The toolbar's distance from the page's bottom, the floating toolbar's own screen offset. */
+private val TOOLBAR_OFFSET = 16.dp
+
+/** The toolbar's 64dp height and its offset, which the last line scrolls clear of. */
+private val TOOLBAR_CLEARANCE = 64.dp + TOOLBAR_OFFSET

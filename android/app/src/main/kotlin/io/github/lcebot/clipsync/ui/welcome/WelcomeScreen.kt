@@ -8,29 +8,33 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialShapes
-import androidx.compose.material3.toShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,7 +53,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.clipsync.R
-import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
 import io.github.lcebot.clipsync.ui.common.PAGE_BOTTOM
 import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
 import io.github.lcebot.clipsync.ui.common.PAGE_TOP
@@ -111,46 +114,38 @@ fun WelcomeScreen(
 @Composable
 private fun IntroPage(animateEntrance: Boolean, onEntered: () -> Unit, onNext: () -> Unit) {
     val rise = rememberRise(count = 4, animate = animateEntrance, onDone = onEntered)
-    Column(Modifier.fillMaxSize().padding(start = PAGE_SIDE, end = PAGE_SIDE, top = PAGE_TOP, bottom = PAGE_BOTTOM)) {
-        // The hero, in a tonal container, because a bare glyph on a surface reads as an icon that
-        // lost its button. One of M3 Expressive's own shapes rather than a circle: this is the first
-        // thing a new install shows and the one place the app can afford a bit of character. The
-        // launcher glyph, because it should look like what the user just tapped. It fills the
-        // container: the adaptive-icon canvas already keeps the glyph in its middle 48 of 108 units,
-        // so any size picked here would be fighting that margin.
-        val heroShape = MaterialShapes.Cookie9Sided.toShape()
-        Box(
-            Modifier
-                .padding(top = SECTION_TOP)
-                .size(HERO_SIZE)
-                .align(Alignment.CenterHorizontally)
-                .then(rise.modifier(0, scaleFrom = HERO_SCALE))
-                .background(MaterialTheme.colorScheme.primaryContainer, heroShape),
-        ) {
-            Image(
-                painter = painterResource(R.drawable.ic_launcher_foreground),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onPrimaryContainer),
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        Text(
-            text = stringResource(R.string.welcome_title),
-            style = MaterialTheme.typography.displaySmallEmphasized,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(top = HERO_GAP).fillMaxWidth().then(rise.modifier(1)),
-        )
-        Text(
-            text = stringResource(R.string.welcome_summary),
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = SECTION_GAP).fillMaxWidth().then(rise.modifier(2)),
-        )
-        Spacer(Modifier.weight(1f))
+    WelcomePage(
+        title = stringResource(R.string.welcome_title),
+        body = stringResource(R.string.welcome_summary),
+        // The hero grows as well as rises, about its own centre, which is why the illustration
+        // takes the entrance itself rather than the whole width of its area.
+        entrance = { i -> rise.modifier(i, scaleFrom = if (i == 0) HERO_SCALE else 1f) },
+        illustration = { modifier ->
+            // The hero, in a tonal container, because a bare glyph on a surface reads as an icon
+            // that lost its button. One of M3 Expressive's own shapes rather than a circle: this is
+            // the first thing a new install shows and the one place the app can afford a bit of
+            // character. The launcher glyph, because it should look like what the user just tapped.
+            // It fills the container: the adaptive-icon canvas already keeps the glyph in its middle
+            // 48 of 108 units, so any size picked here would be fighting that margin.
+            val heroShape = MaterialShapes.Cookie9Sided.toShape()
+            Box(
+                modifier
+                    .size(ILLUSTRATION_HEIGHT)
+                    .background(MaterialTheme.colorScheme.primaryContainer, heroShape),
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_launcher_foreground),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onPrimaryContainer),
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        },
+    ) {
         Button(
             onClick = onNext,
             shapes = ButtonDefaults.shapes(),
-            modifier = Modifier.fillMaxWidth().heightIn(min = BIG_BUTTON).then(rise.modifier(3)),
+            modifier = Modifier.fillMaxWidth().heightIn(min = BIG_BUTTON),
         ) {
             Text(stringResource(R.string.welcome_next), style = MaterialTheme.typography.titleMedium)
         }
@@ -159,22 +154,11 @@ private fun IntroPage(animateEntrance: Boolean, onEntered: () -> Unit, onNext: (
 
 @Composable
 private fun ChoosePage(onJoin: () -> Unit, onGenerate: () -> Unit, onManual: () -> Unit) {
-    Column(Modifier.fillMaxSize().padding(start = PAGE_SIDE, end = PAGE_SIDE, top = PAGE_TOP, bottom = PAGE_BOTTOM)) {
-        // One part of space above the text for two below it: text hung slightly above the middle is
-        // the shape the eye expects to read from, and dead centre looks like it fell.
-        Spacer(Modifier.weight(1f))
-        Text(
-            text = stringResource(R.string.welcome_choose_title),
-            style = MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-            text = stringResource(R.string.welcome_choose_body),
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = SECTION_GAP),
-        )
-        Art()
+    WelcomePage(
+        title = stringResource(R.string.welcome_choose_title),
+        body = stringResource(R.string.welcome_choose_body),
+        illustration = { modifier -> Art(modifier) },
+    ) {
         // Filled, then tonal, then text: the emphasis ladder IS the recommendation. Taking the key
         // from a device that has it is what almost everyone should do, making one is what the first
         // device does once, and typing 64 hex characters is what pairing exists to avoid.
@@ -184,7 +168,7 @@ private fun ChoosePage(onJoin: () -> Unit, onGenerate: () -> Unit, onManual: () 
         FilledTonalButton(
             onClick = onGenerate,
             shapes = ButtonDefaults.shapes(),
-            modifier = Modifier.padding(top = CONTROL_GAP).fillMaxWidth().heightIn(min = BIG_BUTTON),
+            modifier = Modifier.padding(top = SECTION_GAP).fillMaxWidth().heightIn(min = BIG_BUTTON),
         ) {
             Text(stringResource(R.string.first_run_first_device), style = MaterialTheme.typography.titleMedium)
         }
@@ -195,22 +179,72 @@ private fun ChoosePage(onJoin: () -> Unit, onGenerate: () -> Unit, onManual: () 
 }
 
 /**
- * The illustration takes whatever height is left between the text and the buttons, so it grows on
- * a tall screen and shrinks on a short one; the padding, not a maximum, stops it becoming enormous,
- * because fitting keeps whichever dimension runs out first. art_pair and not the 24 dp ic_pair,
- * whose strokes would come out about 20 dp thick at this size.
+ * The one layout both pages share: the illustration in an area of fixed height, then the title and
+ * body, all on the page's start edge, resting on the buttons, which rest on the bottom edge however
+ * many there are. The page reads from the lower half up, where a phone held in one hand reaches,
+ * with the text right above the buttons it leads to rather than a screen away at the top.
+ *
+ * The text scrolls between the two when a short or landscape window cannot fit it, rather than
+ * pushing the buttons off screen, since the buttons are the only way forward.
+ *
+ * [entrance] gives each part its share of the staggered entrance, in reading order: the
+ * illustration (0), the title (1), the body (2) and the buttons (3). The illustration applies its
+ * modifier to its own drawing, so anything that scales does so about itself.
  */
 @Composable
-private fun ColumnScope.Art() {
+private fun WelcomePage(
+    title: String,
+    body: String,
+    illustration: @Composable (Modifier) -> Unit,
+    entrance: (Int) -> Modifier = { Modifier },
+    buttons: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxSize().padding(start = PAGE_SIDE, end = PAGE_SIDE, top = PAGE_TOP, bottom = PAGE_BOTTOM)) {
+        // At least as tall as the room above the buttons, so the text can rest on them; taller only
+        // when it has to scroll.
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
+                verticalArrangement = Arrangement.Bottom,
+            ) {
+                Box(
+                    Modifier.padding(top = SECTION_TOP).fillMaxWidth().height(ILLUSTRATION_HEIGHT),
+                    contentAlignment = Alignment.BottomStart,
+                ) {
+                    illustration(entrance(0))
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.displaySmallEmphasized,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(top = HERO_GAP).fillMaxWidth().then(entrance(1)),
+                )
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = SECTION_GAP).fillMaxWidth().then(entrance(2)),
+                )
+            }
+        }
+        Column(Modifier.padding(top = SECTION_TOP).fillMaxWidth().then(entrance(3)), content = buttons)
+    }
+}
+
+/**
+ * The pairing illustration, filling the illustration area's height and kept to the start edge like
+ * the text under it. art_pair and not the 24 dp ic_pair, whose strokes would come out about 20 dp
+ * thick at this size.
+ */
+@Composable
+private fun Art(modifier: Modifier) {
     Image(
         painter = painterResource(R.drawable.art_pair),
         contentDescription = null,
         contentScale = ContentScale.Fit,
+        alignment = Alignment.BottomStart,
         colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.primary),
-        modifier = Modifier
-            .weight(2f)
-            .fillMaxWidth()
-            .padding(horizontal = ART_INSET, vertical = SECTION_TOP),
+        modifier = modifier.fillMaxSize(),
     )
 }
 
@@ -250,12 +284,13 @@ private fun rememberRise(count: Int, animate: Boolean, onDone: () -> Unit): Rise
 
 private val RISE = 32.dp
 
-private val HERO_SIZE = 120.dp
+/**
+ * The height every page gives its illustration, so the title under it starts at the same place on
+ * each page.
+ */
+private val ILLUSTRATION_HEIGHT = 160.dp
 
-/** The illustration keeps further in than the text, so it reads as a picture and not a banner. */
-private val ART_INSET = 32.dp
-
-/** Between the hero and the title: more than a section's gap, since the hero heads the whole page. */
+/** Between the illustration and the title: more than a section's gap, since it heads the whole page. */
 private val HERO_GAP = 40.dp
 
 /** The expressive medium button height: the choices on this screen are the whole screen's point. */

@@ -1628,8 +1628,9 @@ class SyncService : Service() {
                     Logger.i(e.message.toString())
                     Connection.rememberSelf(target)
                     // Not a fault either: a device that advertises on the LAN it browses finds itself
-                    // every time, and there is nothing here for the user to fix.
-                    note(getString(R.string.peer_is_self), Status.Why.NOTED)
+                    // every time, and there is nothing here for the user to fix, so the sheet leaves
+                    // the row out.
+                    note(getString(R.string.peer_is_self), Status.Why.SELF)
                     Logger.i("not retrying $target until the configuration changes")
                     refreshStatus()                     // ... and the sheet has to say so
                     return

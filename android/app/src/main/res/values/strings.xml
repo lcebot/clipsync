@@ -6,36 +6,44 @@
     <string name="app_desc">Keeps one clipboard in sync across Android devices and Windows PCs, for text, images and files</string>
 
     <!-- actions -->
-    <string name="action_stop">Stop</string>
     <string name="action_apply">Apply</string>
-    <string name="action_start">Start</string>
+    <!-- The main switch at the top of Settings, which starts and stops syncing. Named for what it
+         runs, so the snackbar after a stop can point back at it by name. The section under it shares
+         the name, because its settings are the service's own. -->
+    <string name="switch_service">Sync service</string>
 
     <!-- navigation -->
     <string name="nav_settings">Settings</string>
     <string name="nav_log">Log</string>
 
-    <!-- battery card. Short phrases without a full stop, like every supporting line on the
-         settings page. -->
-    <string name="battery_on">Battery optimisation can pause syncing in the background</string>
-    <string name="battery_still_frozen">Still paused in the background; allow autostart, remove background limits and lock ClipSync in Recents</string>
-    <string name="battery_allow">Allow</string>
+    <!-- Notices above the sections. Short phrases without a full stop, like every supporting line
+         on the settings page. The battery wording follows the system's own: "Allow background usage"
+         and "Unrestricted" are what App battery usage calls them. Autostart and locking in Recents
+         belong to some ROMs only, and are named because on those ROMs they are what keeps ClipSync
+         running once it is Unrestricted. -->
+    <string name="battery_on">Set ClipSync\'s battery usage to Unrestricted, and allow autostart</string>
+    <string name="battery_still_frozen">ClipSync is frozen in the background; allow autostart and lock ClipSync in Recents</string>
+    <!-- The fix on either notice. Each opens the system's own question, whose button says Allow as
+         well; only after a permission is denied for good does it open the app's settings instead. -->
+    <string name="notice_allow">Allow</string>
 
-    <!-- connection -->
-    <string name="section_connection">Connection</string>
-    <string name="hint_port">Port</string>
-    <string name="hint_psk">PSK key (64 hex)</string>
+    <!-- the service's own settings. Row titles name the setting; a unit, where there is one,
+         follows in brackets. -->
+    <string name="section_sync_service">Sync service</string>
+    <string name="setting_port">Port</string>
+    <string name="setting_key">Key (64 hex digits)</string>
     <string name="psk_rotate">Rotate key automatically</string>
     <!-- The reveal toggle in the key field, named for what pressing it does. -->
     <string name="psk_show">Show key</string>
     <string name="psk_hide">Hide key</string>
     <string name="psk_rotate_title">Automatic key rotation</string>
-    <string name="psk_generate">Generate random PSK key</string>
-    <string name="psk_replace_title">Replace the key?</string>
+    <string name="psk_generate">Generate a random key</string>
+    <string name="psk_replace_title">Generate a new random key?</string>
     <string name="psk_replace_ok">Replace</string>
     <!-- The two switches name how a peer is found, not the route to it: a listed address is very
          often a LAN address too. Named this way, neither needs a supporting line. -->
     <string name="switch_discovery">Local network discovery</string>
-    <string name="switch_direct">Direct connections</string>
+    <string name="switch_direct">Direct connection by address</string>
     <!-- Numbered, because the list holds several identical-looking fields and a screen reader has
          nothing else to tell them apart by. -->
     <string name="hint_peer">Address %1$d</string>
@@ -50,20 +58,19 @@
     <string name="peer_add">Add address</string>
     <string name="peer_remove">Remove</string>
     <string name="peer_duplicate">Already listed above</string>
-    <string name="peer_is_self">That is this device</string>
+    <string name="peer_is_self">Points to this device</string>
     <!-- This device's own addresses: the names and IPs by which OTHER devices reach this one, used
-         to recognise "that target is me" and to stop this device dialling itself. No switch: an
-         empty list already means "this device has no name of its own". -->
+         to recognise a listed address as this device. Shown and used only with direct connections
+         on, since discovery tells this device apart by its id. No switch: an empty list already
+         means "this device has no name of its own". -->
     <string name="section_own">This device\'s addresses</string>
     <!-- No full stop: nothing else on this page ends a supporting line with one. -->
-    <string name="own_help">Used to recognise itself and avoid a network loop</string>
-    <!-- And the state it is in now, which is a different question from what the press would do. -->
-    <string name="own_state_expanded">Expanded</string>
-    <string name="own_state_collapsed">Collapsed</string>
+    <string name="own_help">Addresses other devices use to reach this one, so it never connects to itself</string>
     <!-- Slider rows name the setting on the left and show its value on the right, so the two
          strings are separate. -->
-    <string name="browse_label">mDNS browse timeout</string>
-    <string name="value_ms">%1$d ms</string>
+    <string name="browse_label">mDNS search duration</string>
+    <!-- The unit symbol, the same in every language. -->
+    <string name="value_ms" translatable="false">%1$d ms</string>
     <!-- Relay opt-out switch. A device that can see two peers which cannot see each other will
          forward files between them; this switch declines that role, which is useful for a device on
          battery that would otherwise stay awake carrying somebody else's transfer. -->
@@ -76,57 +83,73 @@
 
     <!-- transfer limits -->
     <string name="section_limits">Transfer limits</string>
-    <string name="hint_text_kb">Text (KB)</string>
-    <string name="hint_file_mb">File (MB)</string>
-    <string name="hint_file_mb_local">File on LAN (MB)</string>
-    <string name="threads_label">Parallel connections per file transfer</string>
+    <string name="setting_text_kb">Text (KB)</string>
+    <string name="setting_file_mb">File (MB)</string>
+    <string name="setting_file_mb_local">File on LAN (MB)</string>
+    <string name="threads_label">Concurrent connections</string>
 
-    <!-- received files -->
-    <string name="section_files">Received files</string>
-    <string name="hint_path">Path</string>
+    <!-- receiving files -->
+    <string name="section_files">Receiving files</string>
+    <string name="setting_path">Save location</string>
     <string name="helper_path">Must be under Download/ or Documents/ on internal storage</string>
-    <string name="hint_keep_hours">Retention period (hours, 0 = forever)</string>
-    <string name="hint_keep_mb">Keep at most (MB, 0 = unlimited)</string>
+    <!-- Field errors under a setting. A range leaves its unit out, because the row's title names it. -->
+    <string name="problem_required">Required</string>
+    <string name="problem_whole_number">Enter a whole number</string>
+    <string name="problem_range">Enter a number from %1$d to %2$d</string>
+    <string name="problem_psk_length">Enter 64 hex digits (%1$d entered)</string>
+    <string name="problem_psk_hex">Use only 0-9 and a-f</string>
+    <string name="problem_scheme">Enter just the host name or address, without http://</string>
+    <string name="problem_interface">Remove the interface name, which only this device understands</string>
+    <string name="problem_port_in_address">Remove the port, which has its own setting</string>
+    <string name="problem_host_too_long">Host name too long</string>
+    <string name="problem_bad_host">Not a valid host name or IP address</string>
+    <string name="problem_internal_storage">Must be on internal storage (%1$s/…)</string>
+    <string name="problem_not_folder">Name a folder inside Download/ or Documents/</string>
+    <string name="problem_download_documents">Must be inside Download/ or Documents/</string>
+    <string name="setting_keep_hours">Retention period (hours, 0 = forever)</string>
+    <string name="setting_keep_mb">Maximum size (MB, 0 = unlimited)</string>
 
-    <!-- log page -->
+    <!-- log page actions, icon buttons named for screen readers and tooltips -->
     <string name="log_copy">Copy</string>
     <string name="log_clear">Clear</string>
 
     <!-- Status chip in the app bar. Five states, distinct because the answer to "what do I do now"
-         differs for each: Stopped needs a button, No network needs the network fixed, Idle needs
+         differs for each: Stopped needs the switch, No network needs the network fixed, Idle needs
          nothing. There is no "Disconnected": with several peers it would carry no information the sheet
          does not carry better. The chip carries a COUNT, and which kind of link each peer has belongs
-         beside that peer in the status sheet. -->
+         beside that peer in the status sheet. The one exception is a relay, which the chip names in
+         place of the count because it is the link worth noticing from the bar. The parentheses are
+         half-width in every language, so the chip stays short. -->
     <string name="state_stopped">Stopped</string>
     <string name="state_connecting">Connecting…</string>
     <string name="state_no_network">No network</string>
     <string name="state_idle">Idle</string>
     <string name="state_connected">Connected (%1$d)</string>
-    <string name="state_relay">Relay (%1$d)</string>
+    <string name="state_relay">Connected (relay)</string>
     <string name="target_discovery">Local network</string>
     <!-- Shown against "Local network" in the sheet while discovery is on and has found nothing. It
          says what was looked for rather than just "nothing", because the three ordinary causes,
          the other device asleep, mDNS blocked by the access point, client isolation, are all
          invisible from here and none of them is a fault of this device. -->
-    <string name="discovery_none">No other devices are advertising on this network</string>
+    <string name="discovery_none">No other device found on this network</string>
 
     <!-- connection sheet -->
-    <string name="sheet_title">Peers</string>
+    <string name="sheet_title">Devices</string>
     <string name="sheet_on_lan">On this network</string>
-    <string name="sheet_over_internet">Over the internet</string>
-    <string name="sheet_indirect">Indirect devices</string>
+    <string name="sheet_over_internet">Direct over the internet</string>
+    <string name="sheet_indirect">Relayed through other devices</string>
     <string name="sheet_not_connected">Not connected</string>
-    <string name="sheet_none">No peers connected</string>
+    <string name="sheet_none">No devices connected</string>
     <!-- Shown in the status sheet while this device is actively forwarding files between two peers
          that cannot reach each other. Top of the list, because it explains why the device is awake. -->
-    <string name="sheet_relaying">Acting as LAN relay</string>
+    <string name="sheet_relaying">Relaying for devices on this network</string>
     <string name="peer_same_as">Same device as %1$s</string>
     <string name="peer_disconnected">Disconnected</string>
     <!-- A peer that announced it was going idle, rather than one that simply went quiet. The same
          word the chip uses for this device in the same state, deliberately: it is the same state,
-         and naming it twice would suggest otherwise. The half after the dash is what makes it
-         actionable, or rather, what makes it clearly *not* actionable. -->
-    <string name="peer_idle">Idle, screen off</string>
+         and naming it twice would suggest otherwise. The screen being off is what makes it clearly
+         not something to act on. -->
+    <string name="peer_idle">Screen off and idle</string>
     <!-- Field labels inside a device card. Short, because they share a column with each other and
          the column is as wide as the longest of them. No trailing colon: the gap between the two
          columns is what separates a label from its value, and a colon in front of that gap reads as
@@ -147,12 +170,15 @@
          page each naming the same act differently. -->
     <!-- Plural: one window hands the key to as many devices as walk up to it while the code is
          showing, so promising "a device" would undersell what pressing it does. -->
+    <string name="section_quick_pair">Quick pair</string>
     <string name="pair_button">Pair new devices</string>
-    <string name="setup_button">Set up ClipSync</string>
+    <string name="pair_summary">Send the key to devices on this network</string>
+    <string name="setup_button">Setup guide</string>
+    <string name="setup_summary">Get the key from another device, or create a new one</string>
     <!-- Pairing cannot run with local discovery off, at either end. Said rather than done silently:
          a control that quietly changes another one is worse than either refusing or asking. -->
-    <string name="pair_turned_discovery_on">Local network discovery turned on, because pairing needs it</string>
-    <string name="pair_no_key">Set a PSK key first, because there is nothing to share yet</string>
+    <string name="pair_turned_discovery_on">Local network discovery turned on for pairing</string>
+    <string name="pair_no_key">No key to share yet; set one first</string>
 
     <!-- offering: this device has the key -->
     <string name="pair_offer_title">Pair new devices</string>
@@ -171,39 +197,47 @@
          first (Pairing.SCRYPT_N), then binds a socket and registers an mDNS advertisement. It is
          deliberately not more specific, unlike the joining side, nobody has just typed anything,
          so there is no action of the user's whose effect is in doubt. -->
-    <string name="pair_opening">Starting</string>
+    <string name="pair_opening">Getting ready</string>
     <!-- The countdown is the only "waiting" wording: a plain one would be replaced within a frame
          by this, and two strings for one moment is one too many. -->
-    <string name="pair_waiting_for">Waiting, %1$d s left</string>
+    <string name="pair_waiting_for">Waiting for pairing requests, %1$d s left</string>
     <!-- One line per device, appended under the code while the window stays open. -->
     <string name="pair_offer_gave">%1$s has the key</string>
-    <!-- The three ways a window can end, told apart on purpose: a timer running out with nobody
-         joined invites another go, five wrong codes is worth saying out loud, and a window that
-         did its job should say so rather than report the clock. -->
-    <string name="pair_offer_over">Finished. Every device that took the key is connecting now.</string>
-    <string name="pair_expired">Nobody joined before the code expired</string>
-    <string name="pair_burned">Too many wrong codes, so the window was closed. Try again for a new code.</string>
-    <string name="pair_cannot_open">Could not open a pairing window: %1$s</string>
+    <!-- The three ways a pairing can end, told apart on purpose: a timer running out with nobody
+         joined invites another go, five wrong codes is worth saying out loud, and a pairing that
+         did its job should say so rather than report the clock. The pairing window is an internal
+         idea and never named on screen. -->
+    <string name="pair_offer_over">Pairing complete; devices that got the key are connecting</string>
+    <string name="pair_expired">The code expired before any device joined</string>
+    <string name="pair_burned">Too many wrong codes; this pairing has ended and can be started again</string>
+    <string name="pair_cannot_open">Could not start pairing: %1$s</string>
+    <!-- Why entering the code did not pair. A wrong code and an ended pairing look the same from
+         here. "The other device" rather than "this device", which on the joining phone would read
+         as the phone in the user's hand. -->
+    <string name="pair_wrong_code">Wrong code, or pairing has ended</string>
+    <string name="pair_unreachable">Could not reach the other device</string>
+    <string name="pair_other_version">Incompatible with the ClipSync version on the other device</string>
+    <string name="pair_not_offering">The other device is not open for pairing</string>
 
     <!-- joining: this device wants the key -->
     <string name="pair_join_title">Pair with a device</string>
-    <string name="pair_join_body">On the device that already works, open Settings and tap “Pair new devices”</string>
-    <string name="pair_searching">Looking on this network</string>
+    <string name="pair_join_body">On the other device, tap “Pair new devices”</string>
+    <string name="pair_searching">Looking for pairing services</string>
     <!-- Kept to two lines, and that is a layout decision as much as an editorial one: this string
          replaces pair_join_body on the same line of the pairing sheet, which reserves two lines
          (ui/pair/PairSheet.kt says why), so anything that fits in two leaves the sheet exactly where it was, and this is a
          dead end with a button under it, which is the last moment to be moving the surface the user
          is reading. Both checks survive because both are things the user can act on. -->
-    <string name="pair_none_found">Nothing is offering to pair. Check the other device\'s window, and that both are on one Wi-Fi.</string>
+    <string name="pair_none_found">No pairing service found. Check that pairing has started on the other device, and that both devices are on the same Wi-Fi.</string>
     <string name="pair_search_again">Look again</string>
-    <string name="pair_pick">Found these. Pick the one showing a code.</string>
+    <string name="pair_pick">Choose the target device</string>
     <string name="pair_enter_code">Enter the code shown on %1$s</string>
     <!-- "Nine-digit code", and it counts digits rather than characters on purpose: the other device
          shows "123 456 789", the field takes it either way (ui/pair/PairSheet.kt says how), and telling
          the user the length in characters would make the spaces sound like part of the code. They
          are not; they never leave the screen they are drawn on. -->
-    <string name="pair_code_hint">Nine-digit code</string>
-    <string name="pair_code_length">Nine digits</string>
+    <string name="pair_code_hint">9-digit code</string>
+    <string name="pair_code_length">Enter all 9 digits</string>
     <string name="pair_connect">Connect</string>
     <!-- The way out of the offering window, and it is the same button throughout: "Cancel" while
          nothing has come of the window, "Done" once a device has the key. Two labels rather than one
@@ -231,35 +265,35 @@
          string in that row to a few words, in every translation. -->
     <string name="pair_checking">Checking the code</string>
     <string name="pair_connecting">Connecting</string>
-    <string name="pair_join_done">Paired with %1$s. The key is set and the service is restarting.</string>
+    <string name="pair_join_done">Paired with %1$s; the key is set and the service is restarting</string>
     <string name="pair_close">Close</string>
 
     <!-- The confirmation the provider shows before the key leaves the device. The device's own
          name and kind are the whole content: knowing the code got the caller this far, and the only
-         remaining question a person can actually answer is "is that one of mine?".
+         remaining question a person can actually answer is whether the device is a known one.
 
          Named as a question with the device in the title so it is readable at a glance from across
-         the room, where this dialog is usually seen. "Give the key" rather than "OK": the button
+         the room, where this dialog is usually seen. "Send" rather than "OK": the button
          says what it does, because what it does cannot be undone. -->
-    <string name="pair_ask_yes">Give the key</string>
+    <string name="pair_ask_yes">Send</string>
 
     <!-- the welcome screen: the only thing a device with no key can usefully do -->
-    <!-- Broken by hand, not left to wrap: the two halves are a pair and the line should land between
-         them at every width, not wherever the measured text happens to run out. -->
-    <string name="welcome_title">One clipboard,\nevery device</string>
+    <!-- The app's own name, the same in every language. -->
+    <string name="welcome_title" translatable="false">ClipSync</string>
     <string name="welcome_next">Get started</string>
-    <string name="welcome_choose_title">Set up this device</string>
-    <string name="welcome_choose_body">Every device shares one key. Take it from a device that already has it, or make one here and hand it out.</string>
+    <string name="welcome_choose_title">Set up the key</string>
+    <string name="welcome_choose_body">Devices authenticate each other with a key. Pair with a device that has one to get its key, or create a new key and give it to other devices.</string>
     <!-- The escape hatch, and a neutral button rather than a peer of the other two: typing 64 hex
          characters is what pairing exists to avoid. -->
     <string name="first_run_manual">Set up manually</string>
     <string name="pair_cannot_generate">Could not save the new key</string>
 
-    <!-- snackbars -->
-    <string name="snack_copied">Copied</string>
-    <string name="snack_stopped">Service stopped (auto-start off until Apply)</string>
+    <!-- snackbars. Copying has none: the system confirms every clipboard write itself. -->
+    <string name="snack_stopped">Sync stopped; turn on the Sync service switch to resume</string>
     <string name="snack_applied">Saved and applied</string>
-    <string name="snack_log_copied">Log copied</string>
+    <!-- Applied while the service is stopped: the file has the values, and the service takes them
+         when it is turned on. -->
+    <string name="snack_saved">Saved</string>
     <string name="snack_save_failed">Save failed: %1$s</string>
     <!-- Substituted into the line above when the failure carried no message of its own. The
          exception itself goes to the log; a class name in a Snackbar is not something anyone can
@@ -269,23 +303,23 @@
     <!-- status sheet -->
     <string name="status_copy_hint">Tap a device to copy its details</string>
 
-    <!-- settings page: sections, notices and dialogs -->
-    <string name="settings_section_finding">Finding devices</string>
-    <string name="settings_battery_title">Battery optimisation</string>
-    <string name="settings_lan_title">Local network access</string>
-    <string name="settings_lan_blocked">Devices on the local network cannot connect until access is allowed</string>
-    <string name="settings_lan_allow">Allow</string>
-    <string name="settings_psk_replace_body">Every other device keeps the current key and stops connecting until the new key is entered there too</string>
-    <string name="settings_psk_rotate_body">Every 48 hours a new key is made and passed to the other devices, so a leaked key stops being useful within days. Older keys keep working for about a week, so a device left off for longer has to be paired again.</string>
+    <!-- settings page: sections, notices and dialogs. "Nearby devices" is the permission group the
+         system shows for local network access, so it is the name the user can find in Settings. -->
+    <string name="section_connect_devices">Connecting devices</string>
+    <string name="settings_battery_title">Allow background usage</string>
+    <string name="settings_lan_title">Grant the Nearby devices permission</string>
+    <string name="settings_lan_blocked">Devices on the local network can connect once Nearby devices is granted</string>
+    <string name="settings_psk_replace_body">Other devices keep the old key and cannot connect until they get the new one</string>
+    <string name="settings_psk_rotate_body">Every 48 hours, a new key is generated and sent to the other devices, which lowers the risk from a leaked key. Once this is on, older keys stay valid for about a week, so a device disconnected for longer has to be paired again.</string>
 
     <!-- welcome screen -->
-    <string name="welcome_summary">Text, images and files copied on one device are ready to paste on the others</string>
-    <string name="first_run_join_existing">Another device already has ClipSync</string>
-    <string name="first_run_first_device">This is the first device</string>
+    <string name="welcome_summary">Copy text, images or files on one device and paste them on the others</string>
+    <string name="first_run_join_existing">Pair and get the existing key</string>
+    <string name="first_run_first_device">Create a new key</string>
 
     <!-- Pairing sheet. pair_offer_hint quotes first_run_join_existing, so the two change together. -->
-    <string name="pair_offer_hint">On each new device, choose “Another device already has ClipSync” and enter this code</string>
-    <string name="pair_ask_give_title">Give the key to %1$s?</string>
-    <string name="pair_ask_detail">%1$s (%2$s) entered the right code. Refuse if the device is unfamiliar, since someone else on the network may have guessed it.</string>
-    <string name="pair_ask_refuse">Refuse</string>
+    <string name="pair_offer_hint">In the setup guide on each new device, choose “Pair and get the existing key”, then enter the code below</string>
+    <string name="pair_ask_give_title">Send the key to %1$s?</string>
+    <string name="pair_ask_detail">%1$s (%2$s) entered the right code. If this device is unfamiliar, decline.</string>
+    <string name="pair_ask_refuse">Decline</string>
 </resources>

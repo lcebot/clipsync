@@ -11,9 +11,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -37,6 +39,8 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -53,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -82,6 +87,7 @@ import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.rememberSheetCloser
 import io.github.lcebot.clipsync.ui.common.segmentColors
 import io.github.lcebot.clipsync.ui.common.segmentShape
+import io.github.lcebot.clipsync.ui.common.showLatest
 import kotlinx.coroutines.delay
 
 /**
@@ -113,17 +119,24 @@ private fun PairSheet(c: PairController, onDismiss: () -> Unit) {
     val haptics = rememberHaptics()
     // The session ends once the sheet has slid away, whether a button or a dismissal closed it.
     val closer = rememberSheetCloser(onDismiss)
+    // The sheet's own snackbar: it is a window over the page, so the page's would show under it.
+    val snackbar = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    LaunchedEffect(c) { c.takeNotice()?.let { snackbar.showLatest(context.getString(it)) } }
 
     PairOutcomeHaptics(ui)
 
     ModalSheet(closer) {
-        PairContent(
-            ui = ui,
-            onClose = closer::close,
-            onBrowse = c::browse,
-            onPick = c::pick,
-            onConnect = c::connect,
-        )
+        Box(Modifier.fillMaxWidth()) {
+            PairContent(
+                ui = ui,
+                onClose = closer::close,
+                onBrowse = c::browse,
+                onPick = c::pick,
+                onConnect = c::connect,
+            )
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+        }
     }
 
     ask?.let { a ->
@@ -194,6 +207,17 @@ private fun PairContent(
 ) {
     val haptics = rememberHaptics()
     val codeField = rememberTextFieldState()
+    val entering = ui as? PairUi.EnteringCode
+    val act: (Action) -> Unit = { a ->
+        haptics.tap()
+        when (a) {
+            Action.CANCEL, Action.DONE, Action.CLOSE -> onClose()
+            Action.SEARCH_AGAIN -> onBrowse()
+            Action.CONNECT -> entering?.let { onConnect(it.device, codeField.text.toString()) }
+        }
+        Unit
+    }
+    val action = action(ui)
 
     Column(
         Modifier
@@ -201,11 +225,33 @@ private fun PairContent(
             .verticalScroll(rememberScrollState())
             .padding(start = PAGE_SIDE, end = PAGE_SIDE, bottom = PAGE_BOTTOM),
     ) {
-        Text(
-            text = stringResource(if (ui.offering) R.string.pair_offer_title else R.string.pair_join_title),
-            style = MaterialTheme.typography.titleLarge,
-            modifier = Modifier.padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, bottom = SECTION_GAP),
-        )
+        // Ending the session is about the whole sheet, so its button sits beside the sheet's title,
+        // inside the same insets, while the actions that move the conversation on follow the content
+        // they act on. The row keeps a button's height with or without one, so the title does not
+        // shift when the button comes or goes.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, bottom = SECTION_GAP)
+                .heightIn(min = ButtonDefaults.MinHeight),
+        ) {
+            Text(
+                text = stringResource(if (ui.offering) R.string.pair_offer_title else R.string.pair_join_title),
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.weight(1f),
+            )
+            // One button changing its label and weight, Cancel becoming Done once a device has the
+            // key, rather than one button leaving and another arriving in its place.
+            CrossfadeLabel(
+                targetState = action?.takeIf { it.closes },
+                alignment = Alignment.CenterEnd,
+                label = "pair-close",
+                modifier = Modifier.padding(start = CONTROL_GAP),
+            ) { a ->
+                if (a != null) ActionButton(a, act)
+            }
+        }
         // Two lines reserved: this line carries several strings over the sheet's life, of different
         // lengths, and without the reservation the sheet would grow and shrink by a line each time
         // one replaces another. A reservation, not a cap: anything longer still wraps.
@@ -284,7 +330,6 @@ private fun PairContent(
             }
         }
 
-        val entering = ui as? PairUi.EnteringCode
         val checking = ui as? PairUi.Checking
         // A code typed for one device means nothing to another.
         val codeDevice = entering?.device ?: checking?.device
@@ -322,40 +367,36 @@ private fun PairContent(
             )
         }
 
-        val action = action(ui)
-        Part(visible = action != null) {
-            val shown = latest(action)
+        val onward = action?.takeUnless { it.closes }
+        Part(visible = onward != null) {
+            val shown = latest(onward)
             Row(
                 horizontalArrangement = Arrangement.End,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = SECTION_GAP),
             ) {
-                // One button changing its label and weight as the conversation moves on, rather
-                // than one button leaving and another arriving in its place.
+                // One button changing its label as the conversation moves on, rather than one
+                // button leaving and another arriving in its place.
                 CrossfadeLabel(targetState = shown, alignment = Alignment.CenterEnd, label = "pair-action") { a ->
-                    if (a != null) {
-                        val onClick = {
-                            haptics.tap()
-                            when (a) {
-                                Action.CANCEL, Action.DONE, Action.CLOSE -> onClose()
-                                Action.SEARCH_AGAIN -> onBrowse()
-                                Action.CONNECT -> entering?.let { onConnect(it.device, codeField.text.toString()) }
-                            }
-                            Unit
-                        }
-                        val label = stringResource(a.label)
-                        // Cancel leaves before anything came of the window and is the quiet button;
-                        // everything else finishes or moves the conversation on.
-                        if (a == Action.CANCEL) {
-                            FilledTonalButton(onClick = onClick, shapes = ButtonDefaults.shapes()) { Text(label) }
-                        } else {
-                            Button(onClick = onClick, shapes = ButtonDefaults.shapes()) { Text(label) }
-                        }
-                    }
+                    if (a != null) ActionButton(a, act)
                 }
             }
         }
+    }
+}
+
+/**
+ * Cancel leaves before anything came of the window and is the quiet button; everything else
+ * finishes or moves the conversation on.
+ */
+@Composable
+private fun ActionButton(action: Action, onClick: (Action) -> Unit) {
+    val label = stringResource(action.label)
+    if (action == Action.CANCEL) {
+        FilledTonalButton(onClick = { onClick(action) }, shapes = ButtonDefaults.shapes()) { Text(label) }
+    } else {
+        Button(onClick = { onClick(action) }, shapes = ButtonDefaults.shapes()) { Text(label) }
     }
 }
 
@@ -494,12 +535,13 @@ private fun secondsLeft(closesAt: Long): Long {
     return (((closesAt - now).coerceAtLeast(0)) + 999) / 1000
 }
 
-private enum class Action(val label: Int) {
-    CANCEL(R.string.pair_cancel),
-    DONE(R.string.pair_done),
-    CLOSE(R.string.pair_close),
-    SEARCH_AGAIN(R.string.pair_search_again),
-    CONNECT(R.string.pair_connect),
+/** [closes] marks the actions that end the session, which sit beside the title. */
+private enum class Action(val label: Int, val closes: Boolean) {
+    CANCEL(R.string.pair_cancel, closes = true),
+    DONE(R.string.pair_done, closes = true),
+    CLOSE(R.string.pair_close, closes = true),
+    SEARCH_AGAIN(R.string.pair_search_again, closes = false),
+    CONNECT(R.string.pair_connect, closes = false),
 }
 
 private fun action(ui: PairUi): Action? = when (ui) {

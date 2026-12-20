@@ -3,16 +3,18 @@
 package io.github.lcebot.clipsync.ui.settings
 
 import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,31 +24,30 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SecureTextField
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,38 +59,53 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.clipsync.Config
+import io.github.lcebot.clipsync.ConfigProblem
 import io.github.lcebot.clipsync.Crypto
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
 import io.github.lcebot.clipsync.ui.common.ContentRow
 import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
+import io.github.lcebot.clipsync.ui.common.DICE_ICON
+import io.github.lcebot.clipsync.ui.common.ERROR_ICON
+import io.github.lcebot.clipsync.ui.common.HIDE_ICON
 import io.github.lcebot.clipsync.ui.common.Haptics
 import io.github.lcebot.clipsync.ui.common.LIST_TEXT_INSET
 import io.github.lcebot.clipsync.ui.common.NoLineBreaks
 import io.github.lcebot.clipsync.ui.common.PAGE_BOTTOM
 import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
 import io.github.lcebot.clipsync.ui.common.PAGE_TOP
+import io.github.lcebot.clipsync.ui.common.PAIR_ICON
 import io.github.lcebot.clipsync.ui.common.ROW_PADDING
 import io.github.lcebot.clipsync.ui.common.SECTION_GAP
 import io.github.lcebot.clipsync.ui.common.SECTION_TOP
+import io.github.lcebot.clipsync.ui.common.SETUP_ICON
+import io.github.lcebot.clipsync.ui.common.SHOW_ICON
 import io.github.lcebot.clipsync.ui.common.Section
 import io.github.lcebot.clipsync.ui.common.SliderGrabHaptics
 import io.github.lcebot.clipsync.ui.common.SwitchRow
 import io.github.lcebot.clipsync.ui.common.TonedAlertDialog
+import io.github.lcebot.clipsync.ui.common.WARNING_ICON
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.segmentColors
 import io.github.lcebot.clipsync.ui.common.segmentShape
@@ -98,10 +114,11 @@ import kotlinx.coroutines.flow.drop
 import kotlin.math.roundToInt
 
 /**
- * The Settings page and the app's home: every field of the config file, validated on every
- * keystroke. ClipSync is set up once and then runs in the background, so what keeps it from syncing
- * comes first, as notices with their fix, and the sections follow in the order a setup goes: how
- * this device is reached and trusted, how it finds the others, what it moves and where it keeps it.
+ * The Settings page and the app's home: the service's switch, then every field of the config file,
+ * validated on every keystroke. ClipSync is set up once and then runs in the background, so what
+ * keeps it from syncing comes right under the switch, as notices with their fix, and the sections
+ * follow in the order a setup goes: bringing devices in, how this device is reached and trusted, how
+ * it finds the others, what it moves and where it keeps it.
  */
 @Composable
 fun SettingsPage(
@@ -109,6 +126,9 @@ fun SettingsPage(
     validation: Validation,
     battery: StatusUi.Battery,
     lanBlocked: Boolean,
+    serviceOn: Boolean,
+    serviceBusy: Boolean,
+    onService: (on: Boolean) -> Unit,
     scroll: ScrollState,
     contentPadding: PaddingValues,
     onBatteryFix: () -> Unit,
@@ -125,8 +145,6 @@ fun SettingsPage(
     LaunchedEffect(settings) {
         snapshotFlow { settings.values() }.drop(1).collect { settings.saveProblem = null }
     }
-    // An error inside a collapsed group is an error nobody can act on, so it opens the group.
-    LaunchedEffect(validation.ownHasError) { settings.reveal(validation) }
 
     // No arranged spacing: each block carries its own gap, so a block that folds away takes its gap
     // with it inside the same animation instead of dropping it at the end.
@@ -137,12 +155,14 @@ fun SettingsPage(
             .padding(contentPadding)
             .padding(start = PAGE_SIDE, end = PAGE_SIDE, top = PAGE_TOP),
     ) {
+        ServiceSwitch(on = serviceOn, busy = serviceBusy, onChange = onService)
+        Spacer(Modifier.height(SECTION_TOP))
         Notice(visible = lanBlocked) {
             NoticeRow(
                 title = stringResource(R.string.settings_lan_title),
                 detail = stringResource(R.string.settings_lan_blocked),
                 look = NoticeLook.PROBLEM,
-                action = R.string.settings_lan_allow,
+                action = R.string.notice_allow,
                 onAction = onLocalNetworkFix,
             )
         }
@@ -158,29 +178,27 @@ fun SettingsPage(
                 // Exempt already, yet still frozen: nothing here can fix it, and the text says what
                 // to change in the ROM's own settings instead.
                 look = if (frozen) NoticeLook.PROBLEM else NoticeLook.ATTENTION,
-                action = if (frozen) null else R.string.battery_allow,
+                action = if (frozen) null else R.string.notice_allow,
                 onAction = onBatteryFix,
             )
         }
 
-        // How this device is reached and trusted: its port and the names others dial, then the key,
-        // then the ways to hand the key to another device, which close the section.
-        Section(title = stringResource(R.string.section_connection), first = true) {
-            row { FieldRow(it) { NumberField(settings.port, R.string.hint_port, validation.port ?: problem.on("port")) } }
-            row { OwnAddressesHeader(settings, validation, it, haptics) }
-            conditionalRow(visible = settings.ownExpanded) {
-                FieldRow(it) {
-                    AddressListEditor(
-                        state = settings.ownAddresses,
-                        problems = validation.ownAddresses,
-                        firstRowOverride = problem.on("own_addresses"),
-                    )
-                }
-            }
+        // The ways to bring a device into the group come first: they are what a new device needs,
+        // and each opens a flow of its own rather than editing a value here.
+        Section(title = stringResource(R.string.section_quick_pair), first = true) {
+            row { NavRow(R.drawable.ic_pair, PAIR_ICON, R.string.pair_button, R.string.pair_summary, it, onPair) }
+            row { NavRow(R.drawable.ic_setup, SETUP_ICON, R.string.setup_button, R.string.setup_summary, it, onSetup) }
+        }
+
+        // The service's own settings, under the switch's name: how this device is reached and
+        // trusted, its port, then the key and how it changes.
+        Section(title = stringResource(R.string.section_sync_service)) {
+            row { NumberRow(it, R.string.setting_port, settings.port, validation.port ?: problem.on("port")) }
             row {
-                FieldRow(it) {
+                FieldBlock(it, R.string.setting_key) { name ->
                     PskField(
                         state = settings.psk,
+                        name = name,
                         error = validation.psk ?: problem.on("psk"),
                         onGenerate = {
                             // Replacing a usable key cuts off every other device at once; a mis-tap
@@ -204,32 +222,13 @@ fun SettingsPage(
                     },
                 )
             }
-            row {
-                // Stacked at full width rather than side by side: two labels of this length do not
-                // fit half a phone, and a label wrapped onto two lines inside a pill no longer reads
-                // as a button. Pairing is the way almost everyone wants, so it carries the tone.
-                FieldRow(it) {
-                    Column(verticalArrangement = Arrangement.spacedBy(CONTROL_GAP), modifier = Modifier.fillMaxWidth()) {
-                        FilledTonalButton(
-                            onClick = { haptics.tap(); onPair() },
-                            shapes = ButtonDefaults.shapes(),
-                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { IconLabel(R.drawable.ic_pair, stringResource(R.string.pair_button)) }
-                        OutlinedButton(
-                            onClick = { haptics.tap(); onSetup() },
-                            shapes = ButtonDefaults.shapes(),
-                            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { IconLabel(R.drawable.ic_setup, stringResource(R.string.setup_button)) }
-                    }
-                }
-            }
         }
 
-        // Named for HOW a peer is found, not for the route to it: a listed address is very often a
-        // LAN address too. Named that way, neither switch needs a supporting line.
-        Section(title = stringResource(R.string.settings_section_finding)) {
+        // The switches are named for HOW a peer is found, not for the route to it: a listed address
+        // is very often a LAN address too. Named that way, neither switch needs a supporting line.
+        // This device's own addresses come and go with direct connections, the only thing they
+        // serve: they tell a listed address that points back here apart from the rest.
+        Section(title = stringResource(R.string.section_connect_devices)) {
             row {
                 SwitchRow(
                     title = stringResource(R.string.switch_discovery),
@@ -259,16 +258,36 @@ fun SettingsPage(
                 )
             }
             conditionalRow(visible = settings.direct) {
-                FieldRow(it) {
+                ContentRow(shape = it) {
                     AddressListEditor(
                         state = settings.peers,
                         problems = validation.peers,
                         firstRowOverride = problem.on("peers") ?: problem.on("discovery"),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
+            conditionalRow(visible = settings.direct) {
+                ContentRow(shape = it) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.section_own))
+                        Text(
+                            stringResource(R.string.own_help),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = CONTROL_GAP),
+                        )
+                        AddressListEditor(
+                            state = settings.ownAddresses,
+                            problems = validation.ownAddresses,
+                            firstRowOverride = problem.on("own_addresses"),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
         }
-        // Under the two switches rather than on either, because neither is wrong on its own.
+        // Under the section rather than on either switch, because neither is wrong on its own.
         Folding(visible = validation.noPath) {
             Text(
                 text = stringResource(R.string.paths_none),
@@ -279,21 +298,13 @@ fun SettingsPage(
         }
 
         Section(title = stringResource(R.string.section_limits)) {
-            row { FieldRow(it) { NumberField(settings.textKb, R.string.hint_text_kb, validation.textKb ?: problem.on("max_bytes")) } }
+            row { NumberRow(it, R.string.setting_text_kb, settings.textKb, validation.textKb ?: problem.on("max_bytes")) }
+            row { NumberRow(it, R.string.setting_file_mb, settings.fileMb, validation.fileMb ?: problem.on("max_file_bytes")) }
             row {
-                FieldRow(it) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(CONTROL_GAP)) {
-                        NumberField(
-                            settings.fileMb, R.string.hint_file_mb, validation.fileMb ?: problem.on("max_file_bytes"),
-                            Modifier.weight(1f),
-                        )
-                        NumberField(
-                            settings.fileMbLocal, R.string.hint_file_mb_local,
-                            validation.fileMbLocal ?: problem.on("max_file_bytes_local"),
-                            Modifier.weight(1f),
-                        )
-                    }
-                }
+                NumberRow(
+                    it, R.string.setting_file_mb_local, settings.fileMbLocal,
+                    validation.fileMbLocal ?: problem.on("max_file_bytes_local"),
+                )
             }
             row { shape ->
                 val threads = SettingsRules.snap(Config.THREAD_STEPS, settings.threadsIndex)
@@ -321,21 +332,18 @@ fun SettingsPage(
 
         Section(title = stringResource(R.string.section_files)) {
             row {
-                FieldRow(it) {
-                    SettingsField(
+                FieldBlock(it, R.string.setting_path) { name ->
+                    PathField(
                         state = settings.path,
-                        label = R.string.hint_path,
+                        name = name,
                         error = validation.path ?: problem.on("files_dir"),
-                        helper = stringResource(R.string.helper_path),
-                        keyboardType = KeyboardType.Uri,
-                        wrap = true,
                     )
                 }
             }
-            row { FieldRow(it) { NumberField(settings.keepHours, R.string.hint_keep_hours, validation.keepHours ?: problem.on("keep_hours")) } }
-            row { FieldRow(it) { NumberField(settings.keepMb, R.string.hint_keep_mb, validation.keepMb ?: problem.on("keep_max_mb")) } }
+            row { NumberRow(it, R.string.setting_keep_hours, settings.keepHours, validation.keepHours ?: problem.on("keep_hours")) }
+            row { NumberRow(it, R.string.setting_keep_mb, settings.keepMb, validation.keepMb ?: problem.on("keep_max_mb")) }
         }
-        // Clears the floating actions, so the last field can be scrolled out from under them.
+        // Room for Apply when it appears, so the last field can be scrolled out from under it.
         Spacer(Modifier.height(FAB_CLEARANCE + PAGE_BOTTOM))
     }
 
@@ -384,30 +392,10 @@ private fun SettingsState.newPsk() {
     psk.setTextAndPlaceCursorAtEnd(Crypto.randomPskHex())
 }
 
-private fun SaveProblem?.on(key: String): String? = this?.takeIf { it.key == key }?.message
+private fun SaveProblem?.on(key: String): ConfigProblem? = this?.takeIf { it.key == key }?.problem
 
-/** The height of the floating actions and their margin, which the page scrolls clear of. */
+/** The height of Apply and its margin, which the page scrolls clear of. */
 private val FAB_CLEARANCE = 80.dp
-
-/** A button's content: the icon at Material's button icon size and spacing, then the label. */
-@Composable
-private fun IconLabel(@DrawableRes icon: Int, label: String) {
-    Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
-    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-    Text(label)
-}
-
-/**
- * A row of controls, such as text fields or buttons, which carry their own text insets: the row
- * keeps the gap between controls around them rather than a headline's padding, so a field's text
- * does not sit twice as far in as a headline's.
- */
-@Composable
-private fun FieldRow(shape: Shape, content: @Composable () -> Unit) {
-    ContentRow(shape = shape, contentPadding = PaddingValues(CONTROL_GAP)) {
-        Column(Modifier.fillMaxWidth()) { content() }
-    }
-}
 
 /** A block that opens and closes in place, on the same springs as a section's conditional rows. */
 @Composable
@@ -438,9 +426,9 @@ private fun Notice(visible: Boolean, content: @Composable () -> Unit) {
 }
 
 /** How much a notice asks for: a look when convenient, or a fix before syncing works as set up. */
-private enum class NoticeLook(@DrawableRes val icon: Int) {
-    ATTENTION(R.drawable.ic_warning),
-    PROBLEM(R.drawable.ic_error),
+private enum class NoticeLook(@DrawableRes val icon: Int, val iconSize: Dp) {
+    ATTENTION(R.drawable.ic_warning, WARNING_ICON),
+    PROBLEM(R.drawable.ic_error, ERROR_ICON),
 }
 
 @Composable
@@ -465,7 +453,7 @@ private fun NoticeRow(title: String, detail: String, look: NoticeLook, action: I
         verticalAlignment = Alignment.CenterVertically,
         leadingContent = {
             CrossfadeLabel(look, label = "notice-icon") { shown ->
-                Icon(painterResource(shown.icon), contentDescription = null, tint = tint)
+                Icon(painterResource(shown.icon), contentDescription = null, tint = tint, modifier = Modifier.size(shown.iconSize))
             }
         },
         trailingContent = if (action == null) null else {
@@ -485,107 +473,200 @@ private fun NoticeRow(title: String, detail: String, look: NoticeLook, action: I
     }
 }
 
+/**
+ * The service's own switch, above everything it governs, the way the system's settings put a main
+ * switch at the top of a page. It fills with the primary container while the service runs, so the
+ * state reads from across the room. A flip in flight takes no second flip; the switch already
+ * stands where it was sent and the chip follows the service.
+ */
 @Composable
-private fun NumberField(state: TextFieldState, label: Int, error: String?, modifier: Modifier = Modifier.fillMaxWidth()) {
-    SettingsField(state, label, error, keyboardType = KeyboardType.Number, modifier = modifier)
+private fun ServiceSwitch(on: Boolean, busy: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val spec = MaterialTheme.motionScheme.defaultEffectsSpec<Color>()
+    val container by animateColorAsState(if (on) colors.primaryContainer else colors.surfaceContainerHighest, spec, label = "service-container")
+    val content by animateColorAsState(if (on) colors.onPrimaryContainer else colors.onSurface, spec, label = "service-content")
+    SegmentedListItem(
+        onClick = { if (!busy) onChange(!on) },
+        shapes = ListItemDefaults.shapes(shape = segmentShape(0, 1)),
+        colors = ListItemDefaults.segmentedColors(containerColor = container),
+        contentPadding = ROW_PADDING,
+        verticalAlignment = Alignment.CenterVertically,
+        trailingContent = { Switch(checked = on, onCheckedChange = null, enabled = !busy) },
+        modifier = Modifier.semantics {
+            role = Role.Switch
+            toggleableState = ToggleableState(on)
+            if (busy) disabled()
+        },
+    ) {
+        Text(stringResource(R.string.switch_service), style = MaterialTheme.typography.titleMedium, color = content)
+    }
+}
+
+/**
+ * A way into a flow of its own: a round icon, what it is and what it covers, and the arrow that says
+ * a tap leaves the page.
+ */
+@Composable
+private fun NavRow(@DrawableRes icon: Int, iconSize: Dp, @StringRes title: Int, @StringRes summary: Int, shape: Shape, onClick: () -> Unit) {
+    val haptics = rememberHaptics()
+    SegmentedListItem(
+        onClick = {
+            haptics.tap()
+            onClick()
+        },
+        shapes = ListItemDefaults.shapes(shape = shape),
+        colors = segmentColors(),
+        contentPadding = ROW_PADDING,
+        // Deliberately centred, as the switch rows are, against the list's rule that top-aligns the
+        // icons of a row three lines tall, which a long summary or a large font makes this one.
+        verticalAlignment = Alignment.CenterVertically,
+        leadingContent = { SettingIcon(icon, iconSize) },
+        trailingContent = { Icon(painterResource(R.drawable.ic_arrow_forward), contentDescription = null) },
+        supportingContent = { Text(stringResource(summary)) },
+    ) {
+        Text(stringResource(title))
+    }
 }
 
 @Composable
-private fun SettingsField(
-    state: TextFieldState,
-    label: Int,
-    error: String?,
-    helper: String? = null,
-    keyboardType: KeyboardType,
-    modifier: Modifier = Modifier.fillMaxWidth(),
-    wrap: Boolean = false,
-) {
-    val supporting = error ?: helper
-    TextField(
+private fun SettingIcon(@DrawableRes icon: Int, iconSize: Dp) {
+    Box(
+        modifier = Modifier
+            .size(SETTING_ICON_SIZE)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.secondaryContainer),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(iconSize))
+    }
+}
+
+/**
+ * A short number as a row: the setting's name, and a narrow outlined field at the end holding just
+ * the value, right-aligned in tabular figures so values line up down the page. A refused value says
+ * why under the name, where it reads as the row's own supporting line.
+ */
+@Composable
+private fun NumberRow(shape: Shape, @StringRes title: Int, state: TextFieldState, error: ConfigProblem?) {
+    val name = stringResource(title)
+    SegmentedListItem(
+        shapes = ListItemDefaults.shapes(shape = shape),
+        colors = segmentColors(),
+        contentPadding = NUMBER_ROW_PADDING,
+        verticalAlignment = Alignment.CenterVertically,
+        supportingContent = error?.let { e -> { Text(problemText(e), color = MaterialTheme.colorScheme.error) } },
+        trailingContent = {
+            OutlinedTextField(
+                state = state,
+                isError = error != null,
+                lineLimits = TextFieldLineLimits.SingleLine,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.End, fontFeatureSettings = "tnum"),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+                contentPadding = OutlinedTextFieldDefaults.contentPaddingWithoutLabel(top = NUMBER_FIELD_INSET, bottom = NUMBER_FIELD_INSET),
+                modifier = Modifier
+                    .size(NUMBER_FIELD_WIDTH, NUMBER_FIELD_HEIGHT)
+                    .semantics { contentDescription = name },
+            )
+        },
+    ) {
+        Text(name)
+    }
+}
+
+/**
+ * A long value as a row: the setting's name above a full-width outlined field, so a key or a path
+ * has the whole width to wrap in rather than scrolling out of sight.
+ */
+@Composable
+private fun FieldBlock(shape: Shape, @StringRes title: Int, field: @Composable (name: String) -> Unit) {
+    val name = stringResource(title)
+    ContentRow(shape = shape) {
+        Column(verticalArrangement = Arrangement.spacedBy(CONTROL_GAP), modifier = Modifier.fillMaxWidth()) {
+            Text(name)
+            field(name)
+        }
+    }
+}
+
+@Composable
+private fun PathField(state: TextFieldState, name: String, error: ConfigProblem?) {
+    OutlinedTextField(
         state = state,
-        label = { Text(stringResource(label)) },
         isError = error != null,
-        // Absent when there is nothing to say, so a form that has just been fixed closes the gap
-        // where the complaint was.
-        supportingText = supporting?.let { { Text(it) } },
-        keyboardOptions = KeyboardOptions(keyboardType = keyboardType, autoCorrectEnabled = false, imeAction = ImeAction.Next),
-        // A long value (a path) wraps instead of scrolling out of sight; it is still one value, so
-        // line breaks never get into it.
-        lineLimits = if (wrap) TextFieldLineLimits.MultiLine(maxHeightInLines = 3) else TextFieldLineLimits.SingleLine,
-        inputTransformation = if (wrap) NoLineBreaks else null,
-        shape = TextFieldDefaults.roundedShape,
-        colors = TextFieldDefaults.tonalColors(),
-        modifier = modifier,
+        // The rule stands under the field until a value breaks it, and the complaint takes its place.
+        supportingText = { Text(error?.let { problemText(it) } ?: stringResource(R.string.helper_path)) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+        // A path wraps instead of scrolling out of sight; it is still one value, so line breaks
+        // never get into it.
+        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
+        inputTransformation = NoLineBreaks,
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = name },
     )
 }
 
-/** The key, hidden by default, with its own two actions in the field's trailing slot. */
+/**
+ * The key, masked by default, with its own two actions in the field's trailing slot. It wraps over
+ * a few lines in monospace instead of scrolling in one, so all 64 digits, or their dots, are in view
+ * and none is cut in half at the edge. The mask is a display transform only: the key can still be
+ * copied out to another device's settings, which is a thing people do with it.
+ */
 @Composable
-private fun PskField(state: TextFieldState, error: String?, onGenerate: () -> Unit) {
+private fun PskField(state: TextFieldState, name: String, error: ConfigProblem?, onGenerate: () -> Unit) {
     val haptics = rememberHaptics()
     var shown by rememberSaveable { mutableStateOf(false) }
-    SecureTextField(
+    OutlinedTextField(
         state = state,
-        label = { Text(stringResource(R.string.hint_psk)) },
         isError = error != null,
-        supportingText = error?.let { { Text(it) } },
-        textObfuscationMode = if (shown) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped,
-        textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+        supportingText = error?.let { e -> { Text(problemText(e)) } },
+        outputTransformation = if (shown) null else MaskAll,
+        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
+        inputTransformation = NoLineBreaks,
         // Both of the key's own actions live in the field, where the key is: a fresh random key,
         // and showing or hiding it.
         trailingIcon = {
             Row {
                 IconButton(onClick = { haptics.tap(); onGenerate() }, shapes = IconButtonDefaults.shapes()) {
-                    Icon(painterResource(R.drawable.ic_dice), contentDescription = stringResource(R.string.psk_generate))
+                    Icon(painterResource(R.drawable.ic_dice), stringResource(R.string.psk_generate), Modifier.size(DICE_ICON))
                 }
                 IconButton(onClick = { haptics.toggle(!shown); shown = !shown }, shapes = IconButtonDefaults.shapes()) {
                     Icon(
                         painterResource(if (shown) R.drawable.ic_visibility_off else R.drawable.ic_visibility),
                         contentDescription = stringResource(if (shown) R.string.psk_hide else R.string.psk_show),
+                        modifier = Modifier.size(if (shown) HIDE_ICON else SHOW_ICON),
                     )
                 }
             }
         },
-        shape = TextFieldDefaults.roundedShape,
-        colors = TextFieldDefaults.tonalColors(),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = name },
     )
 }
 
-/**
- * The row that opens this device's own addresses: the names by which OTHER devices reach this one,
- * used to recognise a target as this device. Closed by default, since most devices have no name of
- * their own, and open whenever it has content or an error, because a setting out of sight is worse
- * than one that takes a tap. No switch: an empty list already means "no name of its own". The row
- * is the touch target, not the fields below it, so a tap between two fields never closes them.
- */
-@Composable
-private fun OwnAddressesHeader(settings: SettingsState, validation: Validation, shape: Shape, haptics: Haptics) {
-    val open = settings.ownExpanded
-    val chevron by animateFloatAsState(if (open) 180f else 0f, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "chevron")
-    val state = stringResource(if (open) R.string.own_state_expanded else R.string.own_state_collapsed)
-    SegmentedListItem(
-        onClick = {
-            // Refused while the list holds an error; the reason is the red line in view.
-            if (settings.setOwnExpanded(!open, validation)) haptics.tap() else haptics.reject()
-        },
-        shapes = ListItemDefaults.shapes(shape = shape),
-        colors = segmentColors(),
-        contentPadding = ROW_PADDING,
-        verticalAlignment = Alignment.CenterVertically,
-        supportingContent = { Text(stringResource(R.string.own_help)) },
-        trailingContent = {
-            Icon(
-                painterResource(R.drawable.ic_expand),
-                contentDescription = null,
-                modifier = Modifier.size(24.dp).rotate(chevron),
-            )
-        },
-        modifier = Modifier.semantics { stateDescription = state },
-    ) {
-        Text(stringResource(R.string.section_own))
+/** Every character drawn as a dot, one for one, so the cursor and selection still map onto the key. */
+private object MaskAll : OutputTransformation {
+    override fun TextFieldBuffer.transformOutput() {
+        replace(0, length, "\u2022".repeat(length))
     }
 }
+
+/**
+ * The number field, sized so its row stays as low as a two-line row. The 56dp of a standard text
+ * field, inside a row's 12dp padding, makes an 80dp row for one short value, taller than any other
+ * row on the page. At 48dp with 12dp inside, the value keeps its 24dp line, and the row keeps 8dp
+ * above and below, which comes to 64dp. The width holds the longest value a number row takes, seven
+ * digits, at body size.
+ */
+private val NUMBER_FIELD_WIDTH = 112.dp
+private val NUMBER_FIELD_HEIGHT = 48.dp
+private val NUMBER_FIELD_INSET = 12.dp
+private val NUMBER_ROW_PADDING = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+
+private val SETTING_ICON_SIZE = 40.dp
 
 /**
  * A slider over an index into a table of unevenly spaced steps, as a row: the label names the

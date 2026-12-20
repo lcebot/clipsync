@@ -63,12 +63,18 @@ object Status {
          */
         WAITING,
         /**
-         * A fact about the setup rather than about a connection: *That is this device*, *Same device
-         * as …*. Nothing will change it but the configuration, and there is nothing to be done about
-         * it now, so it is the quietest, `colorOnSurfaceVariant`. These are footnotes
-         * explaining why a row exists at all.
+         * A fact about the setup rather than about a connection, such as *Same device as …*. Nothing
+         * will change it but the configuration, and there is nothing to be done about it now, so it
+         * is the quietest, `colorOnSurfaceVariant`. These are footnotes explaining why a row exists
+         * at all.
          */
-        NOTED;
+        NOTED,
+        /**
+         * The target reached this device itself, most often its own mDNS advertisement found on the
+         * LAN it browses. Written to the file for the log's sake but never drawn: a row for it tells
+         * the reader nothing about any other device, which is all the sheet is opened for.
+         */
+        SELF;
 
         companion object {
             internal fun of(name: String?): Why {

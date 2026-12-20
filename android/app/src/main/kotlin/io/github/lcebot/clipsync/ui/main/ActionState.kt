@@ -3,13 +3,13 @@ package io.github.lcebot.clipsync.ui.main
 import androidx.compose.runtime.Immutable
 
 /**
- * The floating actions' state machine: which of Start, or Stop and Apply, is offered, and what the
- * screen is waiting for after a press.
+ * The service switch's state machine: where the switch stands, and what the screen is waiting for
+ * after a flip.
  *
- * A pressed action stays disabled until the service really reaches the new state, because a second
- * press while the first is in flight either does nothing or undoes it. A state change made from
- * anywhere else (the watchdog, a boot, another screen) moves the actions just the same, since they
- * follow the service and not the buttons. If the service never arrives, [WAIT_TIMEOUT_MS] hands
+ * A flipped switch stands where it was flipped and takes no input until the service really reaches
+ * that state, because a second flip while the first is in flight either does nothing or undoes it. A
+ * state change made from anywhere else (the watchdog, a boot, another screen) moves the switch just
+ * the same, since it follows the service and not the finger. If the service never arrives, [WAIT_TIMEOUT_MS] hands
  * control back rather than leaving the screen stuck.
  *
  * Pure and immutable, with time always passed in, so a transition depends on nothing but its inputs
@@ -45,26 +45,17 @@ data class ActionState(
      */
     fun onKeyChanged(alive: Boolean, now: Long): ActionState = copy(waitingForStart = !alive, waitingSince = now)
 
-    /** What the Settings page offers. The Log page's Copy and Clear are always enabled. */
-    fun settingsActions(configValid: Boolean): SettingsActions = SettingsActions(
-        showStop = running,
-        stopEnabled = !waitingForStop,
-        primary = if (running) SettingsActions.Primary.APPLY else SettingsActions.Primary.START,
-        primaryEnabled = configValid && !waitingForStart,
-    )
+    /** Where the switch stands: on the way to the state last asked for, else on the service's. */
+    val switchOn: Boolean
+        get() = when {
+            waitingForStart -> true
+            waitingForStop -> false
+            else -> running
+        }
+
+    val switchBusy: Boolean get() = waitingForStart || waitingForStop
 
     companion object {
         const val WAIT_TIMEOUT_MS = 12_000L
     }
-}
-
-@Immutable
-data class SettingsActions(
-    val showStop: Boolean,
-    val stopEnabled: Boolean,
-    val primary: Primary,
-    val primaryEnabled: Boolean,
-) {
-    /** One button, two meanings: with the service stopped, applying the settings is starting it. */
-    enum class Primary { START, APPLY }
 }

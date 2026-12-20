@@ -9,7 +9,6 @@ import android.view.Window
 import android.view.WindowManager
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -31,13 +30,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.delay
@@ -228,9 +225,9 @@ internal fun ToneBars(statusBar: () -> Float, navigationBar: () -> Float, button
 /**
  * Material's alert dialog, whose window dims what lies behind it, so its bars are toned by the
  * window's backdrop as dimmed. The toning rides in the icon slot, which every dialog of the app
- * fills, since it lays out nothing of its own there and so leaves the dialog's layout as it is. Its
- * [body] is one short sentence without a full stop, so it is centred under the title, which a
- * dialog with an icon centres, rather than set as a paragraph.
+ * fills, since it lays out nothing of its own there and so leaves the dialog's layout as it is. Only
+ * the title is centred under the icon; the [body] keeps the start alignment Material gives it, since
+ * it can run to several sentences and centred lines of prose are hard to follow.
  */
 @Composable
 internal fun TonedAlertDialog(
@@ -250,7 +247,7 @@ internal fun TonedAlertDialog(
             Icon(painterResource(icon), contentDescription = null)
         },
         title = { Text(title) },
-        text = { Text(body, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) },
+        text = { Text(body) },
     )
 }
 

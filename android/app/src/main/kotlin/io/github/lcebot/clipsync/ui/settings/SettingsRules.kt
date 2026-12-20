@@ -2,6 +2,7 @@ package io.github.lcebot.clipsync.ui.settings
 
 import androidx.compose.runtime.Immutable
 import io.github.lcebot.clipsync.Config
+import io.github.lcebot.clipsync.ConfigProblem
 import java.util.Properties
 
 /**
@@ -39,7 +40,7 @@ data class SettingsValues(
 sealed interface RowProblem {
     /** Blank, and the list needs an entry. [lastRow]: this is the only row, so removing it is no answer. */
     data class Required(val lastRow: Boolean) : RowProblem
-    data class Invalid(val message: String) : RowProblem
+    data class Invalid(val problem: ConfigProblem) : RowProblem
     data object Duplicate : RowProblem
     data object IsSelf : RowProblem
 }
@@ -47,14 +48,14 @@ sealed interface RowProblem {
 /** The outcome of one validation pass over the whole form. */
 @Immutable
 data class Validation(
-    val port: String? = null,
-    val psk: String? = null,
-    val textKb: String? = null,
-    val fileMb: String? = null,
-    val fileMbLocal: String? = null,
-    val path: String? = null,
-    val keepHours: String? = null,
-    val keepMb: String? = null,
+    val port: ConfigProblem? = null,
+    val psk: ConfigProblem? = null,
+    val textKb: ConfigProblem? = null,
+    val fileMb: ConfigProblem? = null,
+    val fileMbLocal: ConfigProblem? = null,
+    val path: ConfigProblem? = null,
+    val keepHours: ConfigProblem? = null,
+    val keepMb: ConfigProblem? = null,
     val peers: List<RowProblem?> = emptyList(),
     val ownAddresses: List<RowProblem?> = emptyList(),
     /**
@@ -63,8 +64,6 @@ data class Validation(
      */
     val noPath: Boolean = false,
 ) {
-    val ownHasError: Boolean get() = ownAddresses.any { it != null }
-
     val ok: Boolean
         get() = !noPath && port == null && psk == null && textKb == null && fileMb == null &&
             fileMbLocal == null && path == null && keepHours == null && keepMb == null &&
@@ -140,8 +139,8 @@ object SettingsRules {
     }
 
     fun validate(v: SettingsValues): Validation {
-        // The own list first: the peer list is checked against it.
-        val own = AddressRules.validate(v.ownAddresses, allowEmpty = true, enabled = true, forbidden = emptySet())
+        // The own list first: the peer list is checked against it. Both follow the direct switch.
+        val own = AddressRules.validate(v.ownAddresses, allowEmpty = true, enabled = v.direct, forbidden = emptySet())
         val peers = AddressRules.validate(
             v.peers, allowEmpty = false, enabled = v.direct, forbidden = AddressRules.normalised(v.ownAddresses),
         )

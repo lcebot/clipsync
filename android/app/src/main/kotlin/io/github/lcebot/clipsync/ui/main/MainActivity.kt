@@ -14,6 +14,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.ui.pair.PairEvent
 import io.github.lcebot.clipsync.ui.pair.PairSheetHost
 import io.github.lcebot.clipsync.ui.pair.PairViewModel
@@ -67,16 +68,15 @@ class MainActivity : ComponentActivity() {
                 MainScreen(
                     vm = vm,
                     onPair = {
-                        vm.prepareToPair()
-                        pairing.offer()
+                        pairing.offer(notice = if (vm.prepareToPair()) R.string.pair_turned_discovery_on else null)
                     },
                     onSetup = ::openWelcome,
                     onBatteryFix = ::openBatterySettings,
                     onLocalNetworkFix = { localNetwork.launch(LocalNetwork.PERMISSION) },
-                    onCopy = { text, message ->
+                    // No message of the app's own: the system confirms every clipboard write.
+                    onCopy = { text ->
                         getSystemService(ClipboardManager::class.java)
                             .setPrimaryClip(ClipData.newPlainText("clipsync", text))
-                        vm.say(UiMessage(message))
                     },
                 )
                 PairSheetHost(pairing)

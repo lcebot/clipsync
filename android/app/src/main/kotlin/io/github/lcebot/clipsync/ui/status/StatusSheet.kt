@@ -320,6 +320,6 @@ private fun FieldRow(field: Field) {
 private fun whyColor(why: Status.Why): Color = when (why) {
     Status.Why.FAULT -> MaterialTheme.colorScheme.error
     Status.Why.ASLEEP -> MaterialTheme.colorScheme.tertiary
-    Status.Why.NOTED -> MaterialTheme.colorScheme.onSurfaceVariant
+    Status.Why.NOTED, Status.Why.SELF -> MaterialTheme.colorScheme.onSurfaceVariant
     Status.Why.WAITING -> MaterialTheme.colorScheme.onSurface
 }

@@ -44,7 +44,11 @@ class PairViewModel(app: Application) : AndroidViewModel(app) {
         private set
     val events: Flow<PairEvent> = eventChannel.receiveAsFlow()
 
-    fun offer() = start { it.offer() }
+    /** [notice], when given, is a string the sheet shows once as it opens. */
+    fun offer(notice: Int? = null) = start {
+        it.notice = notice
+        it.offer()
+    }
 
     fun join() = start { it.join() }
 

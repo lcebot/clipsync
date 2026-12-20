@@ -5,6 +5,7 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.lcebot.clipsync.Config
+import io.github.lcebot.clipsync.ConfigRefused
 import io.github.lcebot.clipsync.Logger
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.ui.log.LogState
@@ -31,7 +32,7 @@ class UiMessage(@StringRes val text: Int, vararg val args: Any)
  * The main screen's state and everything it does to the service and the config file.
  *
  * Anything that has to see two surfaces at once lives here: the status that both the chip and the
- * sheet show, the action state machine the floating actions follow, and the form that Apply saves.
+ * sheet show, the state machine the service switch follows, and the form that Apply saves.
  */
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val service: ServiceControl = AndroidServiceControl(app)
@@ -65,28 +66,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 Config.load(app)
                 service.start()
             } catch (e: RuntimeException) {
-                // An invalid config: the user fixes it on the page and presses Apply.
+                // An invalid config: the user fixes it on the page, and Apply starts the service,
+                // since nobody stopped it.
             }
         }
     }
 
     /**
-     * Saves the form and brings the service onto it: a reload in place when it is running, a start
-     * when it is not. Auto-start is switched back on, because Apply is how Stop is undone.
+     * Saves the form. A running service reloads onto it in place. One that is down starts when
+     * [start] asks for it or when auto-start is on, which means nobody stopped it and it is down for
+     * a reason the save may just have fixed, such as an invalid config. A service the user stopped
+     * stays stopped, since only the switch undoes a stop; starting turns auto-start back on for the
+     * same reason.
+     *
+     * @return whether the form was valid and saved
      */
-    fun apply() {
+    fun apply(start: Boolean = false): Boolean {
         val values = settings.values()
-        if (!SettingsRules.validate(values).ok) return
+        if (!SettingsRules.validate(values).ok) return false
         val app = getApplication<Application>()
         try {
             val stored = Config.raw(app).getProperty("psk", "")
             val c = Config.save(app, SettingsRules.toProperties(values, stored, now()))
-            service.setAutoStart(true)
-            if (service.isAlive()) {
-                service.reload()
-            } else {
-                service.start()
-                _actions.update { it.onStartRequested(now()) }
+            settings.markSaved(values)
+            val alive = service.isAlive()
+            val starting = !alive && (start || service.isAutoStartEnabled())
+            when {
+                alive -> service.reload()
+                starting -> {
+                    service.setAutoStart(true)
+                    service.start()
+                    _actions.update { it.onStartRequested(now()) }
+                }
             }
             Logger.i(
                 "config applied: " +
@@ -95,11 +106,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     ", ${c.threads} streams, files in ${c.filesDir}",
             )
             settings.saveProblem = null
-            say(UiMessage(R.string.snack_applied))
-        } catch (e: IllegalArgumentException) {
+            // A start shows itself on the switch and the chip; a save or a reload has no other sign.
+            if (alive) say(UiMessage(R.string.snack_applied))
+            else if (!starting) say(UiMessage(R.string.snack_saved))
+            return true
+        } catch (e: ConfigRefused) {
             // Live validation runs the same checks, so this is a disagreement between the form and
             // Config.from; it still lands on a field the user can act on.
-            settings.saveProblem = SaveProblem.parse(e.message)
+            settings.saveProblem = SaveProblem(e.key, e.problem)
         } catch (e: Exception) {
             // The user gets a sentence; the log gets the exception. A class name in a snackbar is
             // not something anyone can act on.
@@ -107,6 +121,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val reason = e.message?.takeIf { it.isNotBlank() } ?: app.getString(R.string.save_failed_generic)
             say(UiMessage(R.string.snack_save_failed, reason))
         }
+        return false
     }
 
     /**
@@ -134,10 +149,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         settings.load(SettingsRules.load(Config.raw(getApplication())))
     }
 
-    /** Pairing needs discovery at both ends; turning it on is said out loud, never done silently. */
-    fun prepareToPair() {
-        if (settings.ensureDiscovery()) say(UiMessage(R.string.pair_turned_discovery_on))
-    }
+    /**
+     * Pairing needs discovery at both ends, so it is turned on in the form.
+     *
+     * @return whether it had to be, which is said out loud, never done silently
+     */
+    fun prepareToPair(): Boolean = settings.ensureDiscovery()
 
     fun say(message: UiMessage) {
         val _ = messageChannel.trySend(message)
