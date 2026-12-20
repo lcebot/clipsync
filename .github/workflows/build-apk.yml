@@ -208,7 +208,7 @@ jobs:
         with:
           name: clipsync
           path: dist/           # a directory: its contents land at the root of the artifact
-          retention-days: 1
+          retention-days: 1     # the minimum: whole days only, and "0.5" parses as 0, the 90-day default
 
       # On a release event this attaches to the release that was just published.
       - name: attach to the release
