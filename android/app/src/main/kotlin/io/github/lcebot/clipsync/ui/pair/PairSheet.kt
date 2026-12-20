@@ -213,9 +213,8 @@ private fun PairContent(
         when (a) {
             Action.CANCEL, Action.DONE, Action.CLOSE -> onClose()
             Action.SEARCH_AGAIN -> onBrowse()
-            Action.CONNECT -> entering?.let { onConnect(it.device, codeField.text.toString()) }
+            Action.CONNECT -> if (entering != null) onConnect(entering.device, codeField.text.toString())
         }
-        Unit
     }
     val action = action(ui)
 
