@@ -2,6 +2,8 @@
 <resources>
     <string name="app_desc">在 Android 设备与 Windows 电脑之间同步剪贴板，支持文本、图片和文件</string>
     <string name="action_apply">应用</string>
+    <string name="action_revert">还原</string>
+    <string name="settings_unapplied">有未应用的更改</string>
     <string name="switch_service">同步服务</string>
     <string name="nav_settings">设置</string>
     <string name="nav_log">日志</string>
@@ -20,6 +22,7 @@
     <string name="psk_replace_ok">替换</string>
     <string name="switch_discovery">局域网发现</string>
     <string name="switch_direct">通过地址直连</string>
+    <string name="direct_help">其他设备的主机名或 IP 地址</string>
     <string name="hint_peer">地址 %1$d</string>
     <string name="peer_empty">请输入主机名或 IP 地址，或删除此行</string>
     <string name="peer_empty_last">请输入主机名或 IP 地址，或关闭“%1$s”</string>
@@ -28,7 +31,7 @@
     <string name="peer_duplicate">与上方地址重复</string>
     <string name="peer_is_self">指向本设备</string>
     <string name="section_own">本设备的地址</string>
-    <string name="own_help">其他设备连接本设备时使用的地址，用于避免回环连接</string>
+    <string name="own_help">直连到本设备时使用的地址</string>
     <string name="browse_label">mDNS 搜索时长</string>
     <string name="switch_relay_opt_out">拒绝中继请求</string>
     <string name="relay_opt_out_help">本设备不作为中继辅助其他设备同步剪贴板</string>
@@ -54,8 +57,10 @@
     <string name="problem_internal_storage">需要位于内部存储（%1$s/…）</string>
     <string name="problem_not_folder">请指定 Download/ 或 Documents/ 中的文件夹</string>
     <string name="problem_download_documents">需要位于 Download/ 或 Documents/ 下</string>
-    <string name="setting_keep_hours">保留时长（小时，0 为永久）</string>
-    <string name="setting_keep_mb">容量上限（MB，0 为不限）</string>
+    <string name="setting_keep_hours">保留时长（小时）</string>
+    <string name="setting_keep_hours_help">0 为永久</string>
+    <string name="setting_keep_mb">容量上限（MB）</string>
+    <string name="setting_keep_mb_help">0 为不限</string>
     <string name="log_copy">复制</string>
     <string name="log_clear">清空</string>
     <string name="state_stopped">已停止</string>

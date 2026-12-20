@@ -67,7 +67,7 @@ data class PeerUi(val id: String?, val name: String?, val type: String?, val add
 data class IndirectPeerUi(val id: String?, val name: String?, val type: String?, val via: String?)
 
 @Immutable
-data class TargetUi(val target: String?, val reason: String?, val why: Status.Why)
+data class TargetUi(val target: String?, val reason: String?, val why: Status.Why, val peerId: String?)
 
 /**
  * The rules from one status snapshot to the screen.
@@ -101,7 +101,7 @@ object StatusRules {
         // "not connected" group on its own nor keep the sheet from saying nothing is connected.
         val targets = if (killed) emptyList() else s.targets
             .filter { it.why != Status.Why.SELF }
-            .map { TargetUi(it.target, it.reason, it.why) }
+            .map { TargetUi(it.target, it.reason, it.why, it.peerId) }
 
         val battery = when {
             exemptFromBatteryOptimisation && !s.suspended -> StatusUi.Battery.HIDDEN

@@ -7,6 +7,11 @@
 
     <!-- actions -->
     <string name="action_apply">Apply</string>
+    <!-- Puts every field back to what the config file holds, as against Apply, which writes the
+         form to it. -->
+    <string name="action_revert">Revert</string>
+    <!-- The label on the bar that holds Revert and Apply while the form differs from the file. -->
+    <string name="settings_unapplied">Unapplied changes</string>
     <!-- The main switch at the top of Settings, which starts and stops syncing. Named for what it
          runs, so the snackbar after a stop can point back at it by name. The section under it shares
          the name, because its settings are the service's own. -->
@@ -41,9 +46,11 @@
     <string name="psk_replace_title">Generate a new random key?</string>
     <string name="psk_replace_ok">Replace</string>
     <!-- The two switches name how a peer is found, not the route to it: a listed address is very
-         often a LAN address too. Named this way, neither needs a supporting line. -->
+         often a LAN address too. The direct switch heads the list of addresses under it, so its
+         supporting line says what goes in that list. -->
     <string name="switch_discovery">Local network discovery</string>
     <string name="switch_direct">Direct connection by address</string>
+    <string name="direct_help">Host names or IP addresses of other devices</string>
     <!-- Numbered, because the list holds several identical-looking fields and a screen reader has
          nothing else to tell them apart by. -->
     <string name="hint_peer">Address %1$d</string>
@@ -65,7 +72,7 @@
          means "this device has no name of its own". -->
     <string name="section_own">This device\'s addresses</string>
     <!-- No full stop: nothing else on this page ends a supporting line with one. -->
-    <string name="own_help">Addresses other devices use to reach this one, so it never connects to itself</string>
+    <string name="own_help">Addresses used to connect directly to this device</string>
     <!-- Slider rows name the setting on the left and show its value on the right, so the two
          strings are separate. -->
     <string name="browse_label">mDNS search duration</string>
@@ -106,8 +113,12 @@
     <string name="problem_internal_storage">Must be on internal storage (%1$s/…)</string>
     <string name="problem_not_folder">Name a folder inside Download/ or Documents/</string>
     <string name="problem_download_documents">Must be inside Download/ or Documents/</string>
-    <string name="setting_keep_hours">Retention period (hours, 0 = forever)</string>
-    <string name="setting_keep_mb">Maximum size (MB, 0 = unlimited)</string>
+    <!-- The unit stays with the name and what 0 means goes to the supporting line, so a narrow
+         screen never breaks the name in the middle of the parentheses. -->
+    <string name="setting_keep_hours">Retention period (hours)</string>
+    <string name="setting_keep_hours_help">0 means forever</string>
+    <string name="setting_keep_mb">Maximum size (MB)</string>
+    <string name="setting_keep_mb_help">0 means unlimited</string>
 
     <!-- log page actions, icon buttons named for screen readers and tooltips -->
     <string name="log_copy">Copy</string>

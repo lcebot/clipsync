@@ -180,9 +180,10 @@ private fun ChoosePage(onJoin: () -> Unit, onGenerate: () -> Unit, onManual: () 
 
 /**
  * The one layout both pages share: the illustration in an area of fixed height, then the title and
- * body, all on the page's start edge, resting on the buttons, which rest on the bottom edge however
- * many there are. The page reads from the lower half up, where a phone held in one hand reaches,
- * with the text right above the buttons it leads to rather than a screen away at the top.
+ * body, all on the page's start edge and together centred in the room above the buttons, which rest
+ * on the bottom edge however many there are. Centred, the page has a middle to look at on a tall
+ * screen, rather than a top half left empty over a stack piled on the buttons, and the buttons stay
+ * where a phone held in one hand reaches.
  *
  * The text scrolls between the two when a short or landscape window cannot fit it, rather than
  * pushing the buttons off screen, since the buttons are the only way forward.
@@ -200,12 +201,12 @@ private fun WelcomePage(
     buttons: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(start = PAGE_SIDE, end = PAGE_SIDE, top = PAGE_TOP, bottom = PAGE_BOTTOM)) {
-        // At least as tall as the room above the buttons, so the text can rest on them; taller only
-        // when it has to scroll.
+        // At least as tall as the room above the buttons, so the text can be centred in it; taller
+        // only when it has to scroll.
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
-                verticalArrangement = Arrangement.Bottom,
+                verticalArrangement = Arrangement.Center,
             ) {
                 Box(
                     Modifier.padding(top = SECTION_TOP).fillMaxWidth().height(ILLUSTRATION_HEIGHT),

@@ -393,7 +393,7 @@ class SyncService : Service() {
             val lastPeer = d.lastPeerId
             val byOther = if (lastPeer == null) null else byPeer[lastPeer]
             if (byOther != null && byOther.isOpen()) continue
-            targets.add(Status.target(name, d.lastError, d.lastWhy))
+            targets.add(Status.target(name, d.lastError, d.lastWhy, lastPeer))
         }
         // Discovery itself, when it is on and has nothing to show for it. Without this the sheet is
         // simply empty in exactly the case someone opens it to understand: the switch is on, no peer

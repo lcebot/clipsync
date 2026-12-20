@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.onClick
@@ -38,6 +39,7 @@ import io.github.lcebot.clipsync.ui.common.SECTION_GAP
 import io.github.lcebot.clipsync.ui.common.SECTION_TOP
 import io.github.lcebot.clipsync.ui.common.SectionHeader
 import io.github.lcebot.clipsync.ui.common.SectionNote
+import io.github.lcebot.clipsync.ui.common.animateSize
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.rememberSheetCloser
 import io.github.lcebot.clipsync.ui.common.segmentColors
@@ -55,7 +57,16 @@ fun StatusSheet(status: StatusUi, onDismiss: () -> Unit, onCopy: (String) -> Uni
     val closer = rememberSheetCloser(onDismiss)
     val rows = rowsFor(status)
     ModalSheet(closer) {
-        LazyColumn(contentPadding = PaddingValues(start = PAGE_SIDE, end = PAGE_SIDE, bottom = PAGE_BOTTOM)) {
+        // The sheet takes the list's height, so the list springs to each new height and the sheet
+        // grows and shrinks with it. Clipped, so a row arriving is uncovered as the list grows rather
+        // than drawn below the sheet's edge; a row leaving fades out first, while the list still
+        // keeps its room, and the list closes up after it.
+        LazyColumn(
+            contentPadding = PaddingValues(start = PAGE_SIDE, end = PAGE_SIDE, bottom = PAGE_BOTTOM),
+            modifier = Modifier
+                .clipToBounds()
+                .animateSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
+        ) {
             item(key = "intro") {
                 // The hint sits under the title, not at the foot: a sheet arrives from the bottom
                 // edge, so its last line is the one a partly drawn sheet cuts off.
@@ -128,6 +139,10 @@ private sealed interface SheetRow {
     ) : SheetRow
 }
 
+/**
+ * A labelled value. [mono] for values that are codes rather than words, an id, an address or a
+ * device type as the device reports it, so the value column reads as one kind of text.
+ */
 @Immutable
 private data class Field(val label: Int, val value: String, val why: Status.Why = Status.Why.WAITING, val mono: Boolean = false)
 
@@ -145,11 +160,11 @@ private fun rowsFor(s: StatusUi): List<SheetRow> {
             val name = p.name.orUnknown()
             val address = p.address.orUnknown()
             rows += SheetRow.Device(
-                key = "p:${p.id}",
+                key = deviceKey(p.id),
                 name = name,
                 fields = listOf(
                     Field(R.string.field_id, p.id?.let { Node.shortId(it) }.orUnknown(), mono = true),
-                    Field(R.string.field_type, p.type.orUnknown()),
+                    Field(R.string.field_type, p.type.orUnknown(), mono = true),
                     Field(R.string.field_address, address, mono = true),
                 ),
                 copy = name + "\n" + p.id.orEmpty() + "\n" + address,
@@ -163,11 +178,11 @@ private fun rowsFor(s: StatusUi): List<SheetRow> {
         s.indirectPeers.forEach { ip ->
             val name = ip.name.orUnknown()
             rows += SheetRow.Device(
-                key = "i:${ip.id}",
+                key = deviceKey(ip.id),
                 name = name,
                 fields = listOf(
                     Field(R.string.field_id, ip.id?.let { Node.shortId(it) }.orUnknown(), mono = true),
-                    Field(R.string.field_type, ip.type.orUnknown()),
+                    Field(R.string.field_type, ip.type.orUnknown(), mono = true),
                     Field(R.string.field_via, ip.via.orUnknown()),
                 ),
                 copy = name + "\n" + ip.id.orEmpty(),
@@ -179,7 +194,7 @@ private fun rowsFor(s: StatusUi): List<SheetRow> {
         s.targets.forEach { t ->
             val target = t.target.orEmpty()
             rows += SheetRow.Device(
-                key = "t:$target",
+                key = t.peerId?.let { deviceKey(it) } ?: "t:$target",
                 name = target,
                 fields = listOf(Field(R.string.field_reason, t.reason.orUnknown(), why = t.why)),
                 copy = target,
@@ -229,6 +244,13 @@ private fun uniqueKeys(rows: List<SheetRow>): List<SheetRow> {
         }
     }
 }
+
+/**
+ * One key per device in every group, so a device that moves between groups keeps its row, which
+ * slides to its new place. A target that has reached a device before takes that device's key, so a
+ * device dropping out shows as its row moving to the "not connected" group.
+ */
+private fun deviceKey(id: String?): String = "d:$id"
 
 private fun String?.orUnknown(): String = if (isNullOrEmpty()) "?" else this
 

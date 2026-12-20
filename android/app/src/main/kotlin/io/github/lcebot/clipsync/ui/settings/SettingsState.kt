@@ -14,9 +14,13 @@ import io.github.lcebot.clipsync.ConfigProblem
  *
  * Rows carry a stable id so the UI can key them: a row removed from the middle animates out as
  * itself, and the rows below keep their text fields, focus and cursor.
+ *
+ * A list that [keepsOne] always has a row to type the first address into, because it must not be
+ * empty while it is switched on. One that may be empty shows no blank row for nothing: its add
+ * button is the way in.
  */
 @Stable
-class AddressListState(initial: List<String>) {
+class AddressListState(initial: List<String>, val keepsOne: Boolean = true) {
     @Stable
     class Row internal constructor(val id: Long, val field: TextFieldState)
 
@@ -26,9 +30,12 @@ class AddressListState(initial: List<String>) {
 
     private var enabledState by mutableStateOf(true)
 
+    /** The rows the list never goes below. */
+    val minRows: Int get() = if (keepsOne) 1 else 0
+
     /**
-     * Whether the list is switched on. Switching it off drops its blank rows (keeping one), because
-     * a blank row in a disabled list is neither an entry nor something the user can act on.
+     * Whether the list is switched on. Switching it off drops its blank rows, down to [minRows],
+     * because a blank row in a disabled list is neither an entry nor something the user can act on.
      */
     var enabled: Boolean
         get() = enabledState
@@ -36,23 +43,22 @@ class AddressListState(initial: List<String>) {
             enabledState = on
             if (!on) {
                 for (i in rows.indices.reversed()) {
-                    if (rows.size <= 1) break
+                    if (rows.size <= minRows) break
                     if (rows[i].field.text.isBlank()) rows.removeAt(i)
                 }
             }
         }
 
-    /** A single row stays: it is where the user types the first address. */
-    val removable: Boolean get() = enabled && rows.size > 1
+    val removable: Boolean get() = enabled && rows.size > minRows
 
     init {
         setValues(initial)
     }
 
-    /** Replaces every row. An empty list still shows one blank row to type into. */
+    /** Replaces every row. An empty list that [keepsOne] still shows one blank row to type into. */
     fun setValues(values: List<String>) {
         rows.clear()
-        values.ifEmpty { listOf("") }.forEach { rows.add(newRow(it)) }
+        values.ifEmpty { List(minRows) { "" } }.forEach { rows.add(newRow(it)) }
     }
 
     fun add() {
@@ -60,7 +66,9 @@ class AddressListState(initial: List<String>) {
     }
 
     fun remove(row: Row) {
-        if (rows.size > 1) rows.remove(row)
+        if (rows.size > minRows) {
+            val _ = rows.remove(row)
+        }
     }
 
     /** The rows as typed, blanks included, in order. */
@@ -88,7 +96,7 @@ class SettingsState(initial: SettingsValues) {
     val keepMb = TextFieldState()
 
     val peers = AddressListState(emptyList())
-    val ownAddresses = AddressListState(emptyList())
+    val ownAddresses = AddressListState(emptyList(), keepsOne = false)
 
     var discovery by mutableStateOf(true)
 

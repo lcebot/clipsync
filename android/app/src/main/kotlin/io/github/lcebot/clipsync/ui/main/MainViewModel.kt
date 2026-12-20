@@ -150,6 +150,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
+     * Puts the form back to what the file holds. Read from the file rather than from the form's own
+     * copy, so a revert is always to what the service runs on.
+     */
+    fun revert() {
+        settings.saveProblem = null
+        reloadSettings()
+    }
+
+    /**
      * Pairing needs discovery at both ends, so it is turned on in the form.
      *
      * @return whether it had to be, which is said out loud, never done silently

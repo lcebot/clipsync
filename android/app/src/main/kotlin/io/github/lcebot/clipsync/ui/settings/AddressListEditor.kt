@@ -47,7 +47,8 @@ import io.github.lcebot.clipsync.ui.common.rememberHaptics
  * An editable list of addresses: one field per row, a remove control on each, an add button below.
  *
  * The remove control is the field's own trailing icon, because it belongs to that row and to nothing
- * else. The last row has none: zero addresses is what the list's switch is for. Each row's label is
+ * else. In a list that keeps one row, the last row has none: zero addresses is what the list's
+ * switch is for. A list that may be empty shows just the add button when it is. Each row's label is
  * numbered, because several identical-looking fields give a screen reader nothing else to tell them
  * apart by.
  *
@@ -73,7 +74,7 @@ fun AddressListEditor(
     // Rows shown when the editor appears are simply there; only rows added later open.
     val initial = remember(state) { state.rows.map { it.id }.toSet() }
     val leaving = remember(state) { mutableStateListOf<Long>() }
-    val removable = state.removable && state.rows.size - leaving.size > 1
+    val removable = state.removable && state.rows.size - leaving.size > state.minRows
     Column(modifier) {
         state.rows.forEachIndexed { i, row ->
             key(row.id) {

@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,9 +20,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -62,6 +65,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -135,9 +142,14 @@ fun SettingsPage(
     onLocalNetworkFix: () -> Unit,
     onPair: () -> Unit,
     onSetup: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHaptics()
     val problem = settings.saveProblem
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
     var confirmReplace by remember { mutableStateOf(false) }
     var explainRotation by remember { mutableStateOf(false) }
 
@@ -146,11 +158,25 @@ fun SettingsPage(
         snapshotFlow { settings.values() }.drop(1).collect { settings.saveProblem = null }
     }
 
+    // A field lets go of its focus once the keyboard is all the way down, whoever put it away, so no
+    // cursor is left blinking in a field nobody is typing in. Not before then: a field losing its
+    // focus restarts the keyboard's input, which cuts its slide short.
+    LaunchedEffect(ime, density, focus) {
+        snapshotFlow { ime.getBottom(density) == 0 }.drop(1).collect { down -> if (down) focus.clearFocus() }
+    }
+
     // No arranged spacing: each block carries its own gap, so a block that folds away takes its gap
     // with it inside the same animation instead of dropping it at the end.
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
+            // A tap that no control takes puts the keyboard away, and the focus follows it down.
+            // Without a soft keyboard up, the focus goes at once.
+            .pointerInput(focus, keyboard, ime) {
+                detectTapGestures {
+                    if (ime.getBottom(this) > 0) keyboard?.hide() else focus.clearFocus()
+                }
+            }
             .verticalScroll(scroll)
             .padding(contentPadding)
             .padding(start = PAGE_SIDE, end = PAGE_SIDE, top = PAGE_TOP),
@@ -225,9 +251,11 @@ fun SettingsPage(
         }
 
         // The switches are named for HOW a peer is found, not for the route to it: a listed address
-        // is very often a LAN address too. Named that way, neither switch needs a supporting line.
-        // This device's own addresses come and go with direct connections, the only thing they
-        // serve: they tell a listed address that points back here apart from the rest.
+        // is very often a LAN address too. Both lists take the same two rows, one that names the
+        // list and one that holds its fields: the direct switch heads the other devices' addresses,
+        // and a plain row heads this device's own. Those come and go with direct connections, the
+        // only thing they serve: they tell a listed address that points back here apart from the
+        // rest, which is why their header has no switch of its own.
         Section(title = stringResource(R.string.section_connect_devices)) {
             row {
                 SwitchRow(
@@ -252,6 +280,7 @@ fun SettingsPage(
             row {
                 SwitchRow(
                     title = stringResource(R.string.switch_direct),
+                    supporting = stringResource(R.string.direct_help),
                     checked = settings.direct,
                     shape = it,
                     onChange = { on -> settings.direct = on },
@@ -268,22 +297,16 @@ fun SettingsPage(
                 }
             }
             conditionalRow(visible = settings.direct) {
+                HeaderRow(it, stringResource(R.string.section_own), stringResource(R.string.own_help))
+            }
+            conditionalRow(visible = settings.direct) {
                 ContentRow(shape = it) {
-                    Column(Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.section_own))
-                        Text(
-                            stringResource(R.string.own_help),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = CONTROL_GAP),
-                        )
-                        AddressListEditor(
-                            state = settings.ownAddresses,
-                            problems = validation.ownAddresses,
-                            firstRowOverride = problem.on("own_addresses"),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                    AddressListEditor(
+                        state = settings.ownAddresses,
+                        problems = validation.ownAddresses,
+                        firstRowOverride = problem.on("own_addresses"),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }
@@ -340,11 +363,20 @@ fun SettingsPage(
                     )
                 }
             }
-            row { NumberRow(it, R.string.setting_keep_hours, settings.keepHours, validation.keepHours ?: problem.on("keep_hours")) }
-            row { NumberRow(it, R.string.setting_keep_mb, settings.keepMb, validation.keepMb ?: problem.on("keep_max_mb")) }
+            row {
+                NumberRow(
+                    it, R.string.setting_keep_hours, settings.keepHours,
+                    validation.keepHours ?: problem.on("keep_hours"), supporting = R.string.setting_keep_hours_help,
+                )
+            }
+            row {
+                NumberRow(
+                    it, R.string.setting_keep_mb, settings.keepMb,
+                    validation.keepMb ?: problem.on("keep_max_mb"), supporting = R.string.setting_keep_mb_help,
+                )
+            }
         }
-        // Room for Apply when it appears, so the last field can be scrolled out from under it.
-        Spacer(Modifier.height(FAB_CLEARANCE + PAGE_BOTTOM))
+        Spacer(Modifier.height(PAGE_BOTTOM))
     }
 
     if (confirmReplace) {
@@ -393,9 +425,6 @@ private fun SettingsState.newPsk() {
 }
 
 private fun SaveProblem?.on(key: String): ConfigProblem? = this?.takeIf { it.key == key }?.problem
-
-/** The height of Apply and its margin, which the page scrolls clear of. */
-private val FAB_CLEARANCE = 80.dp
 
 /** A block that opens and closes in place, on the same springs as a section's conditional rows. */
 @Composable
@@ -543,18 +572,26 @@ private fun SettingIcon(@DrawableRes icon: Int, iconSize: Dp) {
 
 /**
  * A short number as a row: the setting's name, and a narrow outlined field at the end holding just
- * the value, right-aligned in tabular figures so values line up down the page. A refused value says
- * why under the name, where it reads as the row's own supporting line.
+ * the value, right-aligned in tabular figures so values line up down the page. A [supporting] line
+ * under the name says what a special value means, and a refused value says why in its place.
  */
 @Composable
-private fun NumberRow(shape: Shape, @StringRes title: Int, state: TextFieldState, error: ConfigProblem?) {
+private fun NumberRow(
+    shape: Shape,
+    @StringRes title: Int,
+    state: TextFieldState,
+    error: ConfigProblem?,
+    @StringRes supporting: Int? = null,
+) {
     val name = stringResource(title)
+    val note = error?.let { problemText(it) } ?: supporting?.let { stringResource(it) }
+    val noteColor = if (error != null) MaterialTheme.colorScheme.error else Color.Unspecified
     SegmentedListItem(
         shapes = ListItemDefaults.shapes(shape = shape),
         colors = segmentColors(),
         contentPadding = NUMBER_ROW_PADDING,
         verticalAlignment = Alignment.CenterVertically,
-        supportingContent = error?.let { e -> { Text(problemText(e), color = MaterialTheme.colorScheme.error) } },
+        supportingContent = note?.let { t -> { Text(t, color = noteColor) } },
         trailingContent = {
             OutlinedTextField(
                 state = state,
@@ -570,6 +607,22 @@ private fun NumberRow(shape: Shape, @StringRes title: Int, state: TextFieldState
         },
     ) {
         Text(name)
+    }
+}
+
+/**
+ * A row that names the row under it and says what it holds, taking no clicks of its own, the way a
+ * switch row heads the list it turns on.
+ */
+@Composable
+private fun HeaderRow(shape: Shape, title: String, supporting: String) {
+    SegmentedListItem(
+        shapes = ListItemDefaults.shapes(shape = shape),
+        colors = segmentColors(),
+        contentPadding = ROW_PADDING,
+        supportingContent = { Text(supporting) },
+    ) {
+        Text(title)
     }
 }
 
@@ -669,6 +722,14 @@ private val NUMBER_ROW_PADDING = PaddingValues(horizontal = 16.dp, vertical = 8.
 private val SETTING_ICON_SIZE = 40.dp
 
 /**
+ * A slider row's padding, less at the bottom than a row's 16dp. The slider stands 48dp tall for its
+ * touch target around a 16dp track, so its own 16dp of empty space under the track adds to the
+ * row's, and with the full padding the track sits twice as far from the row's bottom edge as the
+ * label does from its top.
+ */
+private val SLIDER_ROW_PADDING = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 4.dp)
+
+/**
  * A slider over an index into a table of unevenly spaced steps, as a row: the label names the
  * setting and shows the value, and a screen reader hears the real value ("4000 ms"), never the
  * index. Feedback on grab, on each step while dragging, and on release.
@@ -694,7 +755,7 @@ private fun StepSlider(
         if ((state.value * last).roundToInt() != index) state.value = index / last
     }
     val current by rememberUpdatedState(index)
-    ContentRow(shape = shape, contentPadding = ROW_PADDING) {
+    ContentRow(shape = shape, contentPadding = SLIDER_ROW_PADDING) {
         Column(Modifier.fillMaxWidth()) {
             // The setting's name at the start, its value at the end in the accent colour, the way
             // system settings show a slider's current value.

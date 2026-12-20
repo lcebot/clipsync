@@ -95,11 +95,16 @@ object Status {
         val via: String?,
     )
 
-    /** A configured target that is not connected, and why. */
-    class Target internal constructor(target: String?, reason: String?, why: Why?) {
+    /**
+     * A configured target that is not connected, and why. [peerId] is the device it reached last
+     * time, when it has reached one, so the sheet can show the row as that device moving between
+     * groups rather than as one row leaving and another arriving.
+     */
+    class Target internal constructor(target: String?, reason: String?, why: Why?, peerId: String?) {
         val target: String? = target
         val reason: String? = reason
         val why: Why = why ?: Why.WAITING
+        val peerId: String? = peerId
     }
 
     class Snapshot internal constructor(
@@ -155,8 +160,8 @@ object Status {
         return IndirectPeer(id, name, type, via)
     }
 
-    fun target(target: String?, reason: String?, why: Why?): Target {
-        return Target(target, reason, why)
+    fun target(target: String?, reason: String?, why: Why?, peerId: String? = null): Target {
+        return Target(target, reason, why, peerId)
     }
 
     private fun file(ctx: Context): File {
@@ -220,7 +225,7 @@ object Status {
                 val ts = JSONArray()
                 for (t in targets) {
                     ts.put(JSONObject().put("target", str(t.target)).put("reason", str(t.reason))
-                            .put("why", t.why.name))
+                            .put("why", t.why.name).put("peer", str(t.peerId)))
                 }
                 val s = JSONObject().put("state", state).put("detail", str(detail))
                         .put("ts", System.currentTimeMillis()).put("suspended", suspended)
@@ -272,7 +277,7 @@ object Status {
                 while (ts != null && i < ts.length()) {
                     val t = ts.optJSONObject(i)
                     if (t != null) {
-                        targets.add(Target(get(t, "target"), get(t, "reason"), Why.of(t.optString("why"))))
+                        targets.add(Target(get(t, "target"), get(t, "reason"), Why.of(t.optString("why")), get(t, "peer")))
                     }
                     i++
                 }

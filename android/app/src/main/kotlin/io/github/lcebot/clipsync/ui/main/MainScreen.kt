@@ -5,13 +5,17 @@ package io.github.lcebot.clipsync.ui.main
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
@@ -19,13 +23,19 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumFlexibleTopAppBar
@@ -34,11 +44,12 @@ import androidx.compose.material3.ShortNavigationBar
 import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,22 +57,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.ui.common.OUTER_CORNER
+import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
 import io.github.lcebot.clipsync.ui.common.fadeThrough
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.showLatest
@@ -72,7 +80,6 @@ import io.github.lcebot.clipsync.ui.status.StatusSheet
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlin.math.sign
 
 enum class Tab(val label: Int, val icon: Int) {
     SETTINGS(R.string.nav_settings, R.drawable.ic_settings),
@@ -82,8 +89,12 @@ enum class Tab(val label: Int, val icon: Int) {
 /**
  * Two pages behind a navigation bar, under one collapsing top app bar whose only action is the
  * connection status. Settings is the home page, since the app is set up once and then runs in the
- * background, so nothing floats over it until there is something to apply. The Log carries its own
- * actions in a floating toolbar.
+ * background, so nothing floats over it. While the form differs from the file, a bar docked above
+ * the navigation bar offers to revert or apply it, and the page ends above the bar rather than under
+ * it, so no field is ever behind it. The Log carries its own actions in a floating toolbar.
+ *
+ * The pages, the bar and the snackbars all end at the top of the soft keyboard while it is up, so
+ * the field being typed in scrolls into view above the keyboard and the bar rides on it.
  *
  * The pages fade through and never slide: M3 reserves lateral motion for steps in a sequence, and
  * navigation bar destinations are peers.
@@ -114,8 +125,7 @@ fun MainScreen(
     val logList = rememberLazyListState()
     val dirty by remember(settings) { derivedStateOf { settings.dirty } }
     val topBar = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val fabThreshold = with(LocalDensity.current) { FAB_SCROLL_THRESHOLD.toPx() }
-    val fabs = remember(fabThreshold) { FabExpansion(fabThreshold) }
+    val keyboard = LocalSoftwareKeyboardController.current
 
     // A newer message takes the place of the one showing rather than waiting behind it.
     LaunchedEffect(vm) {
@@ -136,7 +146,6 @@ fun MainScreen(
     // attached below, it stays that way. Settings reopens the bar when it is at the top, since a
     // collapsed bar over content that has not scrolled reads as broken.
     LaunchedEffect(tab) {
-        fabs.reset()
         val bar = topBar.state
         // The limit is only known once the bar has been measured; before that it is a sentinel, and
         // animating to it would fling the bar out of existence.
@@ -154,7 +163,6 @@ fun MainScreen(
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
-            .nestedScroll(fabs)
             .then(if (tab == Tab.SETTINGS) Modifier.nestedScroll(topBar.nestedScrollConnection) else Modifier),
         // Each bar takes its own inset and nothing else consumes any, so the bars' containers run to
         // the screen edges and nothing between them is displaced.
@@ -183,67 +191,88 @@ fun MainScreen(
                 }
             }
         },
-        floatingActionButton = {
-            ApplyFab(
-                visible = tab == Tab.SETTINGS && dirty,
-                enabled = validation.ok,
-                expanded = fabs.expanded || !settingsScroll.canScrollBackward,
-                onClick = {
-                    if (vm.apply()) haptics.confirm() else haptics.reject()
-                },
-            )
-        },
-        snackbarHost = { SnackbarHost(snackbar) },
     ) { inner ->
         // Readable content steps aside from a display cutout; the surfaces behind it do not. Compose
         // resolves start and end against the layout direction, so this holds in RTL as well. Each
         // page adds its own sides and the room its last line needs to scroll clear of the actions.
+        // The bottom is not the pages' to pad: they end above the bar, or the keyboard, below.
         val cutout = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal).asPaddingValues()
         val padding = combine(inner, cutout)
-        AnimatedContent(
-            targetState = tab,
-            transitionSpec = { fadeThrough(motion) },
-            label = "page",
-        ) { page ->
-            when (page) {
-                Tab.SETTINGS -> SettingsPage(
-                    settings = settings,
-                    validation = validation,
-                    battery = status.battery,
-                    lanBlocked = status.lanBlocked,
-                    serviceOn = actionState.switchOn,
-                    serviceBusy = actionState.switchBusy,
-                    onService = { on ->
-                        if (!on) {
-                            haptics.toggle(false)
-                            vm.stop()
-                        } else if (vm.apply(start = true)) {
-                            haptics.toggle(true)
-                        } else {
-                            haptics.reject()
-                        }
-                    },
-                    scroll = settingsScroll,
-                    contentPadding = padding,
-                    onBatteryFix = onBatteryFix,
-                    onLocalNetworkFix = onLocalNetworkFix,
-                    onPair = onPair,
-                    onSetup = onSetup,
-                )
-                Tab.LOG -> LogPage(
-                    state = vm.log,
-                    listState = logList,
-                    contentPadding = padding,
-                    onClear = {
-                        haptics.tap()
-                        vm.log.clear()
-                    },
-                    onCopy = {
-                        haptics.confirm()
-                        onCopy(vm.log.text())
-                    },
-                )
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                AnimatedContent(
+                    targetState = tab,
+                    transitionSpec = { fadeThrough(motion) },
+                    label = "page",
+                ) { page ->
+                    when (page) {
+                        Tab.SETTINGS -> SettingsPage(
+                            settings = settings,
+                            validation = validation,
+                            battery = status.battery,
+                            lanBlocked = status.lanBlocked,
+                            serviceOn = actionState.switchOn,
+                            serviceBusy = actionState.switchBusy,
+                            onService = { on ->
+                                if (!on) {
+                                    haptics.toggle(false)
+                                    vm.stop()
+                                } else if (vm.apply(start = true)) {
+                                    haptics.toggle(true)
+                                } else {
+                                    haptics.reject()
+                                }
+                            },
+                            scroll = settingsScroll,
+                            contentPadding = padding,
+                            onBatteryFix = onBatteryFix,
+                            onLocalNetworkFix = onLocalNetworkFix,
+                            onPair = onPair,
+                            onSetup = onSetup,
+                        )
+                        Tab.LOG -> LogPage(
+                            state = vm.log,
+                            listState = logList,
+                            contentPadding = padding,
+                            onClear = {
+                                haptics.tap()
+                                vm.log.clear()
+                            },
+                            onCopy = {
+                                haptics.confirm()
+                                onCopy(vm.log.text())
+                            },
+                        )
+                    }
+                }
+                // Over the pages rather than the bar, so a message never covers Revert or Apply.
+                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
             }
+            ApplyBar(
+                visible = tab == Tab.SETTINGS && dirty,
+                enabled = validation.ok,
+                sides = cutout,
+                onRevert = {
+                    haptics.tap()
+                    keyboard?.hide()
+                    vm.revert()
+                },
+                onApply = {
+                    if (vm.apply()) {
+                        haptics.confirm()
+                        keyboard?.hide()
+                    } else {
+                        haptics.reject()
+                    }
+                },
+            )
+            // The navigation bar's height, or the keyboard's while it is up, which covers the
+            // navigation bar.
+            Spacer(
+                Modifier
+                    .fillMaxWidth()
+                    .windowInsetsBottomHeight(WindowInsets(bottom = inner.calculateBottomPadding()).union(WindowInsets.ime)),
+            )
         }
     }
 
@@ -263,78 +292,69 @@ private fun combine(inner: PaddingValues, cutout: PaddingValues): PaddingValues 
         start = inner.calculateStartPadding(dir) + cutout.calculateStartPadding(dir),
         top = inner.calculateTopPadding(),
         end = inner.calculateEndPadding(dir) + cutout.calculateEndPadding(dir),
-        bottom = inner.calculateBottomPadding(),
     )
 }
 
 /**
- * Apply, while the form differs from the file. It arrives and leaves on the fast springs as a small
- * part of the page, unclipped so its shadow is whole, and shrinks to its icon while the page scrolls
- * down. Disabled while a field holds an error, with M3's disabled treatment (onSurface at 12 % and
- * 38 %), no elevation, no click, and announced as disabled; the colours cross over on the fast
- * effects spring, so fixing the last error reads as the button settling rather than blinking.
+ * Revert and Apply, docked above the navigation bar while the form differs from the file, under a
+ * label that names what the two act on. It opens and closes on the default springs, and the page
+ * above gives up its height as it opens, so no field is ever behind it. Apply is disabled while a
+ * field holds an error; Revert still works then, since putting the saved values back is one way out
+ * of an error.
  */
 @Composable
-private fun ApplyFab(visible: Boolean, enabled: Boolean, expanded: Boolean, onClick: () -> Unit) {
+private fun ApplyBar(
+    visible: Boolean,
+    enabled: Boolean,
+    sides: PaddingValues,
+    onRevert: () -> Unit,
+    onApply: () -> Unit,
+) {
     val motion = MaterialTheme.motionScheme
-    val colors = MaterialTheme.colorScheme
-    val fade = motion.fastEffectsSpec<Color>()
-    val container by animateColorAsState(
-        if (enabled) colors.primaryContainer else colors.onSurface.copy(alpha = 0.12f), fade, label = "fab-container",
-    )
-    val content by animateColorAsState(
-        if (enabled) colors.onPrimaryContainer else colors.onSurface.copy(alpha = 0.38f), fade, label = "fab-content",
-    )
+    val dir = LocalLayoutDirection.current
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = FAB_SCALE),
-        exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = FAB_SCALE),
+        enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
+        exit = fadeOut(motion.defaultEffectsSpec()) + shrinkVertically(motion.defaultSpatialSpec()),
     ) {
-        ExtendedFloatingActionButton(
-            onClick = { if (enabled) onClick() },
-            expanded = expanded,
-            icon = { Icon(painterResource(R.drawable.ic_check), contentDescription = null) },
-            text = { Text(stringResource(R.string.action_apply)) },
-            containerColor = container,
-            contentColor = content,
-            elevation = if (enabled) FloatingActionButtonDefaults.elevation() else FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp),
-            modifier = Modifier.semantics { if (!enabled) disabled() },
-        )
+        Surface(
+            shape = RoundedCornerShape(OUTER_CORNER),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    start = PAGE_SIDE + sides.calculateStartPadding(dir),
+                    end = PAGE_SIDE + sides.calculateEndPadding(dir),
+                    top = BAR_MARGIN,
+                    bottom = BAR_MARGIN,
+                ),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(BAR_BUTTON_GAP),
+                modifier = Modifier.padding(BAR_PADDING),
+            ) {
+                Text(
+                    stringResource(R.string.settings_unapplied),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onRevert, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(R.string.action_revert))
+                }
+                Button(onClick = onApply, enabled = enabled, shapes = ButtonDefaults.shapes()) {
+                    Text(stringResource(R.string.action_apply))
+                }
+            }
+        }
     }
 }
 
-/**
- * Whether Apply shows its label, decided with hysteresis: it shrinks after the page has travelled
- * [thresholdPx] downwards and extends after the same distance upwards. Reacting to every scroll
- * event makes a slow drag, which alternates tiny moves in both directions, flicker the button between
- * the two widths.
- */
-@Stable
-private class FabExpansion(private val thresholdPx: Float) : NestedScrollConnection {
-    var expanded by mutableStateOf(true)
-        private set
+/** The bar's distance from the page above it and from the navigation bar or keyboard below. */
+private val BAR_MARGIN = 8.dp
 
-    /** Distance travelled in the current direction; its sign is the direction. */
-    private var travel = 0f
+/** Less at the end than at the start, where the buttons carry their own inner padding. */
+private val BAR_PADDING = PaddingValues(start = 16.dp, top = 8.dp, end = 8.dp, bottom = 8.dp)
 
-    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-        val dy = available.y
-        if (dy == 0f) return Offset.Zero
-        if (sign(dy) != sign(travel)) travel = 0f
-        travel += dy
-        // A negative delta moves the content up, which is scrolling towards the end of the page.
-        if (travel <= -thresholdPx) expanded = false
-        else if (travel >= thresholdPx) expanded = true
-        return Offset.Zero
-    }
-
-    fun reset() {
-        travel = 0f
-        expanded = true
-    }
-}
-
-private val FAB_SCROLL_THRESHOLD = 48.dp
-
-/** How small Apply is as it scales in or away. */
-private const val FAB_SCALE = 0.6f
+private val BAR_BUTTON_GAP = 8.dp
