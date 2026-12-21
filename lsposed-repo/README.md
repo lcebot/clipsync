@@ -15,7 +15,7 @@ ClipSync gives Android devices and Windows PCs one shared clipboard: text, image
 
 ClipSync needs Android 15 or later on a 64-bit ARM processor, and 64-bit Windows. Download `app-release.apk` and `windows.zip` from [Releases](https://github.com/lcebot/clipsync/releases), and keep every device on the same release.
 
-The APK installs as is. On Windows, unzip `windows.zip` to a folder that will stay put and run `install.ps1`, which opens the firewall port and registers a scheduled task that starts ClipSync at sign-in. Running `uninstall.ps1` puts everything back as it was.
+The APK installs as is. On Windows, unzip `windows.zip` to a folder that will stay put and run `install.ps1`, which opens the firewall port and registers a scheduled task that starts ClipSync at sign-in. Before unzipping, tick Unblock in the properties of `windows.zip`, or PowerShell will refuse to run the scripts. Running `uninstall.ps1` puts everything back as it was.
 
 ## Pairing
 

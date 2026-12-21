@@ -15,7 +15,7 @@ ClipSync 让 Android 设备和 Windows 电脑共用一个剪贴板：在任一�
 
 需要 Android 15 或更高版本、64 位 ARM 处理器，以及 64 位 Windows。在 [Releases](https://github.com/lcebot/clipsync/releases) 下载 `app-release.apk` 和 `windows.zip`，所有设备使用的版本需一致。
 
-Android 的 APK 可直接安装。Windows 上需要把 `windows.zip` 解压到一个固定的文件夹，然后运行 `install.ps1` 开放防火墙端口并注册任务计划自启动，卸载时运行 `uninstall.ps1` 即可恢复原状。
+Android 的 APK 可直接安装。Windows 上需要把 `windows.zip` 解压到一个固定的文件夹，然后运行 `install.ps1` 开放防火墙端口并注册任务计划自启动，卸载时运行 `uninstall.ps1` 即可恢复原状。解压前请先在 `windows.zip` 的属性中勾选“解除锁定”，否则 PowerShell 会拒绝运行脚本。
 
 ## 配对
 
