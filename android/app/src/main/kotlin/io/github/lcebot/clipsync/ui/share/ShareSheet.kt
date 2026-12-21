@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,7 +54,6 @@ import io.github.lcebot.clipsync.ui.common.ModalSheet
 import io.github.lcebot.clipsync.ui.common.PAGE_BOTTOM
 import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
 import io.github.lcebot.clipsync.ui.common.Reveal
-import io.github.lcebot.clipsync.ui.common.lastNonNull
 import io.github.lcebot.clipsync.ui.common.SECTION_GAP
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.rememberSheetCloser
@@ -75,15 +75,15 @@ import java.util.Locale
  * beneath them, and the buttons follow at the bottom.
  */
 @Composable
-internal fun ShareSheet(onAnswer: (Choice) -> Unit, onBackground: () -> Unit, onClosed: () -> Unit) {
+internal fun ShareSheet(onAnswer: (Choice) -> Unit, onCancel: () -> Unit, onBackground: () -> Unit, onClosed: () -> Unit) {
     val state by ShareJob.state.collectAsStateWithLifecycle()
-    // The last state held while the sheet slides away, so it leaves showing what it showed.
-    val ui = lastNonNull(state) ?: return
+    val ui = state ?: return
     val haptics = rememberHaptics()
     val closer = rememberSheetCloser(onClosed)
 
-    LaunchedEffect(ui is Ui.Copied, ui is Ui.Unreadable) {
+    LaunchedEffect(ui is Ui.Copied, ui is Ui.Unreadable, ui is Ui.Copying && ui.stopped) {
         when (ui) {
+            is Ui.Copying -> if (ui.stopped) closer.close()
             is Ui.Copied -> {
                 haptics.confirm()
                 // Long enough to read the count, and nothing is left to do here.
@@ -99,7 +99,8 @@ internal fun ShareSheet(onAnswer: (Choice) -> Unit, onBackground: () -> Unit, on
         haptics.tap()
         when (a) {
             Act.CANCEL -> {
-                onAnswer(Choice.CANCEL)
+                // Called off at the press, while the sheet still slides away as however else it closes.
+                onCancel()
                 closer.close()
             }
             Act.SKIP_OVER -> onAnswer(Choice.SKIP_OVER)
@@ -157,7 +158,8 @@ internal fun ShareSheet(onAnswer: (Choice) -> Unit, onBackground: () -> Unit, on
             }
 
             Reveal(value = ui as? Ui.Copying) { copying ->
-                Progress(copying)
+                // A copy that arrived has no last step of its own, so the bar fills as it leaves.
+                Progress(if (ui is Ui.Copied) copying.copy(done = copying.total) else copying)
             }
 
             Reveal(value = (ui as? Ui.SomeOver)?.devices?.ifEmpty { null }) { devices ->
@@ -196,7 +198,11 @@ private enum class Act(val label: Int, val primary: Boolean) {
 }
 
 private fun acts(ui: Ui): List<Act> = when (ui) {
-    is Ui.Reading, is Ui.Copying -> listOf(Act.BACKGROUND)
+    // Not to the background yet: the sizes may still raise a question, which only the sheet can ask.
+    // Usually over before the sheet has opened, so a button of its own would only be seen changing
+    // into the next one. A swipe calls the copy off here as well.
+    is Ui.Reading -> emptyList()
+    is Ui.Copying -> listOf(Act.BACKGROUND)
     is Ui.OverLimit -> listOf(Act.CANCEL, Act.ANYWAY)
     is Ui.SomeOver -> listOf(Act.CANCEL, Act.SKIP_OVER, Act.ALL)
     is Ui.Copied -> emptyList()
@@ -243,10 +249,9 @@ private fun files(n: Int): String = pluralStringResource(R.plurals.share_files, 
  */
 @Composable
 private fun Progress(c: Ui.Copying) {
-    val motion = MaterialTheme.motionScheme
     val fraction by animateFloatAsState(
         if (c.total > 0) (c.done.toFloat() / c.total).coerceIn(0f, 1f) else 0f,
-        motion.defaultEffectsSpec(),
+        WavyProgressIndicatorDefaults.ProgressAnimationSpec,
         label = "share-progress",
     )
     Column(Modifier.fillMaxWidth().padding(top = SECTION_GAP)) {

@@ -33,11 +33,14 @@ windows/*.exe
 # the settings window opens on the defaults when the file is absent and writes a complete one on
 # Apply, so a committed copy could only leak a key.
 #
-# Run from source, clipsync_config.py keeps config.json, clipsync.log and install-state.json in its
-# own folder, app/, and resolves a relative files_dir from there too. The packaged build keeps them in
-# data/ and received files at its top, outside the repository.
-windows/app/config.json
-windows/app/config.json.tmp
+# Run from source, clipsync_config.py keeps its files in its own folder, app/, and resolves a relative
+# files_dir from there too. The packaged build keeps them in data/ and received files at its top,
+# outside the repository. identity.key is this device's private key and trust.json names the devices
+# it trusts. The patterns end in a star because each file is written through a temporary beside it,
+# and config.json has a lock file as well.
+windows/app/config.json*
+windows/app/identity.key*
+windows/app/trust.json*
 windows/app/clipsync.log
 windows/app/clipsync.log.old
 windows/app/install-state.json

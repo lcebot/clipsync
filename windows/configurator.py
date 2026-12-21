@@ -128,6 +128,13 @@ _DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CR
 
 PACKAGED = cfgmod.PACKAGED
 
+_SYNCHRONIZE = 0x00100000
+_ERROR_INVALID_PARAMETER = 87
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel32.OpenProcess.restype = wt.HANDLE
+_kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+_kernel32.CloseHandle.argtypes = [wt.HANDLE]
+
 
 def _own_executable() -> str:
     """
@@ -140,7 +147,7 @@ def _own_executable() -> str:
     Win32_Process.ExecutablePath reports.
     """
     buf = ctypes.create_unicode_buffer(32768)
-    ctypes.windll.kernel32.GetModuleFileNameW(None, buf, len(buf))
+    _kernel32.GetModuleFileNameW(None, buf, len(buf))
     return os.path.realpath(buf.value)
 
 
@@ -225,26 +232,71 @@ def _service_pids() -> list:
     return pids
 
 
-def _wait_gone(timeout: float = 8.0) -> bool:
+# How long the service has to say goodbye and leave once asked, and how long a forced end may take.
+STOP_GRACE_S = 3.0
+STOP_FORCED_S = 5.0
+
+
+def _wait_gone(processes: dict, timeout: float) -> bool:
     """
-    Block until the old service process has actually exited.
-
-    **This is not tidiness, it is the restart working at all.** `schtasks /End` asks the task to
-    stop and returns immediately; `Stop-Process` returns once the signal is delivered, not once the
-    process is gone. The service holds a named mutex for as long as it lives, and the new instance
-    checks that mutex on the first line of main(), so starting the replacement while the old one is
-    still shutting down fails it immediately with "another ClipSync service is already running; this
-    one is exiting", for no reason a single well-timed Apply should ever hit.
-
-    Returns False on timeout, and the caller starts the new instance anyway: a stuck old process is
-    a worse problem than a duplicate, and the mutex check is what stops the duplicate regardless.
+    Block until every process in `processes`, a pid to handle map, has exited, or `timeout` seconds
+    have passed. A handle is None for a process this account may not open, such as another user's when
+    this window runs as an administrator; whether the pid still exists is all that can be asked then.
     """
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if not _service_pids():
-            return True
-        time.sleep(0.25)
-    return not _service_pids()
+    for pid, handle in processes.items():
+        if handle:
+            if not cfgmod.wait_handle(handle, deadline - time.monotonic()):
+                return False
+            continue
+        while not _pid_free(pid):
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.1)
+    return True
+
+
+def _pid_free(pid: int) -> bool:
+    """Whether no process has this pid: Windows names that error apart from a denied access."""
+    handle = _kernel32.OpenProcess(_SYNCHRONIZE, False, pid)
+    if handle:
+        _kernel32.CloseHandle(handle)
+        return False
+    return ctypes.get_last_error() == _ERROR_INVALID_PARAMETER
+
+
+def _stop_service(has_task: bool):
+    """
+    End the service that belongs to this copy, and return once its process has exited.
+
+    **The wait is not tidiness, it is the restart working at all.** The service holds a named mutex for
+    as long as it lives, and a new instance checks that mutex first, so one started while the old one
+    is still shutting down exits at once with "another ClipSync service is already running".
+
+    The service is asked first, so that it says goodbye to its peers. The forced end is for one that
+    does not answer or does not know the event. `schtasks /End` and `taskkill` return before the
+    process has exited, which is what the waits after them are for. When even that times out the
+    caller starts the new instance anyway: the mutex is what stops a duplicate.
+    """
+    # Opened while the processes are known to be the service, because an open handle also keeps
+    # Windows from giving the pid to another process, which taskkill would then hit.
+    running = {pid: _kernel32.OpenProcess(_SYNCHRONIZE, False, pid) for pid in _service_pids()}
+    try:
+        # Asked only when this copy's service is running: the event is the same for every copy.
+        gone = not running or (cfgmod.signal_stop() and _wait_gone(running, STOP_GRACE_S))
+        if has_task:
+            # Also after the service has left on its own. Task Scheduler may still count that instance
+            # as running, and it ignores a /Run that comes while it does.
+            _run(["schtasks", "/End", "/TN", TASK_NAME])
+            gone = gone or _wait_gone(running, STOP_FORCED_S)
+        if not gone:
+            for pid in running:
+                _run(["taskkill", "/F", "/PID", str(pid)])
+            _wait_gone(running, STOP_FORCED_S)
+    finally:
+        for handle in running.values():
+            if handle:
+                _kernel32.CloseHandle(handle)
 
 
 def restart_service() -> bool:
@@ -252,111 +304,21 @@ def restart_service() -> bool:
     Restart the running service. True when that went through the scheduled task, False when there
     is no task and the process was restarted directly, which the caller reports differently.
 
-    Two paths, because the service may or may not have been installed. `schtasks /End` on a task
-    that is not running is not an error worth reporting, so its exit code is ignored; `/Run` is the
-    one that has to work. Without the task, the process is found by its full path (see
-    {@link _service_pids}): killing every ClipSync.exe or pythonw.exe on the machine to restart one of
-    them is not acceptable.
+    Two paths, because the service may or may not have been installed. Either way only the processes
+    of this copy, found by their full path (see {@link _service_pids}), are ended by force: killing
+    every ClipSync.exe or pythonw.exe on the machine to restart one of them is not acceptable.
 
-    Both paths wait for the old process to go before starting the new one; see {@link _wait_gone};
-    without that the new instance finds the old one's mutex and exits, and Apply has to be pressed
-    twice.
+    Takes seconds, so not for tk's thread.
     """
-    if _task_exists():
-        _run(["schtasks", "/End", "/TN", TASK_NAME])
-        _wait_gone()
+    has_task = _task_exists()
+    _stop_service(has_task)
+    if has_task:
         result = _run(["schtasks", "/Run", "/TN", TASK_NAME])
         if result.returncode != 0:
             raise RuntimeError((result.stderr or result.stdout).strip() or "schtasks /Run failed")
-        return True
-
-    for pid in _service_pids():
-        _run(["taskkill", "/F", "/PID", str(pid)])
-    _wait_gone()
-    subprocess.Popen(_service_command(), cwd=cfgmod.CODE_DIR, creationflags=_DETACHED, close_fds=True)
-    return False
-
-
-# ----------------------------------------------------------------------------- the key files' ACL
-# config.json and identity.key are locked down to SYSTEM, Administrators, the account the service
-# runs as and the account running this window (clipsync_config.lock_down, which says why each and
-# how). The last two are one account except when this window runs elevated as another
-# administrator, so the service's account comes from install-state.json, where install.ps1 records
-# it as `for_user`.
-#
-# It runs after every write and not only at install time, and that is a documented consequence of
-# how `write_config` saves: it writes config.json.tmp *in the same directory* and calls os.replace.
-# The tmp file is a NEW file, so at creation it picks up that directory's inheritable ACEs; the
-# rename then carries them over untouched, because on NTFS "when you move a file or folder, the ACL
-# is also moved and is not changed in any way"
-# (https://learn.microsoft.com/en-us/troubleshoot/windows-client/windows-security/permissions-on-copying-moving-files).
-# So the hardened descriptor does not survive an Apply, because it was never on the file that ends up
-# in place, and hardening once at install time would last exactly until the first save. Necessary,
-# and sufficient: the window between the rename and this call is the only moment config.json is
-# readable, and it is the same window install.ps1 leaves open too.
-# (This is also why it cannot live in clipsync_config.write_config: that module is imported by the
-# service and is required to be free of side effects beyond the write itself.) identity.key is
-# locked down by whichever process makes it, before it is moved into place; doing it here as well
-# adds the service's account when this window made it while running as someone else.
-
-
-def _install_state() -> dict:
-    """
-    install-state.json as install.ps1 and this window keep it.
-
-    utf-8-sig, not utf-8, and this is a necessity rather than a precaution. install.ps1 writes this
-    file with `Set-Content -Encoding UTF8`, and in Windows PowerShell 5.1, the PowerShell that ships
-    with Windows and the one a double-clicked .ps1 gets, "any Unicode encoding, except UTF7, always
-    creates a BOM"; `utf8NoBOM` does not exist before PowerShell 6
-    (https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding).
-    So the first character is U+FEFF, which plain utf-8 would hand to json.load as a syntax error.
-    utf-8-sig reads the file with or without the mark; writes stay plain utf-8, which both
-    PowerShell scripts read back happily.
-
-    :raises OSError: when the file is missing or unreadable
-    :raises ValueError: when it does not hold a JSON object
-    """
-    with open(cfgmod.STATE_PATH, "r", encoding="utf-8-sig") as f:
-        state = json.load(f)
-    if not isinstance(state, dict):
-        raise ValueError("install-state.json does not hold an object")
-    return state
-
-
-def protect_config() -> str:
-    """
-    Lock config.json and identity.key down to SYSTEM, Administrators, this user and the user the
-    service runs as.
-
-    :return: "" when it worked, otherwise the reason. Never raises and never fails an Apply: a
-             readable config.json is a working config.json, and refusing to save settings because
-             an ACL could not be tightened would trade a real problem for a theoretical one. The
-             caller says so in the status line instead.
-    """
-    if not os.path.exists(cfgmod.CONFIG_PATH):
-        return "config.json is not there"
-    me = cfgmod.current_account()
-    if not me:
-        return "cannot tell which account this is"
-    accounts = [me]
-    try:
-        owner = str(_install_state().get("for_user") or "")
-    except (OSError, ValueError):
-        owner = ""                  # not installed by install.ps1: the service runs as this user
-    if owner and owner.lower() != me.lower():
-        accounts.append(owner)
-    problems = []
-    for path in (cfgmod.CONFIG_PATH, cfgmod.IDENTITY_PATH):
-        if not os.path.exists(path):
-            continue
-        reason = cfgmod.lock_down(path, accounts)
-        if reason:
-            # A recorded account that has since been renamed or removed fails the whole call, which
-            # would leave the file readable by everyone; this account alone still locks it down.
-            if len(accounts) > 1:
-                cfgmod.lock_down(path, [me])
-            problems.append(reason)
-    return "\n".join(problems)
+    else:
+        subprocess.Popen(_service_command(), cwd=cfgmod.CODE_DIR, creationflags=_DETACHED, close_fds=True)
+    return has_task
 
 
 # ----------------------------------------------------------------------------- firewall, when the port moves
@@ -381,8 +343,7 @@ _FIREWALL_SCRIPT = (
     # 'Stop' first, because the interesting failure here, access denied since this window is not
     # elevated, is a NON-terminating PowerShell error: without this the cmdlet prints it, the
     # script carries on and exits 0, and the caller, reading the exit code, reports a firewall rule
-    # moved that was not. (The ACL path needs no equivalent line because it does not go through
-    # PowerShell at all; see protect_config.)
+    # moved that was not.
     "$ErrorActionPreference = 'Stop'; "
     "$old = [int]$env:CLIPSYNC_OLD_PORT;$new = [int]$env:CLIPSYNC_NEW_PORT; "
     "$span = [int]$env:CLIPSYNC_PAIR_SPAN; $done = 0; "
@@ -443,7 +404,7 @@ def _rename_recorded_rules(old_port: int, new_port: int, span: int):
                "ClipSync pairing %d-%d" % (old_port + 1, old_port + span):
                    "ClipSync pairing %d-%d" % (new_port + 1, new_port + span)}
     try:
-        state = _install_state()
+        state = cfgmod.install_state()
         state["rules"] = [renames.get(name, name) for name in state.get("rules") or []]
         with open(cfgmod.STATE_PATH, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)
@@ -772,8 +733,8 @@ class App:
         # A canvas, because the form is taller than a small laptop screen and tkinter has no
         # scrolling container of its own. Its background is the theme's, so no border of tk's own
         # grey shows around the themed body inside it.
-        self.canvas = canvas = tk.Canvas(outer, highlightthickness=0,
-                                         background=self.style.lookup(".", "background"))
+        canvas = tk.Canvas(outer, highlightthickness=0,
+                           background=self.style.lookup(".", "background"))
         scroll = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
         body = ttk.Frame(canvas, padding=(PAD * 2, PAD, PAD * 2, PAD * 2))
         body.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -808,6 +769,8 @@ class App:
         ttk.Button(self.unapplied, text=t("action_revert"), command=self.revert
                    ).pack(side="right", padx=(0, PAD))
         self.status.pack(side="left", fill="x", padx=PAD * 2, pady=PAD * 2)
+        # Shown at the end of the bar, where Apply was, while the window waits; see _busy.
+        self.progress = ttk.Progressbar(inner, mode="indeterminate")
 
         self._build(body)
         self.load()
@@ -1056,8 +1019,7 @@ class App:
             text = self.fields[key].get()
             problems[key] = None if not text else cfgmod.check_range(text, 1, high)
         # The LAN limit is at least the internet one, as on Android: a device on the LAN is never the
-        # one a copy is too large for while one on the internet can take it, which is what the
-        # share sheet's "Copy on LAN" choice relies on.
+        # one a copy is too large for while one on the internet can take it.
         internet, lan = raw.get("max_file_bytes"), raw.get("max_file_bytes_local")
         if (not problems.get("max_file_bytes") and not problems.get("max_file_bytes_local")
                 and isinstance(internet, int) and isinstance(lan, int) and lan < internet):
@@ -1085,10 +1047,12 @@ class App:
         return ok
 
     def _show_unapplied(self, dirty: bool):
-        if dirty and not self.unapplied.winfo_ismapped():
+        # winfo_manager rather than winfo_ismapped, which lags behind until the event loop has run.
+        shown = bool(self.unapplied.winfo_manager())
+        if dirty and not shown:
             self.status.pack_forget()
             self.unapplied.pack(side="left", fill="x", expand=True, padx=PAD * 2, pady=PAD * 2)
-        elif not dirty and self.unapplied.winfo_ismapped():
+        elif not dirty and shown:
             self.unapplied.pack_forget()
             self.status.pack(side="left", fill="x", padx=PAD * 2, pady=PAD * 2)
 
@@ -1116,9 +1080,7 @@ class App:
             return
         values = self.collect()
         values.update(self._key_patch(values.pop("psk")))
-        if self._save(values):
-            self.saved = self._form()
-            self.revalidate()
+        self._save(values)
 
     def _save(self, values: dict, done_text=None) -> bool:
         """
@@ -1132,25 +1094,31 @@ class App:
         try:
             # write_config merges its argument over the file rather than replacing it, so the key
             # rotation state this form cannot show is preserved by the function itself.
-            cfgmod.write_config(values)
+            acl = cfgmod.write_config(values)
         except (OSError, ValueError) as e:
             # ValueError as well as OSError: write_config reads the existing file first, so a
             # config.json that is not valid JSON stops the save rather than being silently replaced.
             messagebox.showerror(t("win_title"), t("snack_save_failed", e), parent=self.root)
             return False
-        self._reload_key()
-        acl = protect_config()
+        self._show_saved(values)
 
         new_port = values.get("port", old_port)
-        if old_port is not None and isinstance(new_port, int) and new_port != old_port:
-            problem = move_firewall(old_port, new_port)
-            if problem:
-                messagebox.showwarning(t("firewall_title"), t("firewall_body", old_port, new_port, problem),
-                                       parent=self.root)
-        try:
-            had_task = restart_service()
-        except Exception as e:                      # noqa: BLE001 - the save already succeeded
-            messagebox.showwarning(t("restart_failed_title"), t("restart_failed_body", e), parent=self.root)
+        port_moved = old_port is not None and isinstance(new_port, int) and new_port != old_port
+
+        def put_in_use():
+            problem = move_firewall(old_port, new_port) if port_moved else ""
+            try:
+                return problem, restart_service(), None
+            except Exception as e:                  # noqa: BLE001 - the save already succeeded
+                return problem, False, e
+
+        problem, had_task, failure = self._busy(done_text or "", put_in_use)
+        if problem:
+            messagebox.showwarning(t("firewall_title"), t("firewall_body", old_port, new_port, problem),
+                                   parent=self.root)
+        if failure is not None:
+            messagebox.showwarning(t("restart_failed_title"), t("restart_failed_body", failure),
+                                   parent=self.root)
             self._show_status(t("restart_failed_title"))
             return True
         text = done_text or t("snack_applied" if had_task else "applied_no_task")
@@ -1158,6 +1126,18 @@ class App:
         # button in front of a save that worked.
         self._show_status(text + ("" if not acl else "\n" + t("acl_failed", acl)))
         return True
+
+    def _show_saved(self, written: dict):
+        """Show the settings in `written` as the saved ones. Any other edit on the form stays
+        unapplied, for the user to apply or revert."""
+        self._reload_key()
+        # Pairing writes these two without them having been edited on the form.
+        self.discovery.set(written["discovery"])
+        if "port" in written:
+            self.port.set(written["port"])
+        form = self._form()
+        self.saved.update({key: form[key] for key in written if key in form})
+        self.revalidate()
 
     def _saved_key(self) -> str:
         """The valid key the file on disk holds, or "" when it holds none."""
@@ -1176,32 +1156,73 @@ class App:
         except (ValueError, TypeError, OSError, AttributeError):
             return None
 
-    def _busy(self, note):
+    def _busy(self, note, work):
         """
-        Say what this window is about to block on, and get that onto the screen before it does.
+        Run `work` off tk's thread while the bar shows `note` beside a moving progress bar, then
+        return what it returned or raise what it raised.
 
-        The update() is the whole point: tk repaints from its event loop, and the next thing the
-        caller does is stop returning to it for several seconds. Without a flush the note would be
-        drawn once the wait it describes had finished. None puts back what the bar said before.
+        The event loop keeps turning meanwhile, so the window redraws and can be moved, and everything
+        on it that takes input is disabled, because the caller goes on with the form as it is. Closing
+        the window hides it at once and ends the program when `work` is done: a restart cut short
+        would leave the service stopped.
         """
-        if note is None:
-            self._show_status(getattr(self, "_status_was", ""))
-            self.root.config(cursor="")
-            return
-        self._status_was = self.status.cget("text")
+        outcome = {}
+
+        def run():
+            try:
+                outcome["value"] = work()
+            except BaseException as e:              # noqa: BLE001 - raised again on tk's thread
+                outcome["error"] = e
+
+        thread = threading.Thread(target=run, name="clipsync-busy", daemon=True)
+        done = tk.BooleanVar(self.root, value=False)
+        closing = []
+
+        def close():
+            closing.append(True)
+            self.root.withdraw()
+
+        def poll():
+            if thread.is_alive():
+                self.root.after(50, poll)
+            else:
+                done.set(True)
+
+        status_was = self.status.cget("text")
         self._show_status(note)
+        self._show_unapplied(False)
+        # ttk's state() answers with the change that undoes it, and with nothing for a widget that
+        # was disabled already.
+        disabled = [(widget, widget.state(["disabled"])) for widget in _inputs(self.root)]
+        self.progress.pack(side="right", padx=PAD * 2)
+        self.progress.start()
         self.root.config(cursor="watch")
-        self.root.update()
+        self.root.protocol("WM_DELETE_WINDOW", close)
+        thread.start()
+        # Never called directly: wait_variable waits for a change, and would miss one made before it.
+        self.root.after(50, poll)
+        self.root.wait_variable(done)
+        if closing:
+            raise SystemExit
+        self.root.protocol("WM_DELETE_WINDOW", self.root.destroy)
+        self.root.config(cursor="")
+        self.progress.stop()
+        self.progress.pack_forget()
+        for widget, undo in disabled:
+            widget.state(undo)
+        self._show_status(status_was)
+        self._show_unapplied(self._form() != self.saved)
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["value"]
 
     def pair(self):
         """
         Take the key from a device that offers it, and put it to use at once, as Android does.
 
-        Three things here block, and tkinter has one thread, so each says what it is in the bar
-        before it starts: the four-second browse, the key derivation, and the wait while somebody at
-        the other device decides whether to send the key, which can take ASK_TIMEOUT. A frozen
-        window with no explanation is the one outcome where the user's reasonable next move is to
-        kill the process mid-pairing.
+        Three things here take seconds, so the bar says what the window is waiting for (see _busy):
+        the four-second browse, the key derivation, and the wait while somebody at the other device
+        decides whether to send the key, which can take ASK_TIMEOUT.
         """
         if cfgmod.check_psk(self.psk.get()) is None and not self._confirm(
                 self.root, t("replace_pc_key_title"), t("replace_pc_key_body"),
@@ -1214,14 +1235,11 @@ class App:
             return
 
         while True:
-            self._busy(t("pair_searching"))
             try:
-                found = clipsync_pair.find()
+                found = self._busy(t("pair_searching"), clipsync_pair.find)
             except RuntimeError as e:
                 messagebox.showerror(t("pair_join_title"), t("pair_cannot_open", e), parent=self.root)
                 return
-            finally:
-                self._busy(None)
             if found:
                 break
             if not messagebox.askretrycancel(t("pair_join_title"), t("pair_none_found"), parent=self.root):
@@ -1232,14 +1250,12 @@ class App:
             return
         name, addrs, salt, code = picked
 
-        self._busy(t("pair_checking"))
+        own_name = socket.gethostname().split(".")[0]
         try:
-            answer = clipsync_pair.join(addrs, salt, code, socket.gethostname().split(".")[0])
+            answer = self._busy(t("pair_checking"), lambda: clipsync_pair.join(addrs, salt, code, own_name))
         except Exception as e:                      # noqa: BLE001 - every failure is the user's to read
             messagebox.showerror(t("pair_join_title"), _pair_failure(e), parent=self.root)
             return
-        finally:
-            self._busy(None)
 
         bad = cfgmod.check_psk(answer.get("psk", ""))
         if bad is not None:
@@ -1264,16 +1280,7 @@ class App:
         screen recording away from being given away.
         """
         psk = patch.pop("psk")
-        patch = {**patch, "discovery": True, **self._key_patch(psk)}
-        if not self._save(patch, done_text):
-            return False
-        self.discovery.set(True)
-        if "port" in patch:
-            self.port.set(patch["port"])
-        for key in ("discovery", "port"):       # _save's reload has set the key
-            self.saved[key] = self._form()[key]
-        self.revalidate()
-        return True
+        return self._save({**patch, "discovery": True, **self._key_patch(psk)}, done_text)
 
     def _join_dialog(self, found, digits):
         """
@@ -1564,6 +1571,16 @@ class App:
         x = parent.winfo_rootx() + (parent.winfo_width() - w) // 2
         y = parent.winfo_rooty() + (parent.winfo_height() - h) // 3   # a third: above centre reads better
         win.geometry("+%d+%d" % (max(0, x), max(0, y)))
+
+
+def _inputs(widget):
+    """Every widget under `widget` that takes input, leaving out the dialogs, which are windows of
+    their own."""
+    for child in widget.winfo_children():
+        if isinstance(child, (ttk.Button, ttk.Checkbutton, ttk.Entry)):
+            yield child
+        elif not isinstance(child, tk.Toplevel):
+            yield from _inputs(child)
 
 
 def _flat_tree_style(widget) -> str:

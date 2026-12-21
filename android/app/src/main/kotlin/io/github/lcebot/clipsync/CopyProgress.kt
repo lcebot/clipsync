@@ -19,6 +19,17 @@ import kotlinx.coroutines.flow.StateFlow
  */
 internal object CopyProgress {
 
+    /** How the copy stands: it is under way, or it ended, and which way it ended. */
+    enum class Outcome {
+        RUNNING,
+
+        /** Every device it is going to has it, or none is left that it is going to now. */
+        DONE,
+
+        /** A newer clip, copied here or on a peer, came first, so the devices may not all have got it. */
+        REPLACED,
+    }
+
     /**
      * @param sha     the clip's hash, so the sheet knows the progress is about its own copy
      * @param done    the average over the devices of what each has received, so it runs from 0 to
@@ -28,7 +39,7 @@ internal object CopyProgress {
      */
     data class State(
         val sha: String,
-        val finished: Boolean,
+        val outcome: Outcome,
         val files: Int,
         val total: Long,
         val done: Long,
@@ -61,11 +72,11 @@ internal object CopyProgress {
         if (peers.isEmpty() || total == 0L) {
             // Empty files move no bytes to count, so they are as good as there.
             watch = null
-            flow.value = State(sha, true, members.size, total, total, null, peers.size)
+            flow.value = State(sha, Outcome.DONE, members.size, total, total, null, peers.size)
             return
         }
         watch = Watch(sha, members.associate { it.sha256 to Pair(it.name, it.size) }, total, HashSet(peers))
-        flow.value = State(sha, false, members.size, total, 0, members[0].name, peers.size)
+        flow.value = State(sha, Outcome.RUNNING, members.size, total, 0, members[0].name, peers.size)
     }
 
     /** `n` more bytes of member `sha` went to `peer`. */
@@ -105,7 +116,7 @@ internal object CopyProgress {
             w.got.keys.removeIf { it.startsWith("$peer:") }
             if (w.peers.isEmpty()) {
                 watch = null
-                flow.value = flow.value?.copy(finished = true, done = w.total, devices = 0)
+                flow.value = flow.value?.copy(outcome = Outcome.DONE, done = w.total, devices = 0)
                 return
             }
             publish(w, null)
@@ -119,7 +130,17 @@ internal object CopyProgress {
         if (w.sha == sha) return
         watch = null
         val s = flow.value
-        if (s != null && !s.finished) flow.value = s.copy(finished = true, done = s.total)
+        if (s != null && s.outcome == Outcome.RUNNING) flow.value = s.copy(outcome = Outcome.REPLACED)
+    }
+
+    /**
+     * The share `content` was overtaken by another copy before the service took it up. It was never
+     * watched, but the sheet is waiting for it to be, so it is told that this share has ended.
+     */
+    @Synchronized
+    fun overtaken(content: Content) {
+        if (watch != null) return
+        flow.value = State(content.sha, Outcome.REPLACED, content.files.size, content.files.sumOf { it.size }, 0, null, 0)
     }
 
     @Synchronized
@@ -132,7 +153,7 @@ internal object CopyProgress {
         val sum = w.got.filterKeys { it.substringBefore(':') in w.peers }.values.sum()
         val complete = sum >= w.total * w.peers.size
         flow.value = State(
-            w.sha, complete, w.members.size, w.total, Math.min(sum / w.peers.size, w.total),
+            w.sha, if (complete) Outcome.DONE else Outcome.RUNNING, w.members.size, w.total, Math.min(sum / w.peers.size, w.total),
             current ?: flow.value?.current, w.peers.size,
         )
         if (complete) watch = null

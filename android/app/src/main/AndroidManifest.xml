@@ -50,7 +50,9 @@
              copy goes past the size limits. In the sync process, so that it and the service see the
              same clip being handed over and the same count of its progress. Its own task, kept out
              of recents, so it never brings the main window along and can stay behind the app it was
-             shared from while a copy finishes. -->
+             shared from while a copy finishes. documentLaunchMode gives it that task even when an app
+             starts it without asking for a new one, as some do for open-with; in the calling app's own
+             task, sending the sheet to the back would take that app with it. -->
         <activity
             android:name=".ui.share.ShareActivity"
             android:exported="true"
@@ -58,6 +60,7 @@
             android:label="@string/share_label"
             android:theme="@style/Theme.ClipSync.Share"
             android:taskAffinity=""
+            android:documentLaunchMode="always"
             android:excludeFromRecents="true">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

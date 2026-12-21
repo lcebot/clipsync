@@ -229,6 +229,17 @@ internal class Discovery(
         for (d in snapshotDialers()) d.resetBackoff()
     }
 
+    /**
+     * The link registered for this peer is closed: the dialers that deferred to it take over at once.
+     *
+     * Not when the peer said it was going to sleep. It dials out itself when it wakes, so its other
+     * targets wait out the slow rate they are on, as the one that carried the link does.
+     */
+    fun linkReleased(session: String?) {
+        if (session == null || peers.isIdle(session)) return
+        for (d in snapshotDialers()) d.linkReleased(session)
+    }
+
     /** Stop every dialer and forget them all, for shutdown. */
     fun cancelDialers() {
         for (d in snapshotDialers()) d.cancel()
@@ -289,8 +300,8 @@ internal class Discovery(
          *
          * Dial-time suppression: once a handshake has proved that two targets are one machine,
          * there is no reason to keep proving it. Held as the winning Link rather than as a flag so
-         * it heals itself: the moment that link closes, this target starts dialling again, which is
-         * what makes it a suppression rather than a permanent surrender.
+         * it heals itself: once that link closes, this target dials again, which is what makes it a
+         * suppression rather than a permanent surrender. [linkReleased] ends the wait at that moment.
          */
         @Volatile
         private var deferredTo: Link? = null
@@ -350,6 +361,18 @@ internal class Discovery(
             }
         }
 
+        /** The link to `session` is gone. See [Discovery.linkReleased]. */
+        fun linkReleased(session: String) {
+            if (deferredTo?.peerSession() == session) resetBackoff()
+        }
+
+        /** Whether the link this target deferred to has closed, for a peer that is not asleep. */
+        private fun deferralLapsed(): Boolean {
+            val held = deferredTo ?: return false
+            val session = held.peerSession()
+            return !held.isOpen() && (session == null || !peers.isIdle(session))
+        }
+
         override fun run() {
             while (device.isRunning() && !stop) {
                 synchronized(lock) {
@@ -379,8 +402,9 @@ internal class Discovery(
                 // this dialler was waiting out its back-off. Adopting that link as the one to defer
                 // to costs nothing and saves the round trip this would otherwise make to be told the
                 // same thing: connect, handshake, lose the dedup, BYE. The deferral lapses when that
-                // link closes, exactly as it does when this dialler loses a tiebreak itself.
-                if (deferredTo == null) {
+                // link closes, exactly as it does when this dialler loses a tiebreak itself. Asked
+                // again once that link has closed, because another may have replaced it.
+                if (deferredTo?.isOpen() != true) {
                     val lp = lastPeerSession
                     if (lp != null) {
                         val other = peers.linkTo(lp)
@@ -533,6 +557,9 @@ internal class Discovery(
             val until = System.currentTimeMillis() + wait
             synchronized(retry) {
                 while (device.isRunning() && !stop) {
+                    // Asked under the monitor that linkReleased() notifies on, so a link that closed
+                    // between this dialler deferring to it and this wait is not slept through.
+                    if (deferralLapsed()) { backoff = BACKOFF_MIN_MS; return }
                     val left = until - System.currentTimeMillis()
                     if (left <= 0) break
                     val was = backoff

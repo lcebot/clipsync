@@ -96,6 +96,7 @@ def main():
 
     for name in ("install.ps1", "uninstall.ps1"):
         shutil.copy2(os.path.join(HERE, name), DIST)
+    shutil.copy2(os.path.join(HERE, "stop-service.ps1"), os.path.join(DIST, "app"))
     print("{}: {:.1f} MB".format(DIST, folder_size(DIST) / 1e6))
 
 

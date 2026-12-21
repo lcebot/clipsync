@@ -1,5 +1,6 @@
 package io.github.lcebot.clipsync
 
+import android.app.Application
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
@@ -7,6 +8,9 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.webkit.MimeTypeMap
 
 import org.json.JSONArray
@@ -17,6 +21,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
@@ -52,9 +57,11 @@ object Files {
      * Replace a file's contents, or leave the old contents untouched. Never anything in between.
      *
      * Used by every file that must not be left half-written if the process dies mid-save:
-     * `cache.json`, `status.json`, `trust.json`, and `clipsync.conf`, which carries the PSK and
-     * is rewritten most often: a truncated key file would leave the service unable to start until
-     * the user re-paired every device.
+     * `cache.json`, `status.json`, `trust.json`, `identity.key`, and `clipsync.conf`, which carries
+     * the PSK and is rewritten most often: a truncated key file would leave the service unable to
+     * start until the user re-paired every device.
+     *
+     * It keeps the file whole and nothing more: a file two processes write is written under [locked].
      *
      * The `sync()` is not optional. A rename is atomic with respect to the directory, but
      * it says nothing about whether the new file's *blocks* have reached the disk; without
@@ -62,11 +69,13 @@ object Files {
      * failure the rename is meant to prevent.
      *
      * @param dst the file to replace; the temporary lives beside it, so both are on one filesystem
-     *            and the rename cannot degrade into a copy
+     *            and the rename cannot degrade into a copy. It is named after the writing process, so
+     *            two processes never write into one temporary, and by the process's name rather than
+     *            its id, so one left behind by a kill is overwritten by the next write.
      */
     @Throws(IOException::class)
     fun atomicWrite(dst: File, body: Sink) {
-        val tmp = File(dst.path + ".tmp")
+        val tmp = File(dst.path + "." + Application.getProcessName().substringAfter(':', "main") + ".tmp")
         try {
             FileOutputStream(tmp).use { out ->
                 body.writeTo(out)
@@ -83,6 +92,27 @@ object Files {
         if (!tmp.renameTo(dst)) {
             tmp.delete()
             throw IOException("could not replace " + dst.name)
+        }
+    }
+
+    /** One thread of this process at a time in [locked]: a file lock belongs to the whole process. */
+    private val lockMonitor = Any()
+
+    /**
+     * Run `body` with every other process, and every other thread here, kept out of its own `locked`
+     * call on the same file.
+     *
+     * For a file both processes write, around the whole of reading it, deciding and replacing it:
+     * the settings screen and the sync service each merge their own values into what they read, and
+     * without the lock the later of two overlapping writes puts back what the other had just
+     * changed. The lock is on a file beside it, because the replace swaps the file itself for another.
+     */
+    @Throws(IOException::class)
+    fun <T> locked(file: File, body: () -> T): T {
+        return synchronized(lockMonitor) {
+            RandomAccessFile(File(file.path + ".lock"), "rw").use { raf ->
+                raf.channel.lock().use { body() }
+            }
         }
     }
 
@@ -246,16 +276,31 @@ object Files {
             this.uri = ref.uri
             this.size = ref.size
             try {
-                pfd = if (ContentResolver.SCHEME_FILE == uri.scheme)
+                val p = if (ContentResolver.SCHEME_FILE == uri.scheme)
                     ParcelFileDescriptor.open(
                         File(uri.path ?: throw NullPointerException("uri has no path")),
                         ParcelFileDescriptor.MODE_READ_ONLY,
                     )
                 else ctx.contentResolver.openFileDescriptor(uri, "r")
-                val p = pfd
-                if (p != null) ch = FileInputStream(p.fileDescriptor).channel
-            } catch (e: Exception) {
-                pfd = null                       // pipe-backed provider: fall back to skipping
+                if (p != null && seekable(p)) {
+                    pfd = p
+                    ch = FileInputStream(p.fileDescriptor).channel
+                } else p?.close()
+            } catch (ignored: Exception) {
+                // No descriptor to be had: read() opens the stream, and reports it if that fails too.
+            }
+        }
+
+        /**
+         * Whether chunks can be read by position. A provider that serves a pipe hands over a perfectly
+         * good descriptor, and only the first positional read would fail on it.
+         */
+        private fun seekable(p: ParcelFileDescriptor): Boolean {
+            return try {
+                Os.lseek(p.fileDescriptor, 0, OsConstants.SEEK_CUR)
+                true
+            } catch (e: ErrnoException) {
+                false
             }
         }
 
@@ -355,13 +400,6 @@ object Files {
         private var savedGen = 0L
         private var finalized = false
         /**
-         * The file's version in this device's clock, from the OFFER this download answers. Kept here
-         * rather than read back from the offer table, which may have dropped the header by the time
-         * a long download ends. Not saved with the map: a resumed download is always answering a
-         * fresh OFFER, which sets it again.
-         */
-        @Volatile var ts: Long = 0
-        /**
          * [finalizeFile] is hashing the file outside the monitor. Every chunk is in by then and the
          * channel is closed, so nothing a reader looks at changes; the flag only keeps a second
          * finalizer and [keep] from acting on a file whose verdict is still out.
@@ -369,8 +407,6 @@ object Files {
         private var finalizing = false
         /** See [claimFirstChunk]. */
         private var firstChunkClaimed = false
-        /** See [claimReask]. */
-        private var reasks = 0
 
         companion object {
             private fun mapFile(ctx: Context, sha: String): File {
@@ -404,6 +440,9 @@ object Files {
             /**
              * Start a new transfer: create the pending row under `relativePath` ("Download/ClipSync",
              * "Documents/…") and pre-size it. The generic Files collection accepts any MIME type there.
+             *
+             * A step that fails, on a full disk most often, takes the row with it: the caller gets no
+             * Partial to discard, and each retry would leave another hidden pending entry.
              */
             @Throws(Exception::class)
             fun create(
@@ -419,10 +458,15 @@ object Files {
                 else MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                 val uri = ctx.contentResolver.insert(coll, v) ?: throw IOException("MediaStore insert failed")
                 val p = Partial(ctx, uri, name, mime, size, sha, mapFile(ctx, sha))
-                p.openChannel()
-                val c = p.ch ?: throw NullPointerException("channel not open")
-                if (size > 0 && c.size() < size) c.write(ByteBuffer.wrap(ByteArray(1)), size - 1)   // pre-size
-                p.saveMap()
+                try {
+                    p.openChannel()
+                    val c = p.ch ?: throw NullPointerException("channel not open")
+                    if (size > 0 && c.size() < size) c.write(ByteBuffer.wrap(ByteArray(1)), size - 1)   // pre-size
+                    p.saveMap()
+                } catch (e: Exception) {
+                    p.discard()
+                    throw e
+                }
                 return p
             }
         }
@@ -454,43 +498,6 @@ object Files {
 
         @Synchronized
         fun complete(): Boolean = have.cardinality() == n
-
-        /** Has this file already been verified and published? `finalizeFile` is idempotent, but
-         *  the re-ask path has to be able to ask without side effects. */
-        @Synchronized
-        fun isFinalized(): Boolean = finalized
-
-        /**
-         * "I may send one more WANT for this file": the re-ask budget, spent one call at a time.
-         *
-         * Named and counted here rather than in [FileExchange] because the budget belongs to
-         * the file, not to the connection that happens to be carrying it: a transfer that is picked
-         * up by a second peer offering the same hash must not get a fresh three re-asks for the same
-         * stall. Python keeps it in the same place and for the same reason: `Partial.retries`,
-         * tested against `WANT_RETRIES` inside `SyncState._reask`.
-         *
-         * Test and increment are one operation on the Partial's own monitor for the same reason
-         * [claimFirstChunk] is: several streams of one file end together, and two re-ask
-         * timers that both read "retries == 2" would both send.
-         *
-         * @param limit `FileExchange.WANT_RETRIES`, passed in so the constant has one home.
-         * @return true if the caller may send the WANT; false when the budget is spent.
-         */
-        @Synchronized
-        fun claimReask(limit: Int): Boolean {
-            if (reasks >= limit) return false
-            reasks++
-            return true
-        }
-
-        /**
-         * A fresh OFFER for this file arrived and was answered with a WANT: the peer is driving it
-         * again, so the budget starts over. Mirrors `pt.retries = 0` in Python's
-         * `_want_from_peer`; without it a file that stalls once an hour is unresumable after
-         * the third hour, because the counter is in the Partial and the Partial survives on disk.
-         */
-        @Synchronized
-        fun resetReasks() { reasks = 0 }
 
         /**
          * "Nothing had landed yet, and I am the one who gets to say so": asked once, by whoever

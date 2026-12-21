@@ -62,7 +62,7 @@ internal class StatusPublisher(
     private val lock = Any()
 
     // The four below are read and written only under [lock].
-    private var lastState: String = "stopped"
+    private var lastState: Status.State = Status.State.STOPPED
     private var lastDetail: String? = null
 
     /** What the last status write said, so an identical one can be skipped. See [write]. */
@@ -75,7 +75,7 @@ internal class StatusPublisher(
     }
 
     /** Say this state, as it is, and write it. */
-    fun set(state: String, detail: String? = null) {
+    fun set(state: Status.State, detail: String? = null) {
         synchronized(lock) {
             lastState = state
             lastDetail = detail
@@ -86,15 +86,13 @@ internal class StatusPublisher(
     /**
      * Work out what the device is doing, from what it is actually doing, and write it.
      *
-     * Five states, and the reason they are distinct is that the answer to "what do I do now"
-     * differs for each: *Stopped* needs a button pressed, *No network* needs the network fixed,
-     * *Idle* needs nothing at all. There is no separate *Disconnected* state: with several targets,
-     * "never connected" versus "connected, then lost" is not a fact about the device as a whole;
-     * which target failed and why is per target, and lives in the sheet.
+     * There is no *Disconnected* among the states: with several targets, "never connected" versus
+     * "connected, then lost" is not a fact about the device as a whole; which target failed and why
+     * is per target, and lives in the sheet.
      *
      * It re-derives rather than re-writing what was last said, and that is not an optimisation to
      * skip. The state is computed from volatiles that change without anyone calling in here, namely
-     * the screen, the network and the peer map, so re-writing the last string risks publishing a
+     * the screen, the network and the peer map, so re-writing the last state risks publishing a
      * claim that has already stopped being true, such as a chip stuck on *Connecting…* while the
      * screen is off with no link left to die, or `Connected (0)` beside an emptied peer map. Deriving
      * here means every caller of this, the heartbeat included, is also a state transition, which is
@@ -105,16 +103,16 @@ internal class StatusPublisher(
      */
     fun refresh() {
         synchronized(lock) {
-            if (!device.isRunning()) { set("stopped"); return }
-            if (!device.hasNetwork()) { set("no network"); return }
+            if (!device.isRunning()) { set(Status.State.STOPPED); return }
+            if (!device.hasNetwork()) { set(Status.State.NO_NETWORK); return }
             if (!peers.isEmpty()) {
                 // "Relay (n)" when this device is actively relaying for others; asked of the waiters
                 // and not of the map, because a key with no waiters left is a relay that has finished.
-                set(if (host.relayingCount() == 0) "connected" else "relay")
+                set(if (host.relayingCount() == 0) Status.State.CONNECTED else Status.State.RELAY)
                 return
             }
-            if (!device.isScreenOn()) { set("idle", "screen off"); return }
-            set("connecting")
+            if (!device.isScreenOn()) { set(Status.State.IDLE, "screen off"); return }
+            set(Status.State.CONNECTING)
         }
     }
 
@@ -130,7 +128,7 @@ internal class StatusPublisher(
             // Its roster too, which is what the share sheet works out the relays from.
             val links = ArrayList<Status.Leg>()
             for (e in peers.roster(c.peerSession) ?: emptyList()) links.add(Status.leg(e.session, e.lan, e.limit))
-            peerList.add(Status.peer(c.peerSession, c.peerDevice, c.peerLabel, c.peerType, c.via,
+            peerList.add(Status.peer(c.peerSession, c.peerDevice, c.peerLabel, c.peerType, c.via.toString(),
                     c.remote.toString().replaceFirst(Regex("^[^/]*/"), ""), c.lanPeer,
                     FileExchange.limitFor(device.config(), c), c.peerPersistent, c.peerBattery, links))
         }
@@ -178,7 +176,7 @@ internal class StatusPublisher(
             //
             // Asked of the live map either way, never of what the dialler last wrote down: the peer
             // map is the truth about who is connected, and a dialler knows only about its own last
-            // attempt. Deriving it is the same rule the state string follows.
+            // attempt. Deriving it is the same rule the state follows.
             val lastPeer = d.lastPeerSession
             val byOther = peers.linkTo(lastPeer)
             if (byOther != null && byOther.isOpen()) continue

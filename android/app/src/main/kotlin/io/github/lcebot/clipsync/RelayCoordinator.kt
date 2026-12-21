@@ -2,7 +2,6 @@ package io.github.lcebot.clipsync
 
 import android.content.Context
 
-import org.json.JSONArray
 import org.json.JSONObject
 
 import java.util.concurrent.ConcurrentHashMap
@@ -28,7 +27,7 @@ import java.util.concurrent.TimeUnit
  *
  * - **asking** (`relayWaits`): a walk down the candidate list, one RELAY_ASK at a time,
  *   with a timeout per step and one retry for a candidate that says "busy", falling back to the
- *   origin when the list runs out, unless the file was called off at its source;
+ *   origin when the list runs out, unless the file was called off, at its source or here;
  * - **accepting** (`relayAccepted`): a set of waiting links per hash, which this device
  *   will OFFER the file to, as soon as the *first chunk* lands, not when the file is
  *   complete, so a relayed file moves through rather than being stored and forwarded, and will
@@ -71,25 +70,25 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         fun rememberOffered(sha: String, f: Files.Ref)
 
         /**
-         * The OFFER header this file arrived with, or null, for its originator's seq and from and
-         * its version, whose ts is already in this device's clock.
+         * The OFFER this file is arriving by, or null, for its originator's seq and from and its
+         * version, which is already in this device's clock.
          */
-        fun inboundOffer(sha: String): JSONObject?
+        fun inboundOffer(sha: String): Offer?
+
+        /** The version of the current clip when this file is part of it, or null. */
+        fun heldVersion(sha: String): Long?
 
         /** Is the complete file already in the cache? */
         fun cached(sha: String): Boolean
 
-        /** The in-progress download of this hash, or null. */
-        fun partial(sha: String): Files.Partial?
+        /** This device's own download of the file once it has a first chunk, until it has the last. */
+        fun arriving(sha: String): Files.Partial?
 
-        /** Finalise a complete Partial: it lands in the cache and the waiters are offered it. */
-        fun finishDownload(l: Link?, p: Files.Partial)
+        /** Finish the download of this hash if every chunk is in: the waiters are then offered it. */
+        fun finishIfComplete(sha: String)
 
         /** The ordinary WANT path, for when the walk gives up and falls back to the origin. */
-        fun wantFromPeer(l: Link, sha: String, name: String, hdr: JSONObject, size: Long)
-
-        /** Was this file last WANTed over [l]? */
-        fun wantedOver(sha: String, l: Link): Boolean
+        fun want(l: Link, offer: Offer)
 
         /**
          * The limit of `via`'s link to `to`, from the roster `via` reported, or null when it
@@ -100,13 +99,7 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         /** Refuse a file over this link's limit that no relay could take either. */
         fun skipOverLimit(l: Link, sha: String, name: String, size: Long)
 
-        /** Has the transfer of this file been called off here, by either end? */
-        fun isAborted(sha: String): Boolean
-
-        /** A new fetch of this file starts: whatever was called off before does not apply to it. */
-        fun clearAbort(sha: String)
-
-        /** The file's source called it off: note it, and end the fetch if nothing else will. */
+        /** The file's source called it off, so this device's own fetch of it ends too. */
         fun sourceAborted(sha: String)
     }
 
@@ -164,8 +157,8 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         private fun relayAsk(rw: RelayWait): JSONObject {
             // `from` is the originator the relay has to fetch from, so it can check its own link to
             // it; the waiver, when the originator lifted the limits, lifts them for the relay too.
-            val m = Frames.shaMsg(rw.sha256).put("size", rw.size).put("from", rw.offerHdr.optString("from", ""))
-            if (rw.waived) m.put("limit_waived", true)
+            val m = Frames.shaMsg(rw.sha256).put("size", rw.size).put("from", rw.offer.from)
+            if (rw.offer.waived) m.put("limit_waived", true)
             return m
         }
     }
@@ -202,8 +195,7 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
             if (!pc.lanPeer || !recipients.contains(peerSession)) continue
             val leg = host.leg(peerSession, offerFrom) ?: continue
             val mine = FileExchange.limitFor(cfg, pc)
-            val cap = if (leg > 0) Math.min(mine, leg) else mine
-            if (waived || size <= cap) {
+            if (waived || size <= Math.min(mine, leg)) {
                 cands.add(arrayOf(peerSession, pc.peerPersistent.toString(), pc.peerType))
             }
         }
@@ -222,24 +214,26 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
     /**
      * State for a file we are waiting on a relay to provide.
      *
+     * A wait is in force for as long as it is the one in [relayWaits]. It leaves when the file is
+     * here, when the walk hands over to the origin, and when the file is called off, by its origin or
+     * by this device. A walk under way on another thread stops at its next step once it has.
+     *
+     * @param offer  the originator's OFFER, for the version the file is judged at once it is here and
+     *               for a later WANT to the origin. The newest when the file was offered again.
+     * @param origin the link to the device whose OFFER started the wait
      * @param size   what the candidates were checked against: a group's total for one of its files
-     * @param waived the originator lifted the limits
-     * @param direct this device may fetch from the origin itself once the walk runs out; when not,
-     *               the walk ends in a SKIP to the origin
      */
     private class RelayWait(
-        val sha256: String,
-        val offerHdr: JSONObject,           // the original OFFER header, for a later WANT to the origin
-        val origin: Link?,                  // who sent the OFFER
+        @Volatile var offer: Offer,
+        @Volatile var origin: Link,
         val candidates: List<String>,       // priority-sorted sessions (walk order)
         val size: Long,
-        val waived: Boolean,
-        val direct: Boolean,
     ) {
+        val sha256: String = offer.sha
         var nextIdx = 0                     // current position in the fallback walk
         var askTime = 0L                    // SystemClock.elapsedRealtime the current step started
         var timeout = 0L                    // how long that step may take
-        var fetching = false                // the current relay has offered it and it is on its way
+        var over: Link? = null              // the current relay offered it over this link, and it is on its way
         val failed: MutableSet<String?> = HashSet()
         var retried = false                 // whether the current busy candidate was retried once
     }
@@ -322,55 +316,91 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
     }
 
     /**
-     * Is this OFFER the relay we asked, answering? Its seq and from are the originator's, so it
-     * carries the seen-set key the originator's OFFER already put there; the caller must not drop it
-     * as seen.
+     * When [offer] is the relay we asked, answering: the originator's OFFER of the file, else null.
+     *
+     * The caller takes the version, the originator and the place in a group from it. That is where
+     * this device read them, while a relay that held the file before it was asked may not know which
+     * clip it was of, and offers it under its own session; and a relay's OFFER never names a group.
+     *
+     * A relay's OFFER is always a forward. One that is not is the user of that device copying the file
+     * there, which is a clip of its own.
      */
-    internal fun isFromRelay(l: Link, sha: String): Boolean {
-        val rw = relayWaits[sha] ?: return false
-        val lid = l.peerSession() ?: return false
-        return lid == currentRelayFor(rw)
+    internal fun originalOf(l: Link, offer: Offer): Offer? {
+        if (!offer.forwarded) return null
+        val rw = relayWaits[offer.sha] ?: return null
+        val lid = l.peerSession() ?: return null
+        return if (lid == currentRelayFor(rw)) rw.offer else null
     }
 
     /**
-     * The relay we asked has offered the file, and the caller WANTs it from there. The wait stays
-     * until the file is here, so that a relay lost halfway, or one whose own fetch failed, still
+     * The relay we asked has offered the file over [l], and the caller WANTs it from there. The wait
+     * stays until the file is here, so that a relay lost halfway, or one whose own fetch failed, still
      * moves the walk on and in the end back to the origin, where the partial file resumes.
      *
-     * @return false for the same relay offering it again
+     * @param coming whether this device is pulling the file already
+     * @return false when the same relay offers again what is on its way
      */
-    internal fun relayAnswered(sha: String): Boolean {
+    internal fun relayAnswered(l: Link, sha: String, coming: Boolean): Boolean {
         val rw = relayWaits[sha] ?: return true
         synchronized(rw) {
-            if (rw.fetching) return false
-            rw.fetching = true
+            if (rw.over != null && coming) return false
+            rw.over = l
         }
         return true
     }
 
-    /** The file is here, whichever way it came. */
-    internal fun relayDone(sha: String) {
+    /**
+     * No relay has to bring [sha]: it is here, whichever way it came, or this device called it off.
+     * With the wait gone the origin is not asked for it either, and a later OFFER of the same file
+     * starts from the beginning.
+     */
+    internal fun stopWaiting(sha: String) {
         relayWaits.remove(sha)
+    }
+
+    /**
+     * A newer clip was copied here, or the settings are reloaded: no file but [except] is worth
+     * waiting for. [Fetches] ends the waits of what is already on its way; these are the ones a relay
+     * has only been asked for. The relay is told, or it would offer the file here all the same.
+     */
+    internal fun abortWaits(reason: String, except: Set<String>) {
+        for (rw in ArrayList(relayWaits.values)) {
+            if (rw.sha256 in except) continue
+            val pid = synchronized(rw) {
+                if (relayWaits.remove(rw.sha256, rw)) currentRelayFor(rw) else null
+            } ?: continue
+            val l = host.linkTo(pid) ?: continue
+            try {
+                l.connection().sendJson(Connection.T_ABORT, Frames.shaMsg(rw.sha256).put("reason", reason))
+                Logger.i("relay: told " + Node.shortId(pid) + " to stop " + Frames.shortSha(rw.sha256) + ": " + reason)
+            } catch (e: Exception) {
+                Logger.i("relay: telling " + Node.shortId(pid) + " to stop failed: " + e)
+            }
+        }
     }
 
     /** Is this device waiting on a relay for [sha]? */
     internal fun isWaiting(sha: String): Boolean = relayWaits.containsKey(sha)
 
     /**
-     * [l]'s peer stopped passing [sha] on to this device while the wait goes on. When it is the
-     * current relay and the file was on its way, the start clock runs again, so that a RELAY_NO
-     * decides the wait if one comes and the walk moves on if none does: a relay that already had
-     * the whole file has dropped this device as a waiter and sends none.
+     * [l]'s peer stopped passing [sha] on to this device, or this device's fetch from it failed, while
+     * the wait goes on. When it is the current relay and the file was on its way, the start clock runs
+     * again, so that a RELAY_NO decides the wait if one comes and the walk moves on if none does: a
+     * relay that already had the whole file has dropped this device as a waiter and sends none.
+     *
+     * A closed link is left to its teardown, which asks the same relay again over its other link when
+     * there is one, see [onLinkGone].
      */
     internal fun legStopped(sha: String, l: Link) {
+        if (!l.isOpen()) return
         val rw = relayWaits[sha] ?: return
         val pid = l.peerSession() ?: return
         synchronized(rw) {
-            if (pid != currentRelayFor(rw) || !rw.fetching) return
-            rw.fetching = false
+            if (pid != currentRelayFor(rw) || rw.over == null) return
+            rw.over = null
             armTimeout(rw, pid, RELAY_START_TIMEOUT_MS)
         }
-        Logger.i("relay: " + Node.shortId(pid) + " stopped passing on " + Frames.shortSha(sha) + ", waiting for its answer")
+        Logger.i("relay: " + Frames.shortSha(sha) + " stopped coming from " + Node.shortId(pid) + ", waiting for its answer")
     }
 
     /**
@@ -378,37 +408,56 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
      * RELAY_ASK goes out, or is already out), or nowhere, when it is over every link that could
      * carry it. `size` is what the limits are checked against, a group's total for one of its files.
      *
+     * A file offered again while a relay is at work on it stays with that relay. The wait takes the
+     * newer version over: the user copied the same file again, possibly after something else.
+     *
      * Every way a relay can fail (declining, timing out, its link dropping) moves the walk on, so a
      * stale view of who reaches whom costs time, never the file.
      */
-    internal fun route(l: Link, sha: String, hdr: JSONObject, size: Long, waived: Boolean): Route {
-        if (relayWaits.containsKey(sha)) return Route.RELAY
-        val c = l.connection()
-        val direct = waived || size <= FileExchange.limitFor(host.config(), c)
-        val offerFrom: String = hdr.optString("from", "")
-        val toArr: JSONArray? = hdr.optJSONArray("to")
-        if (toArr == null || toArr.length() == 0 || offerFrom.isEmpty())
-            return if (direct) Route.DIRECT else Route.SKIP
-        val recipients = HashSet<String>()
-        for (i in 0 until toArr.length()) recipients.add(toArr.optString(i))
-        val candidateIds = buildCandidateList(offerFrom, c, recipients, size, waived)
+    internal fun route(l: Link, offer: Offer, size: Long): Route {
+        val sha = offer.sha
+        val waiting = relayWaits[sha]
+        if (waiting != null && renew(waiting, l, offer)) return Route.RELAY
+        val candidateIds = buildCandidateList(offer.from, l.connection(), offer.to, size, offer.waived)
         if (candidateIds.isEmpty()) return Route.SKIP
         val best = candidateIds[0]
-        if (best == Node.session() || best == offerFrom) return Route.DIRECT
-        // A higher-priority LAN peer should relay; ask it. A new fetch, as a WANT is: a call-off
-        // noted for an earlier one must not keep this one from the origin.
-        host.clearAbort(sha)
-        val wait = RelayWait(sha, hdr, l, candidateIds, size, waived, direct)
+        if (best == Node.session() || best == offer.from) return Route.DIRECT
+        // A higher-priority LAN peer should relay; ask it.
+        val wait = RelayWait(offer, l, candidateIds, size)
         relayWaits[sha] = wait
         askRelay(wait)
         return Route.RELAY
+    }
+
+    /**
+     * The file [rw] waits for is offered again over [l].
+     *
+     * The origin's link is replaced only by another link to the same device, for one that has
+     * reconnected: the candidates were chosen for that device. When the origin is gone and another
+     * device offers the file, the wait ends, because it would have nowhere to fall back to.
+     *
+     * @return false when the wait has ended, so this offer needs a route of its own
+     */
+    private fun renew(rw: RelayWait, l: Link, offer: Offer): Boolean {
+        synchronized(rw) {
+            if (relayWaits[rw.sha256] !== rw) return false
+            val older = offer.olderThan(rw.offer)
+            if (l.peerSession() == rw.origin.peerSession()) {
+                rw.origin = l
+            } else if (!older && !rw.origin.isOpen()) {
+                relayWaits.remove(rw.sha256, rw)
+                return false
+            }
+            if (!older) rw.offer = offer
+            return true
+        }
     }
 
     /** @return the session of the relay we are currently asking, or null. */
     private fun currentRelayFor(rw: RelayWait): String? {
         if (rw.nextIdx < rw.candidates.size) {
             val session = rw.candidates[rw.nextIdx]
-            if (session != Node.session() && (rw.origin == null || session != rw.origin.peerSession())) return session
+            if (session != Node.session() && session != rw.origin.peerSession()) return session
         }
         return null
     }
@@ -434,7 +483,7 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         }
         relayTimer.schedule(Runnable {
             val timedOut = synchronized(rw) {
-                val late = relayWaits[rw.sha256] === rw && !rw.fetching && rw.askTime > 0 &&
+                val late = relayWaits[rw.sha256] === rw && rw.over == null && rw.askTime > 0 &&
                     rw.nextIdx < rw.candidates.size && rw.candidates[rw.nextIdx] == cid &&
                     android.os.SystemClock.elapsedRealtime() - rw.askTime >= rw.timeout
                 if (late) {
@@ -450,19 +499,21 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
 
     /**
      * One step of the walk, under the wait's lock: ask the next viable candidate and return false,
-     * or return true when the list is exhausted and the origin is the only source left.
+     * or return true when the list is exhausted and the origin is the only source left. A wait that is
+     * over takes no step.
      */
     private fun stepWalk(rw: RelayWait): Boolean {
         while (rw.nextIdx < rw.candidates.size) {
+            if (relayWaits[rw.sha256] !== rw) return false
             val cid = rw.candidates[rw.nextIdx]
-            if (cid == Node.session() || (rw.origin != null && cid == rw.origin.peerSession())) break // reached self or origin
+            if (cid == Node.session() || cid == rw.origin.peerSession()) break // reached self or origin
             if (rw.failed.contains(cid)) { rw.nextIdx++; continue }
             val relay = host.linkTo(cid)
             if (relay == null || !relay.isOpen()) { rw.failed.add(cid); rw.nextIdx++; continue }
             try {
                 relay.connection().sendJson(Connection.T_RELAY_ASK, relayAsk(rw))
                 rw.retried = false
-                rw.fetching = false
+                rw.over = null
                 armTimeout(rw, cid, RELAY_ASK_TIMEOUT_MS)
                 Logger.i("relay: asking " + Node.shortId(cid) + " to relay " + Frames.shortSha(rw.sha256))
                 return false
@@ -480,20 +531,19 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         // Only the first thread to find the list exhausted falls back; a second one finds the wait
         // already gone and must not ask the origin twice. A wait that ended because the file was
         // called off is gone too, by the same removal, so the origin is never asked for it.
-        if (!relayWaits.remove(rw.sha256, rw)) return
-        if (host.isAborted(rw.sha256)) {
-            Logger.i("relay: " + Frames.shortSha(rw.sha256) + " was called off, not asking its origin")
-            return
+        // Under the wait's lock, so that a newer offer either is in it by then or finds it gone.
+        val (offer, origin) = synchronized(rw) {
+            if (!relayWaits.remove(rw.sha256, rw)) return
+            Pair(rw.offer, rw.origin)
         }
-        if (rw.origin == null || !rw.origin.isOpen()) return
+        if (!origin.isOpen()) return
         try {
-            val name = FileExchange.safeName(rw.offerHdr.optString("name", "clip"))
-            if (!rw.direct) {
+            if (!offer.waived && rw.size > FileExchange.limitFor(host.config(), origin.connection())) {
                 // Over our own link's limit: no relay took it, and we may not fetch it ourselves.
-                host.skipOverLimit(rw.origin, rw.sha256, name, rw.size)
+                host.skipOverLimit(origin, rw.sha256, offer.name, rw.size)
                 return
             }
-            host.wantFromPeer(rw.origin, rw.sha256, name, rw.offerHdr, rw.offerHdr.optLong("size", -1))
+            host.want(origin, offer)
             Logger.i("relay: fell back to origin for " + Frames.shortSha(rw.sha256))
         } catch (e: Exception) {
             Logger.w("relay: fallback to origin failed: " + e.message)
@@ -527,14 +577,13 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         val size = msg.optLong("size", -1)
         val waived = msg.optBoolean("limit_waived", false)
         val src = msg.optString("from", "")
-        val srcLink = if (src.isEmpty()) null else host.linkTo(src)
-        if (src.isNotEmpty() && (srcLink == null || !srcLink.isOpen())) {
+        val srcLink = host.linkTo(src)
+        if (srcLink == null || !srcLink.isOpen()) {
             c.sendJson(Connection.T_RELAY_NO, JSONObject().put("sha256", sha).put("reason", "refused"))
             Logger.i("relay: declined " + Frames.shortSha(sha) + " from " + l.peerSession() + " (no link to its origin)")
             return
         }
-        val toWaiter = FileExchange.limitFor(cfg, c)
-        val cap = if (srcLink != null) Math.min(toWaiter, FileExchange.limitFor(cfg, srcLink.connection())) else toWaiter
+        val cap = Math.min(FileExchange.limitFor(cfg, c), FileExchange.limitFor(cfg, srcLink.connection()))
         if (size > cap && !waived) {
             c.sendJson(Connection.T_RELAY_NO, JSONObject().put("sha256", sha).put("reason", "refused"))
             Logger.i("relay: declined " + Frames.shortSha(sha) + " from " + l.peerSession() +
@@ -557,14 +606,13 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
             offerToWaiters(sha)
             return
         }
-        // If a complete Partial exists, finalize and offer.
-        val p = host.partial(sha)
-        if (p != null && p.complete()) {
-            host.finishDownload(null, p)
-            // finishDownload calls offerToWaiters
-        }
-        // Otherwise, the offer will come when our own download completes (finishDownload calls offerToWaiters)
-        // or via streaming relay once the first chunk arrives (earlyOfferToWaiters).
+        // Every chunk may be in with only the last step missing. Otherwise the offer comes with the
+        // first chunk of our own download (earlyOfferToWaiters), or when it completes; either way of
+        // completing ends in offerToWaiters.
+        host.finishIfComplete(sha)
+        // The first chunk has gone by already, and its offer with it: this waiter gets its own, or it
+        // would wait for the whole file and may give up on us and fetch it from the origin as well.
+        host.arriving(sha)?.let { earlyOffer(listOf(l), sha, it) }
     }
 
     /** Relay accepted our request; wait for its OFFER. */
@@ -576,7 +624,7 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         val pid = l.peerSession() ?: return
         if (pid != currentRelayFor(rw)) return
         Logger.i("relay: " + Node.shortId(pid) + " accepted relay for " + Frames.shortSha(sha))
-        // Its OFFER comes with the first chunk it receives; isFromRelay() recognises it and the
+        // Its OFFER comes with the first chunk it receives; originalOf() recognises it and the
         // caller WANTs directly. Until then the second clock runs.
         armTimeout(rw, pid, RELAY_START_TIMEOUT_MS)
     }
@@ -591,7 +639,7 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         val reason: String = msg.optString("reason", "")
         val rw = relayWaits[sha] ?: return
         val pid = l.peerSession() ?: return
-        if (FileExchange.FetchEnd.ABORTED.relayNo == reason) {
+        if (Fetch.End.ABORTED.relayNo == reason) {
             // Removed under the wait's lock, where every step of the walk is taken: a walk that
             // passed this relay first leaves the answer stale, and one that would pass it later
             // finds the wait gone and cannot fall back.
@@ -606,7 +654,7 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
             // passed is late and says nothing about the current step.
             if (pid != currentRelayFor(rw)) return
             Logger.i("relay: " + Node.shortId(pid) + " declined " + Frames.shortSha(sha) + ": " + reason)
-            if ("busy" == reason && !rw.fetching && !rw.retried) {
+            if ("busy" == reason && rw.over == null && !rw.retried) {
                 rw.retried = true
                 true
             } else {
@@ -657,23 +705,23 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
      *
      * A relay must not restamp `seq` and `from`. They are two thirds of the seen-set key, so a
      * waiter that also receives the file directly has to compute the same key from both copies or
-     * it treats the second as new. The version is the opposite: it is the header's `ts`, which
-     * `FileExchange.onOffer` read into this device's clock, so passing it on is what re-normalises
-     * it for the waiter. Looked up rather than removed: the early offer, the completed offer and
-     * `FileExchange.forwardFile` all want it, and only the last is done with it.
+     * it treats the second as new. The version is the opposite: `Offer.parse` read it into this
+     * device's clock, so passing it on is what re-normalises it for the waiter.
      *
-     * @return the values from the OFFER that brought this file in, or this device's own when it
-     *         did not arrive by OFFER at all.
+     * @return the values from the OFFER that brings this file in, or for one that was here already,
+     *         this device's own with the version of its clip. A file that is no longer of its clip
+     *         goes out without one, because claiming the present moment would put an old file over
+     *         whatever the waiter holds.
      */
     private fun relayOrigin(sha: String): Origin {
-        val now = System.currentTimeMillis()
-        val `in` = host.inboundOffer(sha) ?: return Origin(now, now, Node.session())
-        return Origin(`in`.optLong("seq", now), `in`.optLong("ts", 0), `in`.optString("from", Node.session()))
+        val o = host.inboundOffer(sha)
+            ?: return Origin(System.currentTimeMillis(), host.heldVersion(sha) ?: 0, Node.session())
+        return Origin(o.seq, o.ts, o.from)
     }
 
     /**
      * Send OFFER to every waiter that asked for this file via RELAY_ASK.
-     * Called from finishDownload when we have the complete file in the cache.
+     * Called once the complete file is in the cache.
      */
     internal fun offerToWaiters(sha: String) {
         val waiters = relayAccepted.remove(sha)
@@ -693,6 +741,10 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
     internal fun earlyOfferToWaiters(sha: String, p: Files.Partial) {
         val waiters = relayAccepted[sha]
         if (waiters == null || waiters.isEmpty()) return
+        earlyOffer(waiters, sha, p)
+    }
+
+    private fun earlyOffer(waiters: Collection<Link>, sha: String, p: Files.Partial) {
         offerTo(waiters, p.name, p.mime, p.size, sha, relayWaived.contains(sha), early = true)
     }
 
@@ -708,8 +760,8 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
             try {
                 // A relay is a forward: the waiter asked us for this file and must not pass it on
                 // again, or the two of us hand it round the LAN between us.
-                w.connection().sendJson(Connection.T_OFFER, FileExchange.offerHeader(name, mime, size, sha,
-                    o.seq, o.ts, o.from, listOfNotNull(w.peerSession()), forwarded = true, waived = waived))
+                w.connection().sendJson(Connection.T_OFFER, Offer(sha, name, mime, size, o.seq, o.ts, o.from,
+                    setOfNotNull(w.peerSession()), forwarded = true, waived = waived).toJson())
                 Logger.i(if (early) "relay: early offer $name to waiter ${Node.shortId(w.peerSession())} (streaming)"
                     else "relay: offered $name to waiter ${Node.shortId(w.peerSession())}")
             } catch (e: Exception) {
@@ -724,10 +776,10 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
      * of its own is left: tell each waiter with RELAY_NO, so its walk moves on now, or ends when the
      * source called the file off. Nothing else would: a waiter in the fetching stage runs no clock,
      * because a relay that drives the link rightly keeps it waiting until the whole file is here.
-     * Called by FileExchange's `end` alone, which says [how] it ended; a sha with no waiters left
-     * is a no-op, so the waiters hear it once.
+     * Called by [Fetches] alone, which says [how] it ended; a sha with no waiters left is a no-op, so
+     * the waiters hear it once.
      */
-    internal fun fetchEnded(sha: String, how: FileExchange.FetchEnd) {
+    internal fun fetchEnded(sha: String, how: Fetch.End) {
         val waiters = relayAccepted.remove(sha) ?: return
         relayWaived.remove(sha)
         for (w in waiters) {
@@ -752,7 +804,7 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
     internal fun originAborted(sha: String, l: Link): Boolean {
         val rw = relayWaits[sha] ?: return false
         val pid = l.peerSession() ?: return false
-        if (pid != rw.origin?.peerSession() || !relayWaits.remove(sha, rw)) return false
+        if (pid != rw.origin.peerSession() || !relayWaits.remove(sha, rw)) return false
         Logger.i("relay: origin " + Node.shortId(pid) + " called off " + Frames.shortSha(sha) + ", stopped waiting")
         return true
     }
@@ -800,7 +852,7 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
     internal fun onLinkGone(l: Link) {
         val pid = l.peerSession()
         if (pid != null) for (rw in ArrayList(relayWaits.values)) {
-            val again = synchronized(rw) { pid == currentRelayFor(rw) && rw.fetching } && host.wantedOver(rw.sha256, l)
+            val again = synchronized(rw) { pid == currentRelayFor(rw) && rw.over === l }
             if (again) askRelay(rw)         // stepWalk asks the same candidate, over its live link
         }
         relayAccepted.entries.removeIf { e ->

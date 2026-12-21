@@ -48,6 +48,28 @@ object Status {
     class Leg internal constructor(val session: String, val lan: Boolean, val limit: Long)
 
     /**
+     * What the device as a whole is doing. Each one answers "what do I do now" differently, which is
+     * the only reason they are distinct: *Stopped* needs a button pressed, *No network* needs the
+     * network fixed, *Idle* needs nothing at all.
+     */
+    enum class State(private val wire: String) {
+        STOPPED("stopped"),
+        NO_NETWORK("no network"),
+        IDLE("idle"),
+        CONNECTING("connecting"),
+        CONNECTED("connected"),
+        /** Connected, and fetching files on a peer's behalf. */
+        RELAY("relay");
+
+        /** The name in the status file, the one [of] reads back in the other process. */
+        override fun toString(): String = wire
+
+        companion object {
+            internal fun of(wire: String?): State = entries.firstOrNull { it.wire == wire } ?: STOPPED
+        }
+    }
+
+    /**
      * What kind of thing a not-connected reason is, namely the four answers to "so what do I do?".
      *
      * Most of what lands in the not-connected section is not an error at all, and the section's
@@ -130,12 +152,7 @@ object Status {
         /** This device's name and type as its peers see them. */
         val name: String?,
         val type: String?,
-        /**
-         * stopped | no network | idle | connecting | connected | relay. Five answers to "what do I
-         * do now", which is the only reason they are distinct: *Stopped* needs a button pressed,
-         * *No network* needs the network fixed, *Idle* needs nothing at all.
-         */
-        val state: String,
+        val state: State,
         /** Free text for the states that have somewhere to go but nowhere to be. */
         val detail: String?,
         val ts: Long,           // wall-clock ms of the last write
@@ -152,7 +169,7 @@ object Status {
     ) {
         /** The service process wrote recently and is not stopped. */
         fun alive(): Boolean {
-            return "stopped" != state && System.currentTimeMillis() - ts < 120_000
+            return state != State.STOPPED && System.currentTimeMillis() - ts < 120_000
         }
 
         /**
@@ -166,11 +183,6 @@ object Status {
         fun count(): Int {
             return peers.size
         }
-    }
-
-    /** The snapshot the UI substitutes when the service process has died without saying so. */
-    fun stopped(detail: String?, suspended: Boolean): Snapshot {
-        return Snapshot(null, null, null, null, "stopped", detail, 0, suspended, ArrayList(), ArrayList(), ArrayList(), 0)
     }
 
     // Factories rather than public constructors: the service builds these, the UI only reads them.
@@ -207,13 +219,14 @@ object Status {
      * instance that replaces it publishes its start.
      *
      * Every writer shares one temporary file and one rename, and two writers truncating that file at
-     * the same time interleave their bytes. The reader's catch-all then yields the "stopped" snapshot,
+     * the same time interleave their bytes. The reader's catch-all then yields a stopped snapshot,
      * so the chip blinks *Stopped*, the button blinks *Start*, and pressing it in that window starts
      * the service instead of reloading it. A per-thread tmp name would also work; serialising is
-     * cheaper to be sure of.
+     * cheaper to be sure of. Only the service's process writes this file, so [Files.locked] has
+     * nothing to add.
      */
     fun write(ctx: Context, device: String?, session: String?, name: String?, type: String?,
-              state: String?, detail: String?, suspended: Boolean,
+              state: State, detail: String?, suspended: Boolean,
               peers: List<Peer>, indirectPeers: List<IndirectPeer>,
               targets: List<Target>, relayCount: Int) {
         synchronized(classLock) {
@@ -239,7 +252,7 @@ object Status {
                             .put("why", t.why.name).put("peer", str(t.peerSession)))
                 }
                 val s = JSONObject().put("device", str(device)).put("session", str(session)).put("name", str(name))
-                        .put("type", str(type)).put("state", state).put("detail", str(detail))
+                        .put("type", str(type)).put("state", state.toString()).put("detail", str(detail))
                         .put("ts", System.currentTimeMillis()).put("suspended", suspended)
                         .put("peers", ps).put("indirect_peers", ips)
                         .put("targets", ts).put("relay_count", relayCount).toString()
@@ -301,12 +314,12 @@ object Status {
                     i++
                 }
                 return Snapshot(get(o, "device"), get(o, "session"), get(o, "name"), get(o, "type"),
-                        o.optString("state", "stopped"), get(o, "detail"),
+                        State.of(get(o, "state")), get(o, "detail"),
                         o.optLong("ts", 0), o.optBoolean("suspended"), peers, indirectPeers, targets,
                         o.optInt("relay_count", 0))
             }
         } catch (e: Exception) {
-            return Snapshot(null, null, null, null, "stopped", null, 0, false, ArrayList(), ArrayList(), ArrayList(), 0)
+            return Snapshot(null, null, null, null, State.STOPPED, null, 0, false, ArrayList(), ArrayList(), ArrayList(), 0)
         }
     }
 }

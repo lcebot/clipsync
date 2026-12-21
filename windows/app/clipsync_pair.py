@@ -26,6 +26,7 @@ import socket
 import threading
 import time
 
+from clipsync_net import exclusive_bind, local_addresses
 from clipsync_node import identity
 from clipsync_proto import (PROTOCOL_VERSION, T_HELLO, T_PAIR_ASK, T_PAIR_KEY, AuthError,
                             SecureChannel)
@@ -335,23 +336,6 @@ def join(addrs, salt: bytes, code: str, name: str) -> dict:
 
 
 # ------------------------------------------------------------------------------- provider
-def _local_addresses() -> list:
-    """Every non-loopback address of this host, packed, for the advertisement."""
-    out = []
-    try:
-        infos = socket.getaddrinfo(socket.gethostname(), None)
-    except socket.gaierror:
-        return out
-    for family, _, _, _, sockaddr in infos:
-        try:
-            packed = socket.inet_pton(family, sockaddr[0].split("%")[0])
-        except (OSError, ValueError):
-            continue
-        if packed not in out:
-            out.append(packed)
-    return out
-
-
 class Provider:
     """
     Offer this PC's key for a while.
@@ -420,7 +404,7 @@ class Provider:
         self._zc = Zeroconf(ip_version=IPVersion.All)
         self._info = ServiceInfo(
             SERVICE_TYPE, "%s.%s" % (name, SERVICE_TYPE),
-            addresses=_local_addresses(), port=self.port,
+            addresses=local_addresses(), port=self.port,
             properties={b"v": str(PROTOCOL_VERSION).encode(), TXT_SALT: salt.hex().encode()},
             server="%s.local." % name)
         self._zc.register_service(self._info, allow_name_change=True)
@@ -446,21 +430,12 @@ class Provider:
             s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
             try:
                 s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-                # See exclusive_bind() in clipsync.py for the whole argument; restated rather than
-                # imported because this module deliberately does not import clipsync.py. Short
-                # version: on Windows SO_REUSEADDR lets a *later* binder take the port, and setting
-                # it on the first binder is what makes that possible
-                # (https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse).
                 # It matters more here than anywhere else in the project: this listener is the one
-                # that hands out the PSK, and the whole point of the scan below is to find a port
-                # nobody else has. SO_REUSEADDR turned "taken" into "shared", so a port that looked
-                # free could already belong to something else; the exclusive flag is what makes the
-                # loop's answer mean what it says.
-                opt = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
-                if opt is not None:
-                    s.setsockopt(socket.SOL_SOCKET, opt, 1)
-                elif os.name != "nt" and hasattr(socket, "SO_REUSEADDR"):
-                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                # that hands out the PSK, and the whole point of this scan is to find a port nobody
+                # else has. SO_REUSEADDR would turn "taken" into "shared", so a port that looked free
+                # could already belong to something else; the exclusive flag is what makes the loop's
+                # answer mean what it says.
+                exclusive_bind(s)
                 s.bind(("::", port))
                 s.listen(4)
                 return s, port

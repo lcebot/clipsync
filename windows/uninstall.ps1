@@ -68,26 +68,36 @@ if (-not (Test-Path $stateFile)) {
     $state = Get-Content $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 
-# --- scheduled task ----------------------------------------------------------------------------
-if ($state.task) {
-    $task = Get-ScheduledTask -TaskName $state.task -ErrorAction SilentlyContinue
-    if ($task) {
-        if ($task.State -eq 'Running') { Stop-ScheduledTask -TaskName $state.task }
-        Unregister-ScheduledTask -TaskName $state.task -Confirm:$false
-        Write-Host "task: removed $($state.task)"
-    }
+# --- the running program ------------------------------------------------------------------------
+# Any app\ClipSync.exe from this folder, whether the task started it or somebody did by hand. Scoped to
+# this folder by the full image path, so a second copy of ClipSync elsewhere on the PC is not touched.
+# -eq rather than -like, because a folder name may hold characters ([ ] ? *) that -like would read as
+# a pattern; lowercased on both sides because Windows paths are case-insensitive and the two need not
+# agree on casing.
+$exe = (Join-Path $here 'app\ClipSync.exe').ToLower()
+function Get-OwnProcess {
+    Get-CimInstance Win32_Process |
+        Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLower() -eq $exe }
+}
+$task = if ($state.task) { Get-ScheduledTask -TaskName $state.task -ErrorAction SilentlyContinue }
+
+# The service is stopped before its task goes, so that it can say goodbye to its peers. --service is
+# clipsync_config.SERVICE_FLAG. With app\ already deleted by hand there is no service to stop.
+$stopper = Join-Path $here 'app\stop-service.ps1'
+$service = Get-OwnProcess | Where-Object { "$($_.CommandLine)".Contains('--service') }
+if ((Test-Path $stopper) -and ($service -or ($task -and $task.State -eq 'Running'))) {
+    . $stopper
+    Stop-ClipSyncService -TaskName 'ClipSync'
+}
+if ($task) {
+    Unregister-ScheduledTask -TaskName $state.task -Confirm:$false
+    Write-Host "task: removed $($state.task)"
 }
 
-# --- any app\ClipSync.exe still running (started by hand, or a task whose stop did not take) -------
-# Scoped to this folder by the full image path, so a second copy of ClipSync elsewhere on the PC is
-# not touched. The settings window goes too: it is the same executable, and it would only restart a
-# service this script has just removed. -eq rather than -like, because a folder name may hold
-# characters ([ ] ? *) that -like would read as a pattern; lowercased on both sides because Windows
-# paths are case-insensitive and the two need not agree on casing.
-$exe = (Join-Path $here 'app\ClipSync.exe').ToLower()
-$procs = Get-CimInstance Win32_Process |
-         Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLower() -eq $exe }
-foreach ($p in $procs) {
+# What is still there goes by force: a service that did not leave, and the settings window, which is
+# the same executable and would only restart a service this script has just removed. Asked for again
+# after the stop, because Windows may have given the id of a process that left to another program.
+foreach ($p in @(Get-OwnProcess)) {
     Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
     Write-Host "process: killed $($p.Name) pid $($p.ProcessId)"
 }

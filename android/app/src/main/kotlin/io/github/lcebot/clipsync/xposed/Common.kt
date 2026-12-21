@@ -375,8 +375,8 @@ internal object Common {
      * access hooks read callingPackage by fixed index 0 or 1, never "the last String".
      *
      * If a ROM reshapes the internal setter with no String at all this returns -1: nothing is
-     * recognised as our own write, and the echo is caught one layer up by ClipboardBridge's
-     * sent-hash set instead: a graceful degradation, not a crash.
+     * recognised as our own write, and the echo is caught one layer up by the mark ClipboardBridge
+     * puts on every clip it writes: a graceful degradation, not a crash.
      */
     fun sourceArg(m: Method): Int {
         val p = m.parameterTypes

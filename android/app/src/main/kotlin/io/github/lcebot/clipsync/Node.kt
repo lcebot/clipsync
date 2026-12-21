@@ -5,11 +5,8 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
-import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
-import java.nio.file.FileAlreadyExistsException
 import java.util.UUID
 
 /**
@@ -91,47 +88,31 @@ object Node {
      * for a peer that later comes back on an old key. A file that cannot be read at all is an
      * error rather than a reason to replace it.
      *
-     * A new key is written to a temporary file of this process's own and moved into place without
-     * replacing anything, so a key another process got there with first is read rather than
-     * overwritten. Not `ATOMIC_MOVE`: on Linux that is a plain rename, which replaces an existing
-     * target. The plain move checks for the target and then renames, so creation also holds a lock
-     * on a file beside the key that both processes take, which closes the gap between the two.
+     * Looking and creating are one step under [Files.locked], so a key another process got there with
+     * first is read rather than overwritten.
      */
     private fun loadIdentity(file: File): Identity {
-        RandomAccessFile(File(file.path + ".lock"), "rw").use { raf ->
-            val lock = raf.channel.lock()
-            try {
-                readIdentity(file)?.let { return it }
-                if (file.exists()) {
-                    Logger.w("identity: " + file.name + " does not hold a key; making a new one," +
-                            " so this device looks new to its peers' trust lists")
-                    file.delete()
-                }
-                val fresh = Noise.generatePrivate()
-                val tmp = File(file.path + "." + android.os.Process.myPid() + ".tmp")
-                try {
-                    FileOutputStream(tmp).use { out ->
-                        out.write((Crypto.toHex(fresh) + "\n").toByteArray(StandardCharsets.US_ASCII))
-                        out.flush()
-                        out.fd.sync()
-                    }
-                    java.nio.file.Files.move(tmp.toPath(), file.toPath())
-                } catch (e: FileAlreadyExistsException) {
-                    tmp.delete()
-                    readIdentity(file)?.let { return it }
-                    throw IOException(file.name + " appeared but does not hold a key", e)
-                } catch (e: IOException) {
-                    tmp.delete()
-                    Logger.w("identity: could not save " + file.name + " (" + e + "); the next start" +
-                            " makes another key")
-                }
-                val made = Identity(fresh)
-                Logger.i("identity: made a new identity key, device " + shortId(made.device))
-                return made
-            } finally {
-                lock.release()
-            }
+        return Files.locked(file) { readIdentity(file) ?: makeIdentity(file) }
+    }
+
+    /** A new key, saved to `file` whatever it held. */
+    private fun makeIdentity(file: File): Identity {
+        if (file.exists()) {
+            Logger.w("identity: " + file.name + " does not hold a key; making a new one," +
+                    " so this device looks new to its peers' trust lists")
         }
+        val fresh = Noise.generatePrivate()
+        try {
+            Files.atomicWrite(file) { out ->
+                out.write((Crypto.toHex(fresh) + "\n").toByteArray(StandardCharsets.US_ASCII))
+            }
+        } catch (e: IOException) {
+            Logger.w("identity: could not save " + file.name + " (" + e + "); the next start" +
+                    " makes another key")
+        }
+        val made = Identity(fresh)
+        Logger.i("identity: made a new identity key, device " + shortId(made.device))
+        return made
     }
 
     /** The key in `file`, or null when there is no file or it does not hold one. */
@@ -142,17 +123,20 @@ object Node {
     }
 
     /**
-     * The two file limits this node keeps, as HELLO declares them: set from the configuration like
+     * The size limits this node keeps, as HELLO declares them: set from the configuration like
      * [freeze], because a connection builds its HELLO with no configuration in hand.
      */
+    @Volatile internal var maxText: Long = 0
+        private set
     @Volatile internal var maxFile: Long = 0
         private set
     @Volatile internal var maxFileLocal: Long = 0
         private set
 
-    internal fun setFileLimits(internet: Long, lan: Long) {
-        maxFile = internet
-        maxFileLocal = lan
+    internal fun setLimits(cfg: Config) {
+        maxText = cfg.maxBytes.toLong()
+        maxFile = cfg.maxFileBytes
+        maxFileLocal = cfg.maxFileBytesLocal
     }
 
     /**

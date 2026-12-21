@@ -16,16 +16,22 @@ Importing clipsync.py is not an option for a settings window: it configures logg
 service's own log file and registers a clipboard format on load, so merely opening the settings
 would start writing to the running service's log.
 
-**This module must stay free of side effects.** No logging setup, no ctypes calls, no sockets, no
-directories created; nothing but constants, functions and one class. Two processes import it.
+**Importing this module must stay free of side effects.** No logging setup, no sockets, no
+directories created, no named objects opened; nothing but constants, functions and classes. Two
+processes import it.
 
 The check_* functions mirror Config.kt's on the Android side one for one, including the wording of
 the messages: the same rule explained two different ways is the same bug reported twice. They return
 None when the value is good and a short lower-case phrase when it is not, so a caller can write
 "port: " + problem.
 """
+import contextlib
+import ctypes
+from ctypes import wintypes as wt
+import glob
 import ipaddress
 import json
+import msvcrt
 import os
 import re
 import subprocess
@@ -52,13 +58,14 @@ DATA_DIR = os.path.join(ROOT, "data") if PACKAGED else CODE_DIR
 SERVICE_FLAG = "--service"
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 # This installation's identity: an X25519 private key as 64 hex digits, created by clipsync_node on
-# first need and never sent anywhere. Secret, so it is locked down like config.json (see lock_down).
+# first need and never sent anywhere. Secret, so it is written like config.json (see write_private).
 IDENTITY_PATH = os.path.join(DATA_DIR, "identity.key")
 # Which devices have connected with which key (clipsync_trust). Holds key ids, not keys, so it is not
 # secret.
 TRUST_PATH = os.path.join(DATA_DIR, "trust.json")
 LOG_PATH = os.path.join(DATA_DIR, "clipsync.log")
-# Written by install.ps1 and read by uninstall.ps1; the settings window renames firewall rules in it.
+# Written by install.ps1 and read by uninstall.ps1; the settings window renames firewall rules in it,
+# and write_private takes the service's account from it.
 STATE_PATH = os.path.join(DATA_DIR, "install-state.json")
 
 # Chunk size for file transfer. It lives here because Cfg.max_frame is derived from it; clipsync.py
@@ -312,11 +319,11 @@ def schedule_from_raw(raw: dict) -> Schedule:
     )
 
 
-def schedule_to_raw(s: Schedule, rotate: bool) -> dict:
-    """The schedule as the fields config.json holds."""
+def schedule_to_raw(s: Schedule) -> dict:
+    """The schedule as the fields config.json holds. Not `psk_rotate`, which is the user's switch and
+    may have been changed in the file since the service read it."""
     return {
         "psk": s.psk,
-        "psk_rotate": rotate,
         "psk_next": s.next,
         "psk_old": s.old,
         "psk_since": s.since,
@@ -350,7 +357,7 @@ def read_config(path: str = CONFIG_PATH) -> dict:
     """
     raw = dict(DEFAULTS)
     try:
-        with open(path, encoding="utf-8-sig") as f:
+        with _retry_denied(open, path, encoding="utf-8-sig") as f:
             stored = json.load(f)
     except FileNotFoundError:
         stored = {}
@@ -367,16 +374,30 @@ def read_config(path: str = CONFIG_PATH) -> dict:
 # wrong about a file whose cost is permanent.
 
 
-def save_schedule(sched: Schedule, rotate: bool, path: str = CONFIG_PATH) -> None:
+class KeyReplaced(Exception):
+    """The key in the file is not the one a new schedule was computed from."""
+
+
+def save_schedule(sched: Schedule, computed_from: str, path: str = CONFIG_PATH) -> str:
     """Write a new key schedule, leaving every other setting alone.
 
     The equivalent of Config.save() on Android. The PSK field itself changes when a promotion swaps
     the key, so it is included. Does NOT raise on a missing file; every field has a default.
+
+    `computed_from` is the key the caller was on when it worked the schedule out. Between Apply in the
+    settings window and the restart that follows, the service still holds the key that Apply has just
+    replaced, and a rotation computed from it would write that key back.
+
+    :raises KeyReplaced: when the file holds another key, in which case nothing is written
+    :return: as write_config
     """
-    write_config(schedule_to_raw(sched, rotate), path)
+    def check(stored: dict):
+        if schedule_from_raw(stored).psk != computed_from:
+            raise KeyReplaced("the stored key was changed by another program")
+    return write_config(schedule_to_raw(sched), path, check)
 
 
-def write_config(values: dict, path: str = CONFIG_PATH) -> None:
+def write_config(values: dict, path: str = CONFIG_PATH, check=None) -> str:
     """
     Write some settings, keeping the rest of the file as it is.
 
@@ -388,22 +409,137 @@ def write_config(values: dict, path: str = CONFIG_PATH) -> None:
     given caller remembers to do; an invariant kept by one function is kept, an invariant kept by
     every caller is kept only until the next caller.
 
-    Written to a temporary file in the same directory and moved into place, so a crash halfway
-    through leaves the old config rather than half of the new one. Whole-file rewrite rather than an
-    in-place edit because there is nothing that needs preserving beyond the values themselves; key
-    documentation lives in configurator.py, not in this file.
+    Whole-file rewrite rather than an in-place edit because there is nothing that needs preserving
+    beyond the values themselves; key documentation lives in configurator.py, not in this file.
+
+    :param check: called with the settings as they are in the file, under the lock and before anything
+                  is written; what it raises goes to the caller and leaves the file alone
+    :return: "" or why the file could not be locked down, as write_private
+    :raises OSError: when the file cannot be read or written
+    :raises ValueError: when the file there is not valid JSON
     """
-    merged = read_config(path)
-    merged.update(values)
-    values = merged
-    ordered = {k: values[k] for k in KEY_ORDER if k in values}
-    ordered.update({k: v for k, v in values.items() if k not in ordered})   # nothing silently lost
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(ordered, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    os.replace(tmp, path)
+    with _exclusive(path):
+        # A writer ended before its replace leaves its temporary file, keys included. Whoever holds the
+        # lock is the only writer, so none of these belongs to a write under way.
+        for left in glob.glob(glob.escape(path) + ".*.tmp"):
+            with contextlib.suppress(OSError):
+                os.remove(left)
+        merged = read_config(path)
+        if check is not None:
+            check(merged)
+        merged.update(values)
+        ordered = {k: merged[k] for k in KEY_ORDER if k in merged}
+        ordered.update({k: v for k, v in merged.items() if k not in ordered})   # nothing silently lost
+        return write_private(path, json.dumps(ordered, indent=2, ensure_ascii=False) + "\n")
+
+
+# How long a writer waits for the other process to finish its own write, which takes a fraction of a
+# second.
+LOCK_TIMEOUT_S = 5.0
+
+
+@contextlib.contextmanager
+def _exclusive(path: str):
+    """
+    Hold the lock on `path`, so that the settings window and the service take turns at reading,
+    merging and replacing it. Without that, an Apply during a rotation could write back the schedule
+    as it was before the rotation.
+
+    The lock is on a file beside it, because every write puts a new file in the place of `path`. That
+    file stays: deleting it would let one process lock the deleted file and another its successor.
+    Windows releases the lock of a process that dies.
+
+    :raises TimeoutError: when the other process keeps the lock for LOCK_TIMEOUT_S
+    """
+    deadline = time.monotonic() + LOCK_TIMEOUT_S
+    fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT)
+    try:
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("{} is in use by another process".format(os.path.basename(path)))
+                time.sleep(0.02)
+        try:
+            yield
+        finally:
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(fd)
+
+
+def write_private(path: str, text: str, replace: bool = True) -> str:
+    """
+    Write a file that only SYSTEM, Administrators, this account and the service's account can open.
+
+    Written to a temporary file in the same directory and moved into place, so a crash halfway
+    through leaves the old file rather than half of the new one. The temporary file carries this
+    process's id, so two processes never share one.
+
+    The protection goes on while the temporary file is still empty, so the contents never sit under
+    the folder's inherited ACL, and it has to go on with every write: each one makes a new file, which
+    starts out with the folder's inheritable entries, and the move into place keeps them, because on
+    NTFS "when you move a file or folder, the ACL is also moved and is not changed in any way"
+    (https://learn.microsoft.com/en-us/troubleshoot/windows-client/windows-security/permissions-on-copying-moving-files).
+
+    :param replace: False to leave a file that is already there alone and raise FileExistsError
+    :return: "" when the file is locked down, otherwise the reason it is not. The write goes ahead
+             either way: a readable file is a working file, and refusing to save a key because an ACL
+             could not be tightened would trade a real problem for a theoretical one.
+    """
+    tmp = "{}.{}.tmp".format(path, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            problem = _protect(tmp)
+            f.write(text)
+        _retry_denied(os.replace if replace else os.rename, tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+    return problem
+
+
+def _retry_denied(action, *args, **kwargs):
+    """
+    Call a file operation, trying again for a moment while Windows denies it. A file that is open
+    cannot be replaced, and one that is being replaced cannot be opened, so the settings window and
+    the service each get in the way of the other for an instant.
+    """
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            return action(*args, **kwargs)
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
+def install_state() -> dict:
+    """
+    install-state.json as install.ps1 and the settings window keep it.
+
+    utf-8-sig, not utf-8, and this is a necessity rather than a precaution. install.ps1 writes this
+    file with `Set-Content -Encoding UTF8`, and in Windows PowerShell 5.1, the PowerShell that ships
+    with Windows and the one a double-clicked .ps1 gets, "any Unicode encoding, except UTF7, always
+    creates a BOM"; `utf8NoBOM` does not exist before PowerShell 6
+    (https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding).
+    So the first character is U+FEFF, which plain utf-8 would hand to json.load as a syntax error.
+    utf-8-sig reads the file with or without the mark; the settings window writes plain utf-8, which
+    both PowerShell scripts read back happily.
+
+    :raises OSError: when the file is missing or unreadable
+    :raises ValueError: when it does not hold a JSON object
+    """
+    with open(STATE_PATH, encoding="utf-8-sig") as f:
+        state = json.load(f)
+    if not isinstance(state, dict):
+        raise ValueError("install-state.json does not hold an object")
+    return state
 
 
 # ----------------------------------------------------------------------------- locking a file down
@@ -411,8 +547,10 @@ def write_config(values: dict, path: str = CONFIG_PATH) -> None:
 # created under %LOCALAPPDATA% or Program Files inherits an ACL that lets every account on the PC
 # read it. SYSTEM is kept because services and backup software expect it, and Administrators because
 # an administrator can take ownership anyway and pretending otherwise only makes the file hard to
-# repair. The caller names the other accounts: the one the service runs as, which cannot start
-# without reading these files, and the one writing them, which has to read them back.
+# repair. The other accounts are the one the service runs as, which cannot start without reading these
+# files, and the one writing them, which has to read them back. The two are one account except when the
+# settings window runs elevated as another administrator, so the service's account comes from
+# install-state.json, where install.ps1 records it as `for_user`.
 #
 # icacls rather than Get-Acl/Set-Acl, run directly rather than through PowerShell. Three reasons,
 # and the first is the one that matters here:
@@ -453,12 +591,32 @@ def current_account() -> str:
     return "{}\\{}".format(domain, user) if domain and user else user
 
 
+def _protect(path: str) -> str:
+    """Lock `path` down to SYSTEM, Administrators, this account and the one the service runs as.
+    Returns what lock_down does."""
+    me = current_account()
+    if not me:
+        return "cannot tell which account this is"
+    accounts = [me]
+    try:
+        owner = str(install_state().get("for_user") or "")
+    except (OSError, ValueError):
+        owner = ""                  # not installed by install.ps1: the service runs as this account
+    if owner and owner.lower() != me.lower():
+        accounts.append(owner)
+    problem = lock_down(path, accounts)
+    if problem and len(accounts) > 1:
+        # A recorded account that has since been renamed or removed fails the whole call, which would
+        # leave the file readable by everyone; this account alone still locks it down.
+        lock_down(path, [me])
+    return problem
+
+
 def lock_down(path: str, accounts) -> str:
     """
     Let only SYSTEM, Administrators and `accounts` open `path`.
 
-    :return: "" when it worked, otherwise icacls's reason. Never raises: a readable file is a working
-             file, so the caller reports the reason rather than failing over it.
+    :return: "" when it worked, otherwise icacls's reason. Never raises.
     """
     args = ["icacls", path, "/inheritancelevel:r",
             "/grant:r", _SID_SYSTEM + ":(F)", "/grant:r", _SID_ADMINISTRATORS + ":(F)"]
@@ -474,6 +632,86 @@ def lock_down(path: str, accounts) -> str:
     # icacls writes its failures to stderr and still prints a summary on stdout, so both are worth
     # looking at before giving up on a message.
     return (result.stderr or result.stdout).strip() or "icacls failed"
+
+
+# ----------------------------------------------------------------------------- asking the service to leave
+# The service waits on this event, says goodbye to its peers and exits; whoever wants it gone (the
+# settings window, install.ps1, uninstall.ps1) sets the event first and ends the process by force only
+# when it has not left shortly afterwards. A forced end runs no code in the service, so its peers
+# would learn of it from a timeout.
+#
+# `Global\`, because the installer may be elevated from another account's session, and only one service
+# runs on a PC, so one name is enough.
+STOP_EVENT = "Global\\ClipSyncStop"
+# Full access for SYSTEM, Administrators and the account that created the event. Without a descriptor
+# an event gets the default one of its creator's token, which is sure to name only that account and
+# SYSTEM. That covers the same user's settings window and elevated scripts, but not an administrator
+# who typed a password over a standard user's shoulder, which is how install.ps1 is meant to be run
+# there. No integrity label is needed: an unlabelled object counts as medium, which is the level the
+# least privileged caller, the settings window, runs at.
+_STOP_EVENT_SDDL = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)"
+
+_EVENT_MODIFY_STATE = 0x0002
+_INFINITE = 0xFFFFFFFF
+
+
+class _SecurityAttributes(ctypes.Structure):
+    _fields_ = [("nLength", wt.DWORD), ("lpSecurityDescriptor", wt.LPVOID), ("bInheritHandle", wt.BOOL)]
+
+
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel32.CreateEventW.restype = wt.HANDLE
+_kernel32.CreateEventW.argtypes = [ctypes.POINTER(_SecurityAttributes), wt.BOOL, wt.BOOL, wt.LPCWSTR]
+_kernel32.OpenEventW.restype = wt.HANDLE
+_kernel32.OpenEventW.argtypes = [wt.DWORD, wt.BOOL, wt.LPCWSTR]
+_kernel32.SetEvent.argtypes = [wt.HANDLE]
+_kernel32.ResetEvent.argtypes = [wt.HANDLE]
+_kernel32.CloseHandle.argtypes = [wt.HANDLE]
+_kernel32.LocalFree.argtypes = [wt.LPVOID]
+_kernel32.WaitForSingleObject.restype = wt.DWORD
+_kernel32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+
+
+def create_stop_event():
+    """
+    Create STOP_EVENT, for the service. Returns its handle, to pass to wait_handle and to keep for the
+    life of the process, because the scripts take the name being gone as the service being gone. None
+    when Windows refuses, in which case the service can only be ended by force.
+    """
+    convert = ctypes.WinDLL("advapi32").ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = [wt.LPCWSTR, wt.DWORD, ctypes.POINTER(wt.LPVOID), wt.LPVOID]
+    descriptor = wt.LPVOID()
+    if not convert(_STOP_EVENT_SDDL, 1, ctypes.byref(descriptor), None):    # 1 = SDDL_REVISION_1
+        return None
+    try:
+        attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
+        handle = _kernel32.CreateEventW(ctypes.byref(attributes), True, False, STOP_EVENT)
+    finally:
+        _kernel32.LocalFree(descriptor)
+    if handle:
+        # The name can outlive the service that was asked to leave for as long as somebody else holds
+        # it open, and then this is that same event, still set.
+        _kernel32.ResetEvent(handle)
+    return handle
+
+
+def wait_handle(handle, timeout_s: float | None = None) -> bool:
+    """Block until `handle`, an event or a process, is signalled. False when `timeout_s` runs out
+    first (None waits for ever), and at once when `handle` is None."""
+    timeout = _INFINITE if timeout_s is None else max(0, int(timeout_s * 1000))
+    return bool(handle) and _kernel32.WaitForSingleObject(handle, timeout) == 0      # WAIT_OBJECT_0
+
+
+def signal_stop() -> bool:
+    """Ask the running service to leave. False when it cannot be asked: none is running, or it has no
+    such event, or this account may not set it."""
+    handle = _kernel32.OpenEventW(_EVENT_MODIFY_STATE, False, STOP_EVENT)
+    if not handle:
+        return False
+    try:
+        return bool(_kernel32.SetEvent(handle))
+    finally:
+        _kernel32.CloseHandle(handle)
 
 
 # ----------------------------------------------------------------------------- field checks
@@ -715,7 +953,6 @@ class Cfg:
         self.peers = as_list(raw["peers"]) if self.direct else []
         # Always read, switch or no switch: it is what the node knows itself by, and that stays true
         # whether or not it is dialling anyone.
-        self.own_addresses = as_list(raw["own_addresses"])
         self.own = own_set(raw)
         self.start_delay = int(raw["start_delay"])
         self.relay_opt_out = as_bool(raw.get("relay_opt_out", False))

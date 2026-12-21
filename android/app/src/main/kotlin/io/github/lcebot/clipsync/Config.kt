@@ -222,8 +222,8 @@ class Config private constructor(p: Properties) {
             v.setProperty("psk_agreed", "0")
         }
 
-        /** The schedule as the fields a configuration file holds, for [save]. */
-        internal fun store(s: Keys.Schedule, rotate: Boolean): Properties {
+        /** The schedule as the fields a configuration file holds, for [saveIf]. */
+        internal fun store(s: Keys.Schedule): Properties {
             val v = Properties()
             v.setProperty("psk", s.psk)
             v.setProperty("psk_next", s.next)
@@ -231,7 +231,6 @@ class Config private constructor(p: Properties) {
             v.setProperty("psk_since", s.since.toString())
             v.setProperty("psk_retire", s.retireAt.toString())
             v.setProperty("psk_agreed", s.agreedAt.toString())
-            v.setProperty("psk_rotate", rotate.toString())
             return v
         }
 
@@ -275,7 +274,7 @@ class Config private constructor(p: Properties) {
          * It has to be invalidated across processes, not just within one: the UI is in the main
          * process and `SyncService` is in `:sync`, and both write this file. That is why the
          * stamp is taken from the file rather than from a flag, because a write by the other process
-         * moves the mtime, which is all this needs to see. [save] additionally clears it outright,
+         * moves the mtime, which is all a reader needs to see. [save] additionally clears it outright,
          * because a write and the read that follows it can land inside the same mtime tick.
          */
         private var cached: Properties? = null
@@ -308,7 +307,7 @@ class Config private constructor(p: Properties) {
             }
         }
 
-        /** Forget the cached parse. Called after every write, from whichever process performed it. */
+        /** Forget this process's cached parse. [save] calls it on both sides of its write. */
         private fun invalidate() {
             synchronized(classLock) {
                 cached = null
@@ -419,8 +418,18 @@ class Config private constructor(p: Properties) {
             if (problem != null) throw ConfigRefused(key, problem)
         }
 
+        /** Validates, then writes files/clipsync.conf. Returns the parsed config. See [saveIf]. */
+        @Throws(IOException::class)
+        fun save(ctx: Context, values: Properties): Config = checkNotNull(saveIf(ctx, values) { true })
+
         /**
-         * Validates, then writes files/clipsync.conf. Returns the parsed config.
+         * [save], if what is stored still is what the caller decided on: `still` looks at the stored
+         * values, and nothing is written when it says no.
+         *
+         * Read, ask, merge and replace are one step under [Files.locked], because the settings screen and
+         * the service both save and each keeps the other's values by merging over what it has read.
+         * The read is a fresh one: the cache tells a change by stamp and length, and a rotation in the
+         * other process can leave both as they were.
          *
          * Atomically, through [Files.atomicWrite]: this file carries the PSK, it is rewritten
          * every time a peer reports a key schedule, and a process killed halfway through an in-place
@@ -428,13 +437,18 @@ class Config private constructor(p: Properties) {
          * config" and which survives every restart, so the only way out is to pair every device again.
          */
         @Throws(IOException::class)
-        fun save(ctx: Context, values: Properties): Config {
-            val p = raw(ctx)
-            for (k in values.stringPropertyNames()) p.setProperty(k, jtrim(values.getProperty(k)))
-            val c = from(p)                       // throws before anything is written
-            Files.atomicWrite(File(ctx.filesDir, FILE)) { out -> p.store(out, "written by ClipSync MainActivity") }
-            invalidate()       // the next raw() must see what was just written, mtime tick or not
-            return c
+        internal fun saveIf(ctx: Context, values: Properties, still: (Properties) -> Boolean): Config? {
+            val file = File(ctx.filesDir, FILE)
+            return Files.locked(file) {
+                invalidate()
+                val p = raw(ctx)
+                if (!still(p)) return@locked null
+                for (k in values.stringPropertyNames()) p.setProperty(k, jtrim(values.getProperty(k)))
+                val c = from(p)                       // throws before anything is written
+                Files.atomicWrite(file) { out -> p.store(out, "written by ClipSync MainActivity") }
+                invalidate()       // the next raw() must see what was just written, mtime tick or not
+                c
+            }
         }
 
         // ------------------------------------------------------------------ field checks (null = ok)

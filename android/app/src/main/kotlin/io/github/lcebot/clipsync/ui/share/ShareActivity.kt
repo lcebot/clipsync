@@ -49,8 +49,7 @@ class ShareActivity : ComponentActivity() {
         // background ends this activity as much as one finishing in view.
         lifecycleScope.launch {
             ShareJob.state.collect { ui ->
-                if (ShareJob.id != mine || (ui == null && !isFinishing)) finish()
-                else if (ShareJob.background && ui.done()) finish()
+                if (ShareJob.id != mine || (ShareJob.background && ui.done())) finish()
             }
         }
 
@@ -58,19 +57,15 @@ class ShareActivity : ComponentActivity() {
             ClipSyncTheme {
                 ShareSheet(
                     onAnswer = ShareJob::answer,
-                    onBackground = {
-                        ShareJob.background = true
-                        moveTaskToBack(true)
-                    },
+                    onCancel = ShareJob::cancel,
+                    onBackground = ::leave,
                     onClosed = {
                         // A copy under way carries on behind; closing anything before it is a no.
-                        when (ShareJob.state.value) {
-                            is ShareJob.Ui.Copying -> {
-                                ShareJob.background = true
-                                moveTaskToBack(true)
-                            }
-                            is ShareJob.Ui.Reading, is ShareJob.Ui.OverLimit, is ShareJob.Ui.SomeOver -> ShareJob.cancel()
-                            else -> finish()
+                        val ui = ShareJob.state.value
+                        if (ShareJob.id != mine || ui is ShareJob.Ui.Copying || ui.done()) leave()
+                        else {
+                            ShareJob.cancel()
+                            finish()
                         }
                     },
                 )
@@ -81,6 +76,19 @@ class ShareActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putLong(KEY_ID, mine)
+    }
+
+    /**
+     * Leaves the copy to carry on behind the app it came from, or finishes when it has ended. A newer
+     * share can start while this sheet slides away, and that one is not this activity's to touch.
+     */
+    private fun leave() {
+        if (ShareJob.id != mine || ShareJob.state.value.done()) {
+            finish()
+            return
+        }
+        ShareJob.background = true
+        moveTaskToBack(true)
     }
 
     private companion object {
@@ -104,5 +112,8 @@ class ShareActivity : ComponentActivity() {
 }
 
 /** Nothing more will happen: the copy ended one way or another, or there is none. */
-internal fun ShareJob.Ui?.done(): Boolean =
-    this == null || this is ShareJob.Ui.Copied || this is ShareJob.Ui.Local || this is ShareJob.Ui.Unreadable
+internal fun ShareJob.Ui?.done(): Boolean = when (this) {
+    null, is ShareJob.Ui.Copied, is ShareJob.Ui.Local, is ShareJob.Ui.Unreadable -> true
+    is ShareJob.Ui.Copying -> stopped
+    is ShareJob.Ui.Reading, is ShareJob.Ui.OverLimit, is ShareJob.Ui.SomeOver -> false
+}

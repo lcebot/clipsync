@@ -129,12 +129,6 @@ object Mdns {
         }
     }
 
-    /** One address of one advertised service. */
-    class Candidate internal constructor(
-        val addr: InetSocketAddress,
-        val name: String,
-    )
-
     /**
      * One advertised service: a peer, and every address it can be reached at.
      *

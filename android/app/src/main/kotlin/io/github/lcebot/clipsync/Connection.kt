@@ -18,16 +18,14 @@ import java.net.SocketAddress
 import java.net.SocketException
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.Callable
-import java.util.concurrent.CompletionService
+import java.util.Locale
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
-import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 import org.json.JSONObject
 
@@ -40,6 +38,28 @@ import org.json.JSONObject
  * ChaCha20-Poly1305 ciphertext under a counter nonce ([Crypto.Sealer], [Crypto.Opener]).
  */
 class Connection : AutoCloseable {
+    /**
+     * Which path a session came up on. A data connection has its control connection's, because it
+     * goes to the same place. Its string form is what the log and the status show.
+     */
+    enum class Via {
+        /** A listed address this device dialled. */
+        DIRECT,
+        /** The peer dialled us. */
+        INBOUND,
+        /** An instance local discovery found. */
+        MDNS,
+        /** A pairing channel, on either end. */
+        PAIR;
+
+        override fun toString(): String = name.lowercase(Locale.ROOT)
+    }
+
+    /**
+     * The connected socket a session opens on, how it came up, and what to call the far end until
+     * its HELLO gives a name.
+     */
+    private class Route(val socket: Socket, val via: Via, val peer: String)
 
     companion object {
         // ---- frame types, grouped by purpose.
@@ -241,7 +261,7 @@ class Connection : AutoCloseable {
             val keying = dialling(cfg)
             return closingOnFailure(connectDirect(peer, cfg.port, net)) { s ->
                 Connection(keying, PROLOGUE_LINK, Node.identity(ctx), cfg.maxFrame(), cfg.port,
-                    arrayOf<Any?>(s, "direct", peer), ctx, net)
+                    Route(s, Via.DIRECT, peer), ctx, net)
             }
         }
 
@@ -277,11 +297,15 @@ class Connection : AutoCloseable {
          */
         internal fun accept(ctx: Context, cfg: Config, trust: TrustList, s: Socket, net: Network?): Connection {
             if (cfg.keys.accepted().isEmpty()) throw IOException("no usable key to authenticate with")
-            val ra: SocketAddress? = s.remoteSocketAddress
             return Connection(Keying.AcceptAny { remoteStatic -> trust.candidates(cfg.keys, remoteStatic) },
                 PROLOGUE_LINK, Node.identity(ctx), cfg.maxFrame(), cfg.port,
-                arrayOf<Any?>(s, "inbound", ra.toString()
-                    .replaceFirst(Regex("^[^/]*/"), "")), ctx, net)
+                Route(s, Via.INBOUND, callerOf(s)), ctx, net)
+        }
+
+        /** The address of an accepted socket's far end, without the host name Java may put before it. */
+        private fun callerOf(s: Socket): String {
+            val ra: SocketAddress? = s.remoteSocketAddress
+            return ra.toString().replaceFirst(Regex("^[^/]*/"), "")
         }
 
         /**
@@ -300,15 +324,12 @@ class Connection : AutoCloseable {
          * @param net the active network, used to rank addresses by whether they are on-link
          */
         fun toInstance(ctx: Context, cfg: Config, inst: Mdns.Instance, net: Network?): Connection {
-            val found = ArrayList<Mdns.Candidate>()
-            for (a in inst.addrs) found.add(Mdns.Candidate(a, inst.name))
-            if (found.isEmpty()) throw IOException("mdns: " + inst.name + " advertised no usable address")
-            val cands = OnLink.sort(ctx, net, found) { it.addr.address }
+            if (inst.addrs.isEmpty()) throw IOException("mdns: " + inst.name + " advertised no usable address")
+            val addrs = OnLink.sort(ctx, net, inst.addrs) { it.address }
             val keying = dialling(cfg)
-            val w = race(cands, MDNS_CONNECT_TIMEOUT_MS, net)
-            return closingOnFailure(w.s) { s ->
+            return closingOnFailure(race(addrs, MDNS_CONNECT_TIMEOUT_MS, net)) { s ->
                 Connection(keying, PROLOGUE_LINK, Node.identity(ctx), cfg.maxFrame(), cfg.port,
-                    arrayOf<Any?>(s, "mdns", inst.name), ctx, net)
+                    Route(s, Via.MDNS, inst.name), ctx, net)
             }
         }
 
@@ -327,7 +348,7 @@ class Connection : AutoCloseable {
                 control.network)
             return closingOnFailure(s) {
                 val c = Connection(dialling(cfg), PROLOGUE_LINK, control.me, cfg.maxFrame(), cfg.port,
-                    arrayOf<Any?>(s, control.via, "data"), null, control.network)
+                    Route(s, control.via, "data"), null, control.network)
                 // The handshake is over once its third message is out: the peer sends no HELLO back,
                 // and its first frame waits on the file, a chunk read from wherever it lives, which
                 // is no reason to call it silent.
@@ -365,7 +386,7 @@ class Connection : AutoCloseable {
         fun pairTo(ctx: Context, s: Socket, key: (ByteArray) -> ByteArray, net: Network?): Connection {
             return closingOnFailure(s) {
                 val c = Connection(Keying.Dial(key), PROLOGUE_PAIR, Node.identity(ctx), PAIR_MAX_FRAME, 0,
-                    arrayOf<Any?>(s, "pair", s.remoteSocketAddress.toString()), null, net)
+                    Route(s, Via.PAIR, s.remoteSocketAddress.toString()), null, net)
                 // The provider's answer waits on a person reading a dialog (PairProvider.ASK_TIMEOUT_MS),
                 // so the short leash ends with the handshake.
                 c.setSoTimeout(READ_TIMEOUT_MS)
@@ -385,10 +406,8 @@ class Connection : AutoCloseable {
         }
 
         fun pairAccept(ctx: Context, s: Socket, key: (ByteArray) -> ByteArray): Connection {
-            val ra: SocketAddress? = s.remoteSocketAddress
             return Connection(Keying.AcceptOne(key), PROLOGUE_PAIR, Node.identity(ctx), PAIR_MAX_FRAME, 0,
-                arrayOf<Any?>(s, "pair", ra.toString().replaceFirst(Regex("^[^/]*/"), "")),
-                null, null)
+                Route(s, Via.PAIR, callerOf(s)), null, null)
         }
 
         /** Two short JSON frames is all a pairing channel ever carries. */
@@ -396,29 +415,24 @@ class Connection : AutoCloseable {
 
         /**
          * Resolve fresh every time, because the address behind a name can move, which is the whole point
-         * of a dynamic one; prefer IPv6, try each address. A literal is returned by getAllByName without a
-         * lookup, so an address entered directly costs nothing extra here.
+         * of a dynamic one; race its addresses, IPv6 first and the two families in turn, so a family
+         * that is announced here but does not work costs one stagger rather than a timeout per address.
+         * A literal is returned by getAllByName without a lookup, so an address entered directly costs
+         * nothing extra here.
          */
         private fun connectDirect(host: String, port: Int, net: Network?): Socket {
             // Resolved on the network too, when there is one: the default resolver can answer from a
             // different interface's DNS than the one the socket will use, which on a phone with Wi-Fi
             // and cellular both up is how a LAN name resolves to nothing.
             val all: Array<InetAddress> = if (net != null) net.getAllByName(host) else InetAddress.getAllByName(host)
-            val ordered = ArrayList<InetAddress>()
-            for (a in all) if (a is Inet6Address) ordered.add(a)
-            for (a in all) if (a !is Inet6Address) ordered.add(a)
-            var last: IOException? = null
-            for (a in ordered) {
-                try {
-                    return connectTo(InetSocketAddress(a, port), CONNECT_TIMEOUT_MS, net)
-                } catch (e: IOException) {
-                    last = e
-                }
+            val (v6, v4) = all.partition { it is Inet6Address }
+            val addrs = ArrayList<InetSocketAddress>()
+            for (i in 0 until Math.max(v6.size, v4.size)) {
+                if (i < v6.size) addrs.add(InetSocketAddress(v6[i], port))
+                if (i < v4.size) addrs.add(InetSocketAddress(v4[i], port))
             }
-            throw last ?: IOException("no address for $host")
+            return race(addrs, CONNECT_TIMEOUT_MS, net)
         }
-
-        private class Won(val s: Socket, val c: Mdns.Candidate)
 
         private val RACE_POOL: ExecutorService = Executors.newCachedThreadPool { r ->
             val t = Thread(r, "clipsync-race")
@@ -428,72 +442,45 @@ class Connection : AutoCloseable {
         private const val RACE_STAGGER_MS = 250
 
         /**
-         * Happy-Eyeballs style: start a connect to each candidate in order, [RACE_STAGGER_MS]
-         * apart, return the first that succeeds and close the rest. Total bound is roughly the stagger
-         * times n, plus the timeout.
+         * Happy-Eyeballs style: start a connect to each address in order, [RACE_STAGGER_MS]
+         * apart, return the first that succeeds and close the rest. The addresses are several routes
+         * to one peer, never several peers.
+         *
+         * One deadline for the whole race, not one per address, so the total wait stays near the
+         * stagger times n plus the timeout: a deadline each would add up, and eight adapters on one PC
+         * would block the dialler thread for most of a minute for a peer that is simply not there.
          */
-        private fun race(cands: List<Mdns.Candidate>, timeoutMs: Int, net: Network?): Won {
-            val cs: CompletionService<Won> = ExecutorCompletionService(RACE_POOL)
-            val futures = ArrayList<Future<Won>>()
-            val errors = ArrayList<String>()
-            val finished = AtomicBoolean(false)
-            var won: Won? = null
-            try {
-                for (i in 0 until cands.size) {
-                    val c = cands[i]
-                    val startAt = System.currentTimeMillis() + i.toLong() * RACE_STAGGER_MS
-                    futures.add(cs.submit(Callable<Won> {
-                        val d = startAt - System.currentTimeMillis()
-                        if (d > 0) Thread.sleep(d)
-                        if (finished.get()) throw IOException("race already won")
-                        val s = connectTo(c.addr, timeoutMs, net)
-                        if (finished.get()) {           // late winner: don't leave a half-open client on the server
-                            s.close()
-                            throw IOException("race already won")
-                        }
-                        Won(s, c)
-                    }))
-                }
-                // One deadline for the whole race, not one per candidate: polling with a fresh full
-                // timeout on every iteration would let the total wait grow with the number of
-                // candidates instead of staying near the bound above (stagger times n, plus the
-                // timeout): eight adapters on one PC would be forty-eight seconds with the dialler
-                // thread blocked throughout, for a peer that is simply not there.
-                val until = System.currentTimeMillis() +
-                    RACE_STAGGER_MS.toLong() * cands.size + timeoutMs + 1000
-                var done = 0
-                while (done < cands.size && won == null) {
-                    val left = until - System.currentTimeMillis()
-                    if (left <= 0) break
-                    val f = cs.poll(left, TimeUnit.MILLISECONDS) ?: break
+        private fun race(addrs: List<InetSocketAddress>, timeoutMs: Int, net: Network?): Socket {
+            if (addrs.isEmpty()) throw IOException("no address to connect to")
+            if (addrs.size == 1) return connectTo(addrs[0], timeoutMs, net)
+            val first = CompletableFuture<Socket>()
+            val trying = AtomicInteger(addrs.size)
+            for ((i, addr) in addrs.withIndex()) {
+                RACE_POOL.execute {
                     try {
-                        won = f.get()
-                    } catch (e: ExecutionException) {
-                        val cause = e.cause
-                        errors.add((if (cause != null) cause.message else e).toString())
-                    }
-                    done++
-                }
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-            } finally {
-                finished.set(true)
-                for (f in futures) {
-                    if (won != null && f.isDone && !f.isCancelled) {
-                        try {
-                            val other = f.get()
-                            if (other !== won) other.s.close()
-                        } catch (ignored: Exception) {
+                        Thread.sleep(i.toLong() * RACE_STAGGER_MS)
+                        if (!first.isDone) {
+                            val s = connectTo(addr, timeoutMs, net)
+                            // Late: don't leave a half-open client on the peer.
+                            if (!first.complete(s)) s.close()
                         }
-                    } else {
-                        f.cancel(true)
+                    } catch (e: Exception) {
+                        // The last failure ends the race, and is the one reported.
+                        if (trying.decrementAndGet() == 0) first.completeExceptionally(e)
                     }
                 }
             }
-            if (won == null) {
-                throw IOException(if (errors.isEmpty()) "no candidate answered" else errors[errors.size - 1])
+            try {
+                return first.get(RACE_STAGGER_MS.toLong() * addrs.size + timeoutMs + 1000, TimeUnit.MILLISECONDS)
+            } catch (e: ExecutionException) {
+                val cause = e.cause
+                throw cause as? IOException ?: IOException(cause.toString(), cause)
+            } catch (e: Exception) {             // out of time, or interrupted
+                if (e is InterruptedException) Thread.currentThread().interrupt()
+                // An address that won in the instant this gave up has nobody else to close it.
+                if (!first.completeExceptionally(e)) first.thenAccept { s -> s.close() }
+                throw IOException("no address answered", e)
             }
-            return won
         }
 
         /**
@@ -567,8 +554,8 @@ class Connection : AutoCloseable {
     val peerDevice: String
     private val sendLock = Any()
 
-    /** "direct", "mdns" or "inbound": which path this session came up on (for logs and the UI). */
-    val via: String
+    /** Which path this session came up on (for logs and the UI). */
+    val via: Via
 
     /**
      * True when the peer opened this connection, not us.
@@ -638,9 +625,15 @@ class Connection : AutoCloseable {
     /** `mains` | `high` | `medium` | `low`. */
     var peerBattery: String = "medium"
 
-    /** The file limits the peer keeps for itself, from its HELLO; 0 when it did not say. */
+    /** The file limits the peer keeps for itself, from its HELLO; 0 before that. */
     var peerMaxFile: Long = 0
     var peerMaxFileLocal: Long = 0
+
+    /**
+     * The largest text the peer takes, in bytes, from its HELLO; 0 before that. Its frame
+     * limit follows from the same setting, so a larger text sent anyway would cost the link.
+     */
+    var peerMaxText: Long = 0
 
     /**
      * Where the peer listens, from its HELLO; the port of [remote] until it says.
@@ -668,7 +661,7 @@ class Connection : AutoCloseable {
     /**
      * Our half of a pairing declaration: who is asking, and nothing that only a configured node has.
      *
-     * Deliberately not [sendHello]: that one carries a session, a sequence cursor and the
+     * Deliberately not [sendHello]: that one carries a session, the version of a clip and the
      * capability flags of a peer, none of which a device without a key has any business claiming,
      * and the session is what the self-check and the dedup map key on, so an unpaired device
      * offering one would be enrolling itself into machinery it is not part of yet.
@@ -707,8 +700,7 @@ class Connection : AutoCloseable {
      * Separate from [readHello] because the two ends do them in opposite orders, and
      * the order is not a detail: the dialler declares first because it has nothing to wait for,
      * and the accepter answers, which means an accepted connection knows who the peer is
-     * *before* it has to say anything, and can therefore send a sequence cursor that is
-     * actually about that peer rather than a zero.
+     * *before* it has to say anything.
      */
     fun sendHello(ctx: Context, clipTs: Long, clipSha: String?) {
         // Values, not a Context: Hello is the semantic layer and knows nothing about Android. The
@@ -718,7 +710,7 @@ class Connection : AutoCloseable {
         val election = Node.election(ctx)
         val mine = Hello.control(Node.session(), me.device, Node.name(), election.type,
             election.persistent, Node.battery(ctx), clipTs, clipSha, lanPeer, listenPort,
-            Node.maxFile, Node.maxFileLocal)
+            Node.maxText, Node.maxFile, Node.maxFileLocal)
         // Once per process, and here rather than at start-up because this is the only place a real
         // outgoing declaration exists: the thing being checked is what control() built, not a
         // reconstruction of it. See Hello.auditSent.
@@ -760,6 +752,7 @@ class Connection : AutoCloseable {
         // have, which is the right number on a connection we opened.
         if (theirs.has(Hello.K_PORT)) peerPort = theirs.port
         peerDataOut = theirs.dataOut
+        peerMaxText = theirs.maxText
         peerMaxFile = theirs.maxFile
         peerMaxFileLocal = theirs.maxFileLocal
         if (!theirs.name.isEmpty()) peerLabel = theirs.name
@@ -856,7 +849,7 @@ class Connection : AutoCloseable {
      */
     private constructor(
         keying: Keying, prologue: ByteArray, me: Node.Identity, maxFrame: Int, listenPort: Int,
-        r: Array<Any?>, ctx: Context?, net: Network?,
+        route: Route, ctx: Context?, net: Network?,
     ) {
         this.maxFrame = maxFrame
         this.listenPort = listenPort
@@ -864,16 +857,16 @@ class Connection : AutoCloseable {
         this.inbound = keying !is Keying.Dial
         this.network = net
         this.handshakeDeadline = android.os.SystemClock.elapsedRealtime() + HANDSHAKE_TIMEOUT_MS
-        socket = r[0] as Socket
-        via = r[1] as String
+        socket = route.socket
+        via = route.via
         remote = socket.remoteSocketAddress as InetSocketAddress
         // The right answer for a connection we opened, and a placeholder for one we accepted until
         // its HELLO corrects it.
         peerPort = remote.port
-        peerName = r[2].toString()
+        peerName = route.peer
         peerLabel = peerName
         peer = "$peerName [$remote]"
-        lanPeer = "mdns" == via || OnLink.isPrivate(socket.inetAddress) ||
+        lanPeer = via == Via.MDNS || OnLink.isPrivate(socket.inetAddress) ||
                 (ctx != null && OnLink.isOnLink(ctx, net, socket.inetAddress))
         socket.setTcpNoDelay(true)
         // A hint to the kernel and nothing more: Android's default idle time before the first probe

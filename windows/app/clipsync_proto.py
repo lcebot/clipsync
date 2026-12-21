@@ -58,7 +58,7 @@ __all__ = [
     "T_PAIR_ASK", "T_PAIR_KEY",
     "T_RELAY_ASK", "T_RELAY_OK", "T_RELAY_NO",
     "T_PEERS",
-    "BYE_IDLE", "PROTOCOL_VERSION", "READ_TIMEOUT", "HANDSHAKE_TIMEOUT",
+    "BYE_IDLE", "PROTOCOL_VERSION", "READ_TIMEOUT", "HANDSHAKE_TIMEOUT", "HANDSHAKE_READ_TIMEOUT",
     "AuthError", "SecureChannel", "audit_hello_sent",
 ]
 
@@ -125,7 +125,7 @@ T_KEYS = 5
 #
 # Clock skew is corrected, not tolerated, because a device running 30 seconds fast would win every race it
 # should lose, so each node keeps a per-peer offset (see clock_offset below) and normalises an
-# incoming version into its own clock domain before comparing.  Ordering survives that because a
+# incoming version into its own clock domain before comparing, the `clip_ts` in a HELLO included.  Ordering survives that because a
 # common shift preserves order: every node reaches the same verdict in its own domain.  A forwarder
 # must re-normalise on the way out, because the next hop has no offset for the *origin*; it has no
 # connection to it, which is why the clip was forwarded at all.  Shifts compose, so the chain stays
@@ -137,10 +137,18 @@ T_KEYS = 5
 # hops and no TTL is needed); a frame is never sent back down the link it arrived on; and every node
 # keeps the last 64 seen keys and drops repeats.  The third is the safety net that makes duplicate
 # delivery harmless whatever the topology, which is what lets the rest stay this simple.
+#
+# Content decides nothing but this: a newer version of the content a node already holds moves the
+# version alone, with no clipboard write and no forward.  Copying something again after something
+# else is a new version like any other, and has to replace what was copied in between.
+#
+# A text over the receiver's `max_text` is not sent.  The limit also sets the largest frame a node
+# reads, so sending it would break the link, and the catch-up on the next one would send it again.
 T_CLIP = 6
 
 # File transfer.  OFFER {seq,ts,name,mime,size,sha256,from,to,forwarded} is answered with HAVE
-# (already on disk, nothing moves), SKIP (over this link's size limit), or WANT {ranges of missing
+# (already on disk, nothing moves, and the copy on disk is applied by version as if it had just
+# arrived), SKIP (over this link's size limit), or WANT {ranges of missing
 # chunks}; then the bytes move over up to N parallel data connections, as CHUNK (u32 index || bytes)
 # answered by PULL {ranges}, ending in END or ABORT.
 #
@@ -281,6 +289,11 @@ READ_TIMEOUT = 90          # seconds without any frame before the client is drop
 # side inside it, about two seconds on a slow phone, which this leaves ample room for.  Matches
 # Connection.HANDSHAKE_TIMEOUT_MS.
 HANDSHAKE_TIMEOUT = 15
+# A connection that has not finished its handshake gets a much shorter leash than READ_TIMEOUT: a
+# peer that has said nothing at all is not a peer yet, and 90 seconds of silence per read is 90
+# seconds of a worker held by anyone who can open a socket. The absolute deadline above bounds the
+# whole handshake; this bounds each read within it.
+HANDSHAKE_READ_TIMEOUT = 10
 # Bound into the handshake, so a pairing handshake and a link handshake can never complete against
 # each other.  The protocol version is deliberately not part of it: a version mismatch has to get as
 # far as HELLO to be reported as one, and in pairing it must not look like a wrong code.
@@ -297,10 +310,11 @@ PAIR_PROLOGUE = b"clipsync pair"
 # path) and with read_hello() below. Costs one set lookup per session and catches that class of bug
 # at the moment it is introduced rather than the week a file will not transfer.
 HELLO_SENT = frozenset({"v", "session", "device", "name", "type", "persistent", "battery",
-                        "clip_ts", "clip_sha", "lan", "port", "data_out", "max_file", "max_file_local"})
+                        "clip_ts", "clip_sha", "lan", "port", "data_out", "clock", "max_text", "max_file",
+                        "max_file_local"})
 HELLO_READ = frozenset({"v", "session", "device", "name", "type", "persistent", "battery",
                         "port", "data_out", "lan", "role", "clip_ts", "clip_sha", "sha256",
-                        "max_file", "max_file_local"})
+                        "clock", "max_text", "max_file", "max_file_local"})
 # Genuinely optional: a field whose absence is a legitimate state rather than an omission.
 HELLO_OPTIONAL = frozenset({"role", "sha256", "clip_sha", "lan"})
 
@@ -407,13 +421,10 @@ class SecureChannel:
         self.peer_port = 0
         self.peer_data_out = False
         self.limit = 0                 # file size limit on this link (set after HELLO, see link_limit)
-        # The limits the peer keeps for itself, from its HELLO; 0 when it did not say.
+        # The limits the peer keeps for itself, from its HELLO, in bytes.
         self.peer_max_file = 0
         self.peer_max_file_local = 0
-        # Which of two links to one peer is the older. Only needed for the third duplicate rule,
-        # when both links were opened by the *same* node, two names for one machine, the older one
-        # is kept because it is the one already carrying traffic.
-        self.opened = time.monotonic()
+        self.peer_max_text = 0
         # Set when this link lost a duplicate tiebreak and was closed from another thread. The owning
         # thread sees only a closed socket, which is indistinguishable from the peer going away,
         # and a dialler that cannot tell those apart redials into the link it just lost.
@@ -426,9 +437,13 @@ class SecureChannel:
         # `((t2 − t1) + (t3 − t4)) / 2` costs the same two messages. Re-measured continuously,
         # because phones jump when NTP corrects them; PING/PONG is already a round trip on a timer,
         # so carrying the four timestamps on it makes this nearly free.
+        #
+        # The peer's HELLO gives the first value, low by the time that frame was under way, because
+        # versions are compared as soon as the handshake is done, before any PING has been answered.
         self.clock_offset = 0
         # PONGs received, which is how SyncState._answers sees the peer reply to its PING.
         self.pongs = 0
+        self._pinging = threading.Lock()       # held while a PING is on its way out, see ping()
         self.send_lock = threading.Lock()
         self.rx_ctr = 0
         self.tx_ctr = 0
@@ -507,6 +522,9 @@ class SecureChannel:
         self.peer_data_out = bool(hello.get("data_out", False))
         self.peer_max_file = int(hello.get("max_file", 0) or 0)
         self.peer_max_file_local = int(hello.get("max_file_local", 0) or 0)
+        self.peer_max_text = int(hello.get("max_text", 0) or 0)
+        if hello.get("clock"):                 # not in the short HELLO of a data or pairing connection
+            self.clock_offset = int(hello["clock"]) - int(time.time() * 1000)
         audit_hello(self, hello)
         return hello
 
@@ -576,6 +594,32 @@ class SecureChannel:
 
     def send_json(self, typ: int, obj: dict):
         self.send(typ, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+    def ping(self):
+        """
+        Send a PING, without waiting for it to go out.
+
+        On a thread of its own, because a send blocks once a dead link's buffer is full, or behind
+        another thread that is already blocked in one, and no other link should wait for that. While
+        one PING is stuck, the next is skipped. A PING that fails closes the link: the thread that
+        owns it is blocked in recv(), and closing the socket is what makes that return and the link
+        get rebuilt.
+        """
+        if not self._pinging.acquire(blocking=False):
+            return
+
+        def run():
+            try:
+                self.send_json(T_PING, {"t1": int(time.time() * 1000)})
+            except Exception:
+                try:
+                    self.sock.close()
+                except OSError:
+                    pass
+            finally:
+                self._pinging.release()
+
+        threading.Thread(target=run, daemon=True, name="clipsync-ping").start()
 
     def bye(self, reason: str):
         """

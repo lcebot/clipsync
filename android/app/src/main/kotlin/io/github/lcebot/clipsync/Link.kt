@@ -21,7 +21,7 @@ import android.os.SystemClock
  *   status timestamp must not run N times either. [ping] is all this class does of it.
  * - **the retry.** It belongs to the target, which outlives any session to it.
  *
- * [sentHash] is per link rather than shared across them: a clip has to reach every peer,
+ * [delivered] is per link rather than shared across them: a clip has to reach every peer,
  * so "have I already sent this" is a question each link answers for itself.
  */
 internal class Link private constructor(
@@ -37,20 +37,20 @@ internal class Link private constructor(
 
         fun onConnected(link: Link)
 
-        /** Wall-clock ms of the current local clip, or 0 if none. */
-        fun clipTs(): Long
-
-        /** SHA-256 hex of the current local clip, or null if none. */
-        fun clipSha(): String?
+        /** What this device holds, for HELLO to declare, or null if nothing yet. */
+        fun currentClip(): Clip?
 
         /** The newest local clip, or null. Not consumed; every link delivers it once. */
-        fun pendingClip(): Any?
+        fun pendingClip(): Clip?
 
-        /** Put one clip on one link. Throws like any send; the caller decides what that means. */
-        fun send(link: Link, clip: Any)
+        /**
+         * Put one clip on one link. Throws like any send; the caller decides what that means. A
+         * return also covers a clip the peer has no use for or no room for, which counts as delivered.
+         */
+        fun send(link: Link, clip: Clip)
 
-        /** This link has now delivered that content hash. */
-        fun delivered(link: Link, hash: String)
+        /** This link has now delivered that clip. */
+        fun delivered(link: Link, clip: Clip)
 
         /** Is a transfer or an open offer still outstanding anywhere? */
         fun transferBusy(): Boolean
@@ -69,25 +69,35 @@ internal class Link private constructor(
     private var open = true
 
     /**
-     * The content hash this link has already delivered.
+     * The clip this link has already delivered.
      *
      * Per link, not global: a clip has to reach every peer, including one that connects a minute
      * later, so each link tracks its own delivery state rather than sharing one flag that the first
-     * connection to flush would consume for the rest.
+     * connection to flush would consume for the rest. The clip and not its content, because copying
+     * the same thing again after something else came in between has to go out again.
      */
     @Volatile
-    private var sentHash: String? = null
+    private var delivered: Clip? = null
 
     /**
      * NTP-style clock offset to this peer, in milliseconds.
      *
-     * `peer_clock = my_clock + offset`. Updated on every PONG round trip, so it tracks
-     * drift without extra messages. Used to normalise an incoming clip's version stamp into the
-     * local clock domain before it is compared with ours: two devices whose wall clocks differ by a
-     * minute would otherwise decide "newer" by whose clock was fast.
+     * `peer_clock = my_clock + offset`. Starts from the clock in the peer's HELLO, because the
+     * catch-up that follows the handshake already compares versions, and is updated on every PONG
+     * round trip, so it tracks drift without extra messages. Applied by [localTs].
      */
     @Volatile
-    internal var clockOffset: Long = 0
+    internal var clockOffset: Long = hello.clockOffset
+
+    /**
+     * A version stamp in the peer's clock, read into this device's: two devices whose wall clocks
+     * differ by a minute would otherwise decide "newer" by whose clock was fast. The one conversion
+     * for a text, a file and the clip a HELLO names. 0 stays 0, which in a HELLO is a peer that
+     * holds no clip yet.
+     */
+    internal fun localTs(ts: Long): Long {
+        return if (ts > 0) ts - clockOffset else 0
+    }
 
     /**
      * What the peer declared in its HELLO.
@@ -213,15 +223,22 @@ internal class Link private constructor(
         close()
     }
 
+    /** A PING is on its way out. A dead link with a full buffer can hold one there for minutes. */
+    private val pinging = java.util.concurrent.atomic.AtomicBoolean()
+
     /**
      * One keep-alive frame, sent by the device's single heartbeat. Carries `t1` so the peer's
-     * PONG can be turned into a clock offset; see [clockOffset].
+     * PONG can be turned into a clock offset; see [clockOffset]. Does nothing while the previous one
+     * is still being written, so a dead link never holds more than one of the threads that ping.
      */
     internal fun ping() {
-        if (alive()) {
+        if (!alive() || !pinging.compareAndSet(false, true)) return
+        try {
             val j = org.json.JSONObject()
             j.put("t1", System.currentTimeMillis())
             conn.sendJson(Connection.T_PING, j)
+        } finally {
+            pinging.set(false)
         }
     }
 
@@ -273,23 +290,19 @@ internal class Link private constructor(
     @Synchronized
     internal fun deliver() {
         val clip = owner.pendingClip() ?: return
-        // Through the same normalisation the rest of the device uses: this hash is compared against
-        // the one the pending slot is keyed by, so computing it the other way here would make every
-        // clip containing a CRLF look undelivered forever.
-        val h = ClipboardBridge.hashOf(clip)
-        if (h == sentHash) return
+        if (hasDelivered(clip)) return
         // Marked after the send, not before: marking first would let a link claim delivery it never
         // made if the send throws, skipping `delivered` and leaving the clip stuck pending. The cost
         // of this order is a possible duplicate if the send half-succeeds, which the peer discards
-        // by hash.
+        // by version.
         owner.send(this, clip)
-        sentHash = h
-        owner.delivered(this, h)
+        delivered = clip
+        owner.delivered(this, clip)
     }
 
-    /** The content hash this link has delivered, or null. */
-    internal fun sentHash(): String? {
-        return sentHash
+    /** Has this link delivered this very clip? */
+    internal fun hasDelivered(clip: Clip): Boolean {
+        return clip.sameVersion(delivered)
     }
 
     /**
@@ -350,8 +363,9 @@ internal class Link private constructor(
         /** Completes the dialler's handshake, or throws having closed the socket it was given. */
         private fun dialled(ctx: Context, o: Owner, target: String, c: Connection): Link {
             val hello: Hello
+            val held = o.currentClip()
             try {
-                hello = c.hello(ctx, o.clipTs(), o.clipSha())
+                hello = c.hello(ctx, held?.ts ?: 0, held?.sha)
             } catch (e: Exception) {
                 c.close()                     // the socket is ours from the moment we were handed it
                 throw e
@@ -368,21 +382,15 @@ internal class Link private constructor(
          * has to, in order to tell a control connection from a data one. All that is left here is the
          * answer.
          *
-         * The reverse order of [dialled], and it buys something. A dialler has to send its
-         * sequence cursor before it knows who it is talking to, so the cursor is keyed by the only name
-         * it has, the target it dialled. Here the peer names itself first, so the cursor is keyed by
-         * **what the peer calls itself**, which is also what the sheet and the log should show for a
-         * link nobody chose an address for.
-         *
-         * That does mean an outbound link to a peer and an inbound one from the same peer keep two
-         * cursors. The cost is one redundant catch-up offer on the second route, which the far end
-         * answers with HAVE; the alternative, keying by session, would put a UUID in front of the user
-         * wherever the target appears.
+         * The reverse order of [dialled], and it buys something. The peer names itself first, so the
+         * link's target is **what the peer calls itself**, which is what the sheet and the log should
+         * show for a link nobody chose an address for.
          */
         fun accepted(ctx: Context, o: Owner, c: Connection, hello: Hello): Link {
             val target = c.peerLabel
+            val held = o.currentClip()
             try {
-                c.sendHello(ctx, o.clipTs(), o.clipSha())
+                c.sendHello(ctx, held?.ts ?: 0, held?.sha)
             } catch (e: Exception) {
                 c.close()
                 throw e
@@ -393,10 +401,8 @@ internal class Link private constructor(
         /**
          * @param target the dialer's target, not the advertised service name. Keeping them distinct
          *               matters: conflating them would alternate the log between two names for one
-         *               dialer, and would key the per-target sequence cursor by the name the PC
-         *               advertises, so renaming the PC would silently reset the LAN path's cursor. The
-         *               advertised name is still what the UI shows; it reaches it through the peer's
-         *               HELLO (`Connection.peerLabel`), which is where a display name belongs.
+         *               dialer. The advertised name is still what the UI shows; it reaches it through
+         *               the peer's HELLO (`Connection.peerLabel`), which is where a display name belongs.
          * @param inst   the advertisement this dialer was created for, with every address it named
          */
         fun viaMdns(ctx: Context, o: Owner, target: String, inst: Mdns.Instance, net: Network?): Link {

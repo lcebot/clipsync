@@ -37,9 +37,9 @@ class Transfer private constructor(
     /**
      * Where this transfer's bytes are going, and how to reach that peer again.
      *
-     * [PeerRoute] exposes only the three things a transfer needs: open a data connection,
-     * say one thing out of band, and answer "is this the transfer that link was carrying?", and
-     * nothing else, so a transfer cannot reach past its own job into a peer session.
+     * [PeerRoute] exposes only the three things a transfer needs: open a data connection, name the
+     * peer, and answer "is this the transfer that link was carrying?", and nothing else, so a
+     * transfer cannot reach past its own job into a peer session.
      */
     private val route: PeerRoute = route
     private val ranges: List<IntArray> = ranges

@@ -80,9 +80,9 @@ if (-not $isAdmin) {
     exit 0
 }
 
-# for_user is the account the service runs as, kept for the settings window: an Apply there rewrites
-# config.json and sets its ACL again, and when that window runs as someone else it still has to let
-# this account read the file.
+# for_user is the account the service runs as, kept for clipsync_config.write_private: every write of
+# config.json sets the file's ACL again, and when the settings window runs as someone else it still
+# has to let this account read the file.
 $state = @{ rules = @(); task = $null; for_user = $ForUser }
 
 # Read now rather than at the end, because the firewall section has to know which rules an earlier
@@ -101,6 +101,7 @@ $firstInstall = ($null -eq $old)
 if (-not (Test-Path $exe)) {
     throw "app\ClipSync.exe not found. Run this from the folder that contains app\ and ClipSync.exe."
 }
+. (Join-Path $app 'stop-service.ps1')
 New-Item -ItemType Directory -Force -Path $data | Out-Null
 
 # --- firewall --------------------------------------------------------------------------------
@@ -170,8 +171,8 @@ foreach ($name in @($old.rules)) {
 # several accounts is usually "everyone can read". Inheritance is broken and three principals kept:
 # SYSTEM, Administrators (who can take ownership regardless, so excluding them only makes the file
 # hard to repair) and the user the service runs as, who has to read them to start. identity.key is
-# there only once the service or a pairing has needed it, and whichever makes it locks it down; it is
-# done here as well for a reinstall under another account.
+# there only once the service or a pairing has needed it. Whichever writes one of the two locks it down
+# as well (clipsync_config.write_private); it is done here for a reinstall under another account.
 #
 # icacls, not Get-Acl/Set-Acl, and the reasons are documented rather than stylistic:
 #
@@ -190,9 +191,6 @@ foreach ($name in @($old.rules)) {
 #   * /inheritancelevel:r is the documented spelling of "disables inheritance and removes only
 #     inherited ACEs"; /grant:r replaces rather than adds to any explicit ACE already there. The two
 #     together do the whole of what a four-line Get-Acl sequence would.
-#
-# configurator.py does the same thing after every Apply, and that is not a duplicate: see the note
-# there: an atomic write replaces the file, and NTFS moves a file's ACL with it unchanged.
 foreach ($key in @($conf, (Join-Path $data 'identity.key'))) {
     if (-not (Test-Path $key)) { continue }
     $leaf = Split-Path $key -Leaf
@@ -240,7 +238,7 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 $principal = New-ScheduledTaskPrincipal -UserId $ForUser -LogonType Interactive -RunLevel Limited
 
 $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-if ($existing -and $existing.State -eq 'Running') { Stop-ScheduledTask -TaskName $taskName }
+if ($existing -and $existing.State -eq 'Running') { Stop-ClipSyncService -TaskName $taskName }
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings `
     -Principal $principal -Force | Out-Null
 $state.task = $taskName

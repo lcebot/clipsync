@@ -30,8 +30,8 @@ import java.util.concurrent.Executors
  * **What is left in here, and what is not.** Each subject lives behind an explicit interface
  * back to this class rather than a reach into its fields:
  *
- * - [ClipboardBridge]: what this device holds, what it has sent, and what it is still
- *   trying to hand to its peers;
+ * - [ClipboardBridge]: what this device holds, and what it is still trying to hand to its
+ *   peers;
  * - [FileExchange]: OFFER/WANT/CHUNK and everything that serves or receives a file,
  *   including the [RelayCoordinator] it owns;
  * - [PeerRegistry]: the live link to each peer, the rosters they report, and letting a peer go;
@@ -122,6 +122,12 @@ class SyncService : Service() {
          * for a while. What it measures is not lateness but prevention.
          */
         private const val FROZEN_MS = 20_000L
+
+        /**
+         * How often the retention settings are applied to the received files. Receiving one applies
+         * them too; this is for the device that receives none for days.
+         */
+        private const val PRUNE_MS = 3_600_000L
     }
 
     /**
@@ -181,10 +187,10 @@ class SyncService : Service() {
         try {
             cfg = Config.load(this)
             Node.freeze(this, cfg.relayOptOut)
-            Node.setFileLimits(cfg.maxFileBytes, cfg.maxFileBytesLocal)
+            Node.setLimits(cfg)
         } catch (e: RuntimeException) {
             Logger.w("invalid config: " + e.message + "; open the app and fix it")
-            status.set("stopped", "invalid config")
+            status.set(Status.State.STOPPED, "invalid config")
             disableAutoStart()
             stopSelf()
             return
@@ -237,7 +243,7 @@ class SyncService : Service() {
         h.isDaemon = true
         h.start()
         discovery.startBrowsing()
-        status.set("connecting")
+        status.set(Status.State.CONNECTING)
         // root: whitelist + app-ops + standby bucket, so vendor battery managers leave us alone
         val ka = Thread({ Logger.i(Root.keepAlive(packageName)) }, "clipsync-root")
         ka.isDaemon = true
@@ -251,8 +257,8 @@ class SyncService : Service() {
      * Stopping ourselves is not enough. The xposed watchdog (see `xposed.Common`) polls
      * "is auto-start wanted and is the service not running?" every minute, and "wanted" means only
      * that the [BootReceiver] component is enabled; it has no way to know that the last start
-     * died on its own configuration. So an invalid config would give a process launch and a flash of
-     * the foreground notification once a poll, forever, with nothing but the log to say why.
+     * died on its own configuration. So an invalid config would give a process launch once a poll,
+     * forever, with nothing but the log to say why.
      *
      * Disabling the component is the one signal the watchdog does read, and it is the same switch
      * the Stop button uses, so the state is not a new one: the app shows auto-start off, and Apply
@@ -276,7 +282,7 @@ class SyncService : Service() {
             reload()
             return START_STICKY
         }
-        // the hook uses plain startService(): no startForeground obligation, no notification churn
+        // the hook uses plain startService(): no startForeground obligation
         if (started && intent != null && ACTION_CLIP == intent.action) {
             val cd: ClipData? = intent.clipData
             try {
@@ -302,30 +308,52 @@ class SyncService : Service() {
     }
 
     private fun reload() {
-        val next: Config = try {
-            Config.load(this)
+        try {
+            keys.reload()
         } catch (e: RuntimeException) {
             Logger.w("reload: invalid config, keeping the old one (" + e.message + ")")
             return
         }
-        cfg = next
         Node.freeze(this, cfg.relayOptOut)
-        Node.setFileLimits(cfg.maxFileBytes, cfg.maxFileBytesLocal)
+        Node.setLimits(cfg)
         Logger.i("config reloaded: " + targets(cfg) +
                 ", " + cfg.threads + " streams, files in " + cfg.filesDir)
-        // A key typed in or paired since the last read replaces the schedule the lists belong to.
-        trust.prune(cfg.keys)
-        files.abortAll("configuration changed")
-        // The size limits may be exactly what just changed, so a clip already reported as stuck
-        // deserves to be judged again rather than stay silently written off.
-        clip.forgetStaleReport()
-        Connection.forgetLearned()
-        discovery.forget()
-        dropConnection()                 // the dialers reconnect with the new settings
-        discovery.syncDialers()          // ... and the set of targets may itself have changed
-        discovery.startListening()       // the port or the discovery switch may have changed too
-        discovery.rebrowse()
-        wake()
+        try {
+            pushWorker.execute(this::startOver)
+        } catch (ignored: java.util.concurrent.RejectedExecutionException) {
+            // service is shutting down
+        }
+    }
+
+    /** One [startOver] at a time: two reloads close together would undo each other's half of it. */
+    private val startingOver = Any()
+
+    /**
+     * Drop everything that runs on the configuration as it was, and begin again on [cfg].
+     *
+     * On a worker, because the peers of a transfer that is cut short are told, which is a socket
+     * write, and [reload] is on the main thread. Told before the links are closed.
+     */
+    private fun startOver() {
+        synchronized(startingOver) {
+            // A key typed in or paired since the last read replaces the schedule the lists belong to.
+            trust.prune(cfg.keys)
+            files.abortAll("configuration changed")
+            // The size limits may be exactly what just changed, so a clip already reported as stuck
+            // deserves to be judged again rather than stay silently written off.
+            clip.forgetStaleReport()
+            Connection.forgetLearned()
+            discovery.forget()
+            dropConnection()                 // the dialers reconnect with the new settings
+            discovery.syncDialers()          // ... and the set of targets may itself have changed
+            discovery.startListening()       // the port or the discovery switch may have changed too
+            // The service may have been stopped since this was queued, and have closed its listener
+            // before the line above opened another.
+            if (!running) discovery.stopListening()
+            discovery.rebrowse()
+            wake()
+            files.prune()                    // the retention settings may have changed as well
+        }
     }
 
     override fun onDestroy() {
@@ -340,11 +368,12 @@ class SyncService : Service() {
             heart?.interrupt()
             discovery.stopBrowsing()
             synchronized(lock) { (lock as Object).notifyAll() }
-            status.set("stopped")
+            status.set(Status.State.STOPPED)
             Logger.i("service stopped")
         }
         clipWorker.shutdownNow()
         pushWorker.shutdownNow()
+        pulse.shutdownNow()
         // Stops the relay's background timer, which is also where FileExchange's debounced re-ask
         // runs, so this is the one call that has to be here for either of them not to outlive us.
         if (::files.isInitialized) files.relay().shutdown()
@@ -358,23 +387,11 @@ class SyncService : Service() {
     private fun startForegroundQuiet() {
         val nm = getSystemService(NotificationManager::class.java)
                 ?: throw NullPointerException("NotificationManager")
-        // LOW, not MIN: silent, but the notification stays visible. Some ROMs treat a foreground
-        // service whose notification is collapsed away as freezable in the background.
-        val ch = NotificationChannel(CHANNEL, "ClipSync", NotificationManager.IMPORTANCE_LOW)
-        ch.setShowBadge(false)
-        nm.createNotificationChannel(ch)
-        val open = Intent(this, io.github.lcebot.clipsync.ui.main.MainActivity::class.java)
-                .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "ClipSync", NotificationManager.IMPORTANCE_LOW))
+        // startForeground needs one, so it gets the least that is valid: a channel and a small icon.
+        // Without the notification permission, which the app does not ask for, it is not shown.
         val n: Notification = Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle("ClipSync")
-                .setContentText("Syncing clipboard with the PC")
-                // The shade tints the small icon with this; NotificationColor says why it reads the
-                // platform palette directly.
-                .setColor(io.github.lcebot.clipsync.ui.theme.NotificationColor.of(this))
-                .setContentIntent(android.app.PendingIntent.getActivity(this, 0, open,
-                        android.app.PendingIntent.FLAG_IMMUTABLE))
-                .setOngoing(true)
                 .build()
         startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
     }
@@ -496,7 +513,7 @@ class SyncService : Service() {
 
         override fun knownPeerSessions(): Set<String> { return peers.knownPeerSessions() }
 
-        override fun sendClip(l: Link, clip: Any, ts: Long) { this@SyncService.sendClip(l, clip, ts) }
+        override fun sendClip(l: Link, clip: Clip) { this@SyncService.sendClip(l, clip) }
 
         override fun supersede(except: Set<String>) { files.supersede(except) }
 
@@ -531,13 +548,11 @@ class SyncService : Service() {
      * branch on the type twice over: text goes out whole in a CLIP frame and is compared by version,
      * a file, or each file of a group, is announced by hash in an OFFER and its bytes only move if
      * the peer answers WANT.
-     * Nothing else in the app has to know which kind a clip is.
      */
-    private fun sendClip(link: Link, o: Any, ts: Long = 0) {
-        when (o) {
-            is Files.Ref -> files.offer(link, o, ts)
-            is Files.Group -> files.offerGroup(link, o, ts)
-            else -> clip.sendText(link, o as String)
+    private fun sendClip(link: Link, c: Clip) {
+        when (val content = c.content) {
+            is Content.Text -> clip.sendText(link, c, content)
+            is Content.File, is Content.Group -> files.offer(link, c)
         }
     }
 
@@ -732,27 +747,27 @@ class SyncService : Service() {
             // Both halves of the handshake carry clip_ts / clip_sha, so this runs on a link we
             // dialled and on one we accepted alike, which is the point: the peer that is behind is
             // as often the one that called us as the one we called.
-            val hello: Hello? = link.peerHello()
-            clip.catchUp(link, if (hello == null) 0L else hello.clipTs,
-                    if (hello == null) "" else hello.clipSha)
+            clip.catchUp(link)
             status.refresh()
         }
 
-        override fun clipTs(): Long { return clip.clipTs() }
+        override fun currentClip(): Clip? { return clip.current() }
 
-        override fun clipSha(): String? { return clip.clipSha() }
+        override fun pendingClip(): Clip? { return clip.pendingClip() }
 
-        override fun pendingClip(): Any? {
-            return clip.pendingClip()
+        override fun send(link: Link, clip: Clip) {
+            // A file that waited while its peer copied something newer elsewhere. The two clocks are
+            // known only so well right after the handshake, and a text costs next to nothing, so that
+            // goes out either way and the peer compares the versions.
+            if (clip.content is Content.Text || this@SyncService.clip.newsTo(link, clip)) {
+                sendClip(link, clip)
+                return
+            }
+            CopyProgress.drop(link.peerSession())
+            Logger.i("not sending " + clip.content + " to " + link.connection().peerLabel + ": it holds a newer clip")
         }
 
-        override fun send(link: Link, clip: Any) {
-            sendClip(link, clip)
-        }
-
-        override fun delivered(link: Link, hash: String) {
-            clip.releasePending(hash)
-        }
+        override fun delivered(link: Link, clip: Clip) { this@SyncService.clip.releasePending(clip) }
 
         override fun transferBusy(): Boolean {
             return files.transferBusy()
@@ -789,7 +804,14 @@ class SyncService : Service() {
     // Declared after the hosts and handlers they are handed, because properties initialise in the
     // order they are written and an object handed over before its own initialiser has run is null.
 
-    private val peers = PeerRegistry({ cfg }, { pid -> files.relay().onPeerGone(pid) })
+    private val peers = PeerRegistry({ cfg }, { pid -> peerGone(pid) })
+
+    /** The last link to a peer is closed and out of the registry. */
+    private fun peerGone(session: String) {
+        files.relay().onPeerGone(session)
+        // A target that deferred to that link may dial again.
+        discovery.linkReleased(session)
+    }
 
     /** The facts about the device that every part reads, implemented once. */
     private val device = object : DeviceState {
@@ -859,22 +881,32 @@ class SyncService : Service() {
      *
      * Called once per link, from the `finally` of the one thread that owns it, which is what makes
      * the per-link part run exactly once. Usually in this order: stop the transfers that were riding
-     * this link, then let the peer go if nobody has yet, then put the undelivered file back. A
-     * heartbeat or a network change may have let the peer go already, before the transfers here
-     * were stopped; nothing in that clean-up depends on them.
+     * this link, which puts an undelivered file back into the pending slot, then let the peer go if
+     * nobody has yet. A heartbeat or a network change may have let the peer go already, before the
+     * transfers here were stopped; nothing in that clean-up depends on them.
      */
     private fun teardown(l: Link) {
         l.close()
-        val unanswered: Any? = files.stopTransfersOn(l)
-        files.fetchLinkGone(l)
+        files.linkGone(l)
         peers.release(l)
         // Stop counting this link as a waiter for anything we were relaying to it, and ask again
         // over the peer's other link for a file that was coming over this one. A release() that let
         // the peer go, here or earlier, has already walked past it, so nothing here asks it again.
         files.relay().onLinkGone(l)
-        // Back into the pending slot only if nothing newer has taken it: a clip the user copied
-        // while the transfer was dying is the one that should win.
-        if (unanswered != null) clip.requeue(unanswered)
+    }
+
+    /**
+     * Where the heartbeat's socket writes run, and its look at the received files.
+     *
+     * A write to a peer that has disappeared blocks once the link's buffer is full, until the socket
+     * gives up. On the heartbeat's own thread that would hold up the pings of every other link, and
+     * the status and the key rotation with them. As many threads as there are such links at the
+     * moment, which [Link.ping] keeps at one per link.
+     */
+    private val pulse: ExecutorService = Executors.newCachedThreadPool { r ->
+        val t = Thread(r, "clipsync-pulse")
+        t.isDaemon = true
+        t
     }
 
     /**
@@ -886,6 +918,7 @@ class SyncService : Service() {
      * exactly one right answer to ask for.
      */
     private fun heartbeat() {
+        var nextPrune = 0L
         while (running) {
             val interval = if (onLan) PING_WIFI_MS else PING_MOBILE_MS
             val wallBefore = System.currentTimeMillis()
@@ -923,21 +956,38 @@ class SyncService : Service() {
             // itself, and it notices within one interval, in practice on the first tick after the
             // phone wakes, which is when someone is there to read the log.
             clip.reportStalePending()
-            keys.checkRotation()
             status.refresh()
-            for (l in peers.links()) {
-                if (!l.isOpen()) { peers.release(l); continue }
-                // A failed ping is a dead link. Closing it is what makes its owner's blocking recv()
-                // return, which is what gets a dialled one retried, so this is the path that notices
-                // a peer that went away without closing, and it must also release it here rather
-                // than leave it looking connected until the owner's finally runs.
-                try {
-                    l.ping()
-                } catch (ex: Exception) {
-                    l.close()
-                    peers.release(l)
+            try {
+                pulse.execute(keys::checkRotation)
+                for (l in peers.links()) pulse.execute { pulseOf(l) }
+                val now = SystemClock.elapsedRealtime()
+                if (now >= nextPrune) {
+                    nextPrune = now + PRUNE_MS
+                    pulse.execute { files.prune() }
                 }
+            } catch (ignored: java.util.concurrent.RejectedExecutionException) {
+                return        // service is shutting down
             }
         }
+    }
+
+    /**
+     * One link's share of the heartbeat.
+     *
+     * A failed ping is a dead link. Closing it is what makes its owner's blocking recv() return,
+     * which is what gets a dialled one retried, so this is the path that notices a peer that went
+     * away without closing, and it must also release it here rather than leave it looking connected
+     * until the owner's finally runs.
+     */
+    private fun pulseOf(l: Link) {
+        if (l.isOpen()) {
+            try {
+                l.ping()
+                return
+            } catch (e: Exception) {
+                l.close()
+            }
+        }
+        peers.release(l)
     }
 }

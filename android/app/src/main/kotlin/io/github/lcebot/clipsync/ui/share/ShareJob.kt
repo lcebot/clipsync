@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -55,9 +56,18 @@ internal object ShareJob {
 
         /**
          * Copying into this app's cache and on to the devices, as one run from 0 to [total].
-         * [devices] is how many it is going to, 0 when none is connected.
+         * [devices] is how many it is going to, 0 when none is connected. [stopped] once the copy
+         * ended short of them, because a newer clip took its place or the user called it off: there
+         * is no outcome to tell, so the sheet leaves as it stands.
          */
-        data class Copying(val files: Int, val devices: Int, val done: Long, val total: Long, val current: String?) : Ui
+        data class Copying(
+            val files: Int,
+            val devices: Int,
+            val done: Long,
+            val total: Long,
+            val current: String?,
+            val stopped: Boolean = false,
+        ) : Ui
 
         data class Copied(val devices: Int, val files: Int) : Ui
 
@@ -73,8 +83,8 @@ internal object ShareJob {
      */
     data class Device(val name: String, val lan: Boolean, val limit: Long, val over: Boolean, val relayed: Boolean)
 
-    /** The answers to the limit question. */
-    enum class Choice { CANCEL, SKIP_OVER, ALL }
+    /** The answers to the limit question that go ahead with the copy; [cancel] is the one that does not. */
+    enum class Choice { SKIP_OVER, ALL }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ui = MutableStateFlow<Ui?>(null)
@@ -113,23 +123,32 @@ internal object ShareJob {
         return mine
     }
 
-    /** The user closed the sheet before anything was copied. */
+    /**
+     * The user called the copy off. It stops at once, while [state] keeps what it was, for the sheet
+     * to show as it slides away.
+     */
     @Synchronized
     fun cancel() {
         job?.cancel()
         asked = null
-        ui.value = null
+        (ui.value as? Ui.Copying)?.let { ui.value = it.copy(stopped = true) }
     }
 
     @Synchronized
     fun answer(choice: Choice) {
         val r = asked ?: return
         asked = null
-        if (choice == Choice.CANCEL) {
-            ui.value = null
-            return
-        }
         job = scope.launch { copy(r, waived = choice == Choice.ALL) }
+    }
+
+    /**
+     * Shows [next] on behalf of [job], unless that job was called off: what the sheet shows from then
+     * on is not its to change. Under the lock [cancel] and [start] hold, so it cannot slip in after them.
+     */
+    @Synchronized
+    private fun show(job: Job, next: Ui) {
+        job.ensureActive()
+        ui.value = next
     }
 
     /**
@@ -162,14 +181,14 @@ internal object ShareJob {
             total <= lan -> Ui.SomeOver(total, emptyList())
             else -> Ui.OverLimit(total, Math.max(lan, internet))
         }
-        currentCoroutineContext().ensureActive()
         if (question == null) {
             copy(r, waived = false)
             return
         }
+        val job = currentCoroutineContext().job
         synchronized(this) {
+            show(job, question)
             asked = r
-            ui.value = question
         }
     }
 
@@ -196,7 +215,7 @@ internal object ShareJob {
         // While the files are copied here and while they go out are one run, so the bar fills once:
         // the two halves of it, when there is anywhere for them to go.
         val halves = if (going > 0) 2 else 1
-        val job = currentCoroutineContext()[Job]
+        val job = currentCoroutineContext().job
         val clipboard = ctx.getSystemService(ClipboardManager::class.java)
         var unreadable = ""
         // Null once a file turned out unreadable: all of them go, or none.
@@ -205,15 +224,15 @@ internal object ShareJob {
             var shown = 0L
             for ((i, uri) in r.uris.withIndex()) {
                 val name = r.names[i]
-                ui.value = Ui.Copying(r.uris.size, going, done / halves, r.total, name)
+                show(job, Ui.Copying(r.uris.size, going, done / halves, r.total, name))
                 try {
                     files.copy(uri, name, Files.mimeOf(ctx, uri, name)) { n ->
-                        if (job?.isActive == false) throw CancellationException()
+                        job.ensureActive()
                         done += n
                         val now = System.nanoTime()
                         if (now - shown > FRAME_NS) {
                             shown = now
-                            ui.value = Ui.Copying(r.uris.size, going, done / halves, Math.max(r.total, done), name)
+                            show(job, Ui.Copying(r.uris.size, going, done / halves, Math.max(r.total, done), name))
                         }
                     }
                 } catch (e: Exception) {
@@ -275,17 +294,24 @@ internal object ShareJob {
         var last = start
         val _ = CopyProgress.state.takeWhile { it?.sha == sha }.filterNotNull().firstOrNull { s ->
             last = s
-            if (!s.finished) {
+            val running = s.outcome == CopyProgress.Outcome.RUNNING
+            if (running) {
                 val sent = if (halves == 2) (total + s.done) / 2 else s.done
-                ui.value = Ui.Copying(refs.size, s.devices, sent, total, s.current)
+                show(job, Ui.Copying(refs.size, s.devices, sent, total, s.current))
             }
-            s.finished
+            !running
+        }
+        if (last.outcome != CopyProgress.Outcome.DONE) {
+            // A newer clip took over, and may be in the progress already without this one having been
+            // seen to end. The user who copied it knows, so this one goes without a word or a toast.
+            (ui.value as? Ui.Copying)?.let { show(job, it.copy(stopped = true)) }
+            return
         }
         end(ctx, if (last.devices == 0) Ui.Local(refs.size) else Ui.Copied(last.devices, refs.size))
     }
 
     private suspend fun end(ctx: Context, outcome: Ui) {
-        ui.value = outcome
+        show(currentCoroutineContext().job, outcome)
         if (!background) return
         val text = when (outcome) {
             is Ui.Copied -> ctx.getString(R.string.share_line,

@@ -4,8 +4,6 @@ import android.content.Context
 
 import org.json.JSONObject
 
-import java.util.Properties
-
 /**
  * The key schedule: when this device's PSK ages out, what replaces it, and agreeing on both with
  * every peer.
@@ -26,7 +24,7 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
 
     /** What the key schedule needs from the device, besides its [DeviceState]. */
     internal interface Host {
-        /** Run on the configuration a schedule change just saved. */
+        /** Run on this configuration from here on. */
         fun adopt(cfg: Config)
 
         /** Every registered link, for announcing a changed schedule. */
@@ -99,8 +97,9 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
      */
     fun recordKeyAge() {
         synchronized(scheduleLock) {
-            if (device.config().keys.psk.isEmpty() || storedKeyAge(ctx) != 0L) return
-            persistSchedule(device.config().keys)      // its `since` is already the anchor Config chose
+            val sched = device.config().keys
+            if (sched.psk.isEmpty() || storedKeyAge(ctx) != 0L) return
+            persistSchedule(sched, sched)      // its `since` is already the anchor Config chose
         }
         // Read back, and the read-back is not belt-and-braces. If the write silently does not
         // land, this branch runs again at every launch, and the log line below has to say
@@ -114,6 +113,19 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
         } else {
             Logger.i("key age was unknown; recorded it as " + java.util.Date(stored))
         }
+    }
+
+    /**
+     * Read the configuration again and run on it.
+     *
+     * As one step with every schedule change: one saved between the reading and the adopting would be
+     * on disk and not in use, and from then on [persistSchedule] would refuse every later one, because
+     * the stored key is another than the one in use.
+     *
+     * @throws RuntimeException when the configuration is invalid; the one in use stays
+     */
+    fun reload() {
+        synchronized(scheduleLock) { host.adopt(Config.load(ctx)) }
     }
 
     /**
@@ -224,27 +236,38 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
                 Logger.i("key schedule reconciled with " + l.connection().peerLabel +
                         ": psk=" + Node.shortKey(after.psk) +
                         (if (after.next.isEmpty()) "" else " next=" + Node.shortKey(after.next)))
-                persistSchedule(after)
             }
-            return changed
+            return changed && persistSchedule(before, after)
         }
     }
 
     /**
-     * Persist a new key schedule to the configuration file and run on the result.
+     * Persist the key schedule worked out from [before] to the configuration file and run on the
+     * result.
      *
-     * Uses [Config.save], which merges and validates, so all other settings survive and
+     * Uses [Config.saveIf], which merges and validates, so all other settings survive and
      * the PSK field changes when a promotion swaps the key. The trust list follows the schedule:
      * a key that left it takes its list along. Caller holds [scheduleLock].
+     *
+     * Only while the stored key is still the one of [before]. The settings and pairing screens save
+     * from the other process, so a key the user has just set can be in the file before this process
+     * has read it, and a schedule worked out from the key it replaced must not take its place.
+     *
+     * @return whether the schedule is stored and in use
      */
-    private fun persistSchedule(sched: Keys.Schedule) {
+    private fun persistSchedule(before: Keys.Schedule, after: Keys.Schedule): Boolean {
         try {
-            val update: Properties = Config.store(sched, device.config().rotate)
-            val saved = Config.save(ctx, update)
+            val saved = Config.saveIf(ctx, Config.store(after)) { Config.from(it).keys.psk == before.psk }
+            if (saved == null) {
+                Logger.i("rotation: another key was stored in the meantime; leaving the schedule to the reload")
+                return false
+            }
             host.adopt(saved)
             TrustList.of(ctx).prune(saved.keys)
+            return true
         } catch (e: Exception) {
             Logger.w("rotation: could not save schedule: $e")
+            return false
         }
     }
 
@@ -294,8 +317,7 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
                 }
             }
             if (next == null) return false
-            persistSchedule(next)
-            return true
+            return persistSchedule(s, next)
         }
     }
 }

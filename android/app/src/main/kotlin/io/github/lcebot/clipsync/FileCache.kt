@@ -132,9 +132,12 @@ class FileCache(ctx: Context) {
         store()
     }
 
-    /** URI if we still have that content (verified readable), else null; marks it as used. */
+    /**
+     * The file with that content, under the name it arrived with, which the folder may have changed to
+     * keep it apart from an older one. Null when it is not here or cannot be read; marks it as used.
+     */
     @Synchronized
-    fun get(sha: String): Uri? {
+    fun get(sha: String): Files.Ref? {
         val e = entries[sha] ?: return null
         val u = Uri.parse(e.uri)
         if (!readable(u)) {
@@ -144,13 +147,7 @@ class FileCache(ctx: Context) {
         }
         e.used = System.currentTimeMillis()
         storeSoon()
-        return u
-    }
-
-    @Synchronized
-    fun nameOf(sha: String): String? {
-        val e = entries[sha]
-        return e?.name
+        return Files.Ref(u, e.name, e.mime, e.size, sha)
     }
 
     private fun readable(u: Uri): Boolean {
@@ -163,17 +160,17 @@ class FileCache(ctx: Context) {
 
     /**
      * Delete files unused for keepHours, then the least recently used until the total is under
-     * keepMaxBytes. `keep` (the URI on the clipboard right now) is never removed.
+     * keepMaxBytes.
      *
-     * @param inFlight hashes currently being received or served, or on the clipboard as part of a
-     *                 group of files, which neither the cache nor [prunePartials] may remove. Prune runs on the completion of *some other* file, so
-     *                 "old enough to delete" is a statement about the chunk map's mtime and says
-     *                 nothing about whether a transfer is live; a large file arriving slowly has an
-     *                 old map and an open stream, and deleting its pending row mid-transfer would
-     *                 fail a transfer that is going perfectly well.
+     * @param keep hashes in use, currently being received or served or on the clipboard, which neither
+     *             the cache nor [prunePartials] may remove. Prune runs on its own clock and on the
+     *             completion of *some other* file, so "old enough to delete" is a statement about the
+     *             chunk map's mtime and says nothing about whether a transfer is live; a large file
+     *             arriving slowly has an old map and an open stream, and deleting its pending row
+     *             mid-transfer would fail a transfer that is going perfectly well.
      */
     @Synchronized
-    fun prune(keepHours: Int, keepMaxBytes: Long, keep: Uri?, inFlight: Set<String>?) {
+    fun prune(keepHours: Int, keepMaxBytes: Long, keep: Set<String>) {
         if (keepHours <= 0 && keepMaxBytes <= 0) return
         val r = ctx.contentResolver
         val rows = ArrayList(entries.entries)
@@ -184,8 +181,7 @@ class FileCache(ctx: Context) {
         var removed = 0
         for (me in rows) {
             val e = me.value
-            if (keep != null && keep.toString() == e.uri) continue
-            if (inFlight != null && me.key in inFlight) continue     // on the clipboard, or still in use
+            if (me.key in keep) continue
             val tooOld = keepHours > 0 && now - e.used > keepHours * 3600_000L
             val tooBig = keepMaxBytes > 0 && total > keepMaxBytes
             if (!(tooOld || tooBig)) continue
@@ -202,11 +198,11 @@ class FileCache(ctx: Context) {
             store()
             Logger.i("prune: removed $removed old file(s) from ClipSync folders")
         }
-        prunePartials(keepHours, inFlight)
+        prunePartials(keepHours, keep)
     }
 
     /** Interrupted transfers (the .json chunk maps in files/partial + their pending rows) older than keepHours. */
-    private fun prunePartials(keepHours: Int, inFlight: Set<String>?) {
+    private fun prunePartials(keepHours: Int, keep: Set<String>) {
         if (keepHours <= 0) return
         val dir = File(ctx.filesDir, "partial")
         val maps = dir.listFiles() ?: return
@@ -216,7 +212,7 @@ class FileCache(ctx: Context) {
             // The map is named for the hash it belongs to, which is the only handle this class has
             // on "is somebody still using it".
             val sha = if (m.name.endsWith(".json")) m.name.substring(0, m.name.length - 5) else m.name
-            if (inFlight != null && inFlight.contains(sha)) continue
+            if (sha in keep) continue
             try {
                 FileInputStream(m).use { inp ->
                     val o = JSONObject(String(inp.readAllBytes(), StandardCharsets.UTF_8))

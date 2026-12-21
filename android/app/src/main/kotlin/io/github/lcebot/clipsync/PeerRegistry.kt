@@ -50,7 +50,7 @@ internal class PeerRegistry(
         }
 
         companion object {
-            /** The one place the frame's fields are read, with the defaults a missing field takes. */
+            /** The one place the frame's fields are read. A malformed field takes a harmless default. */
             fun of(o: JSONObject): RosterEntry {
                 return RosterEntry(o.optString("session", ""), o.optString("device", ""), o.optString("name", "?"),
                         o.optString("type", "?"), o.optBoolean("persistent", false),
@@ -203,7 +203,7 @@ internal class PeerRegistry(
             val r = byPeer[e.session] ?: continue
             if (r === l || !r.isOpen()) continue
             val mine = FileExchange.limitFor(config(), r.connection())
-            if (size <= (if (e.limit > 0) Math.min(mine, e.limit) else mine)) return r.peerSession()
+            if (size <= Math.min(mine, e.limit)) return r.peerSession()
         }
         return null
     }

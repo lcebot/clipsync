@@ -9,7 +9,7 @@ import io.github.lcebot.clipsync.Status
  * What the screen shows about the service, as immutable values.
  *
  * Immutable so Compose can skip everything that did not change between two reads of the status
- * file; the Java snapshot's lists are mutable, so nothing from it crosses this boundary as-is.
+ * file. The snapshot carries no such promise, so nothing from it crosses this boundary as-is.
  * Strings stay resource ids here and are resolved when drawn, so a change of language needs no new
  * mapping.
  */
@@ -17,7 +17,7 @@ import io.github.lcebot.clipsync.Status
 data class StatusUi(
     val link: Link,
     val chip: Chip,
-    /** The service process exists and has not reported "stopped". Drives the Start or Stop pair. */
+    /** The service process exists and has not reported itself stopped. Drives the Start or Stop pair. */
     val running: Boolean,
     val battery: Battery,
     /** The system blocks this app's LAN traffic until local network access is granted. */
@@ -88,22 +88,20 @@ data class TargetUi(val target: String?, val reason: String?, val why: Status.Wh
  */
 object StatusRules {
     fun toUi(s: Status.Snapshot, alive: Boolean, exemptFromBatteryOptimisation: Boolean, lanAllowed: Boolean): StatusUi {
-        // A process that is gone without writing "stopped" has been killed. The watchdog restarts
+        // A process that is gone without saying it stopped has been killed. The watchdog restarts
         // it, and until then the screen says it is not running and lists nothing, rather than
         // showing the last peers a dead process wrote.
-        val killed = !alive && s.state != STOPPED
-        val state = if (killed) STOPPED else s.state
-        val connected = state == "connected" || state == "relay"
-        val connecting = state == "connecting"
-        val stopped = state == STOPPED
+        val killed = !alive && s.state != Status.State.STOPPED
+        val state = if (killed) Status.State.STOPPED else s.state
+        val stopped = state == Status.State.STOPPED
 
         val label = when (state) {
-            "relay" -> R.string.state_relay
-            "connected" -> R.string.state_connected
-            "connecting" -> R.string.state_connecting
-            "no network" -> R.string.state_no_network
-            "idle" -> R.string.state_idle
-            else -> R.string.state_stopped
+            Status.State.STOPPED -> R.string.state_stopped
+            Status.State.NO_NETWORK -> R.string.state_no_network
+            Status.State.IDLE -> R.string.state_idle
+            Status.State.CONNECTING -> R.string.state_connecting
+            Status.State.CONNECTED -> R.string.state_connected
+            Status.State.RELAY -> R.string.state_relay
         }
         val self = if (killed || stopped) null else PeerUi(s.device, s.session, s.name, s.type, null, lan = false)
         val peers = if (killed) emptyList() else s.peers.map { PeerUi(it.device, it.session, it.name, it.type, it.addr, it.lan) }
@@ -122,15 +120,15 @@ object StatusRules {
             else -> StatusUi.Battery.OPTIMISED
         }
         return StatusUi(
-            link = when {
-                connected -> StatusUi.Link.CONNECTED
-                connecting -> StatusUi.Link.CONNECTING
-                else -> StatusUi.Link.IDLE
+            link = when (state) {
+                Status.State.CONNECTED, Status.State.RELAY -> StatusUi.Link.CONNECTED
+                Status.State.CONNECTING -> StatusUi.Link.CONNECTING
+                Status.State.STOPPED, Status.State.NO_NETWORK, Status.State.IDLE -> StatusUi.Link.IDLE
             },
             chip = StatusUi.Chip(
                 label = label,
                 // A relay names itself in place of the count; see state_relay.
-                count = if (state == "connected") s.count() else null,
+                count = if (state == Status.State.CONNECTED) s.count() else null,
                 dimmed = stopped,
             ),
             running = !stopped,
@@ -143,6 +141,4 @@ object StatusRules {
             targets = targets,
         )
     }
-
-    private const val STOPPED = "stopped"
 }

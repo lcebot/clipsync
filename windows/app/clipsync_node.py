@@ -38,6 +38,7 @@ import logging
 import os
 import socket
 import threading
+import time
 import uuid
 
 import clipsync_config
@@ -111,27 +112,16 @@ def _load_identity(path: str) -> bytes:
         return found
     key = generate_private()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = "%s.%d.tmp" % (path, os.getpid())
-    # Created empty and locked down before the key goes in, so the key never sits under the
-    # folder's inherited ACL; NTFS then moves the file's ACL with it unchanged.
-    open(tmp, "w").close()
-    problem = clipsync_config.lock_down(tmp, [clipsync_config.current_account()])
+    try:
+        # The settings window and the service can both get here on a first start, and the two must not
+        # end up holding different keys: with `replace` off the first one in wins and the other takes
+        # its key. Only a file that holds no key is written over.
+        problem = clipsync_config.write_private(path, key.hex() + "\n", replace=found is not None)
+    except FileExistsError:
+        return _read_identity(path) or key
     if problem:
         log.warning("identity: could not restrict who can read %s: %s", path, problem)
-    with open(tmp, "w", encoding="ascii") as f:
-        f.write(key.hex() + "\n")
-    if found is not None:
-        os.replace(tmp, path)
-        return key
-    # The settings window and the service can both get here on a first start, and the two must not
-    # end up holding different keys: os.rename refuses to replace a file, so the first one in wins
-    # and the other takes its key.
-    try:
-        os.rename(tmp, path)
-        return key
-    except FileExistsError:
-        os.remove(tmp)
-    return _read_identity(path) or key
+    return key
 
 
 def device() -> str:
@@ -139,7 +129,7 @@ def device() -> str:
     return fingerprint(public_key(identity()))
 
 
-def declaration(cfg=None) -> dict:
+def declaration(cfg) -> dict:
     """
     The fields a node puts in HELLO beside `v`.
 
@@ -147,7 +137,8 @@ def declaration(cfg=None) -> dict:
     of which node this is), `device` (which installation, as the handshake proved), `name` (what to call it),
     `type` and `persistent` (where it sits in the relay priority order), `battery` (its power
     source, which is passed on in rosters but ranks nothing), `port` and `data_out` (how to move a
-    file's bytes to it), and the two file limits.
+    file's bytes to it), `clock` (its wall clock at this moment, by which the receiver reads this
+    node's clip versions in its own clock from the first one on), and the limits it keeps.
 
     `persistent` is a declaration of capability, not an inference from type, and a PC on mains
     power that is running this service can always hold a connection while idle, so it would simply
@@ -181,12 +172,15 @@ def declaration(cfg=None) -> dict:
         "device": device(),
         "name": node_name(),
         "type": "pc",
-        "persistent": not (cfg is not None and cfg.relay_opt_out),
+        "persistent": not cfg.relay_opt_out,
         "battery": "mains",
         "data_out": True,
-        **({"port": cfg.port} if cfg is not None else {}),
-        # The two file limits this node keeps, so each end of a link can take the smaller of the two
-        # for it and a sender never offers what the receiver would only refuse.
-        **({"max_file": cfg.max_file_bytes, "max_file_local": cfg.max_file_bytes_local}
-           if cfg is not None else {}),
+        "port": cfg.port,
+        "clock": int(time.time() * 1000),
+        # The limits this node keeps. Each end of a link takes the smaller of the two file limits for
+        # it, and a sender keeps a text to itself that is over the receiver's, so nothing is sent
+        # that the receiver would only refuse.
+        "max_file": cfg.max_file_bytes,
+        "max_file_local": cfg.max_file_bytes_local,
+        "max_text": cfg.max_bytes,
     }
