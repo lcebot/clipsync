@@ -198,6 +198,10 @@ internal class FileExchange internal constructor(
      */
     internal fun offer(link: Link, f: Files.Ref, ts: Long = 0) {
         val c = link.connection()
+        if (SharedFiles.isGone(ctx, f.uri)) {
+            Logger.i("not offering " + f + " to " + c.peerLabel + ": its copy was cleared from the cache")
+            return
+        }
         if (!reaches(link, f.size, f.limitWaived)) {
             Logger.i("not offering " + f + " to " + c.peerLabel + ": over the " + (if (c.lanPeer) "LAN" else "internet") +
                     " limit (" + limitFor(config(), c) / (1024 * 1024) + " MB), and no relay can take it")
@@ -225,6 +229,10 @@ internal class FileExchange internal constructor(
     private fun offerGroup(link: Link, g: Files.Group, forwarded: Boolean, seq: Long, ts: Long, fromSession: String,
                            to: Collection<String>) {
         val c = link.connection()
+        if (g.members.any { SharedFiles.isGone(ctx, it.uri) }) {
+            Logger.i("not offering " + g + " to " + c.peerLabel + ": its copies were cleared from the cache")
+            return
+        }
         if (!reaches(link, g.size, g.limitWaived)) {
             Logger.i("not offering " + g + " to " + c.peerLabel + ": over the " + (if (c.lanPeer) "LAN" else "internet") +
                     " limit (" + limitFor(config(), c) / (1024 * 1024) + " MB), and no relay can take it")
@@ -947,6 +955,24 @@ internal class FileExchange internal constructor(
             sent[ref.sha256] = ref
             while (sent.size > OFFER_MEMORY) sent.remove(sent.keys.iterator().next())
         }
+        sweepShares()
+    }
+
+    /**
+     * Delete the share sheet's copies that nothing here uses: not the current clip, not an open
+     * offer, not the upload that is running. Called whenever one of those lets go of a file.
+     * `sent` does not count, since every file in it has reached a peer and it remembers hundreds.
+     */
+    internal fun sweepShares() {
+        SharedFiles.sweep(ctx) {
+            if (clip.clipSha() == null) null
+            else {
+                val used = clip.heldFiles().mapTo(HashSet()) { it.uri }
+                synchronized(offered) { for (f in offered.values) used.add(f.uri) }
+                upload.get()?.ref?.let { used.add(it.uri) }
+                used
+            }
+        }
     }
 
     /**
@@ -964,6 +990,8 @@ internal class FileExchange internal constructor(
             if (o == null) o = sent[sha]
             o
         }
+        // The cache below may still hold the same content, received from a peer.
+        if (f != null && SharedFiles.isGone(ctx, f.uri)) f = null
         if (f == null) {
             val cached: Uri? = cache.get(sha)
             // No limit here: the cache holds only what this device accepted, waived limits included.

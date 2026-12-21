@@ -209,6 +209,8 @@ class SyncService : Service() {
         clipboard.addPrimaryClipChangedListener(clipListener)
         // A share that came in while the service was not running yet: it is the newest clip.
         takeShared()
+        // What an earlier process left. Off the main thread, because deleting a large file takes a while.
+        clipWorker.execute(files::sweepShares)
 
         val f = IntentFilter()
         f.addAction(Intent.ACTION_SCREEN_ON)
@@ -504,9 +506,7 @@ class SyncService : Service() {
 
         override fun reaches(l: Link, size: Long, waived: Boolean): Boolean { return files.reaches(l, size, waived) }
 
-        override fun keepShared(refs: List<Files.Ref>) {
-            for (r in refs) cache.put(r.sha256, r.uri, r.name, r.mime, r.size)
-        }
+        override fun clipReplaced() { files.sweepShares() }
     }
 
     /** What [FileExchange] may ask of the device. */

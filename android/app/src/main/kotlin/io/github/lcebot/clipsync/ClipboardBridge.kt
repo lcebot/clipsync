@@ -62,6 +62,9 @@ internal class ClipboardBridge internal constructor(
     internal class Shared(val refs: List<Files.Ref>, val waived: Boolean, @Volatile var clip: ClipData) {
         /** Taken by the first of the clip's deliveries to reach [handleClip]. */
         val taken = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        /** It is the current clip, whose files are kept as such; until then this keeps them. */
+        @Volatile var adopted = false
     }
 
     /** What the clipboard needs from the device. Everything shared stays on the far side of this. */
@@ -95,11 +98,8 @@ internal class ClipboardBridge internal constructor(
         /** May a clip of `size` go to the peer at `l`: within its link's limit, or through a relay. */
         fun reaches(l: Link, size: Long, waived: Boolean): Boolean
 
-        /**
-         * Files the share sheet copied into the received files folder: kept and aged out like
-         * received files, and servable from there once their offer is gone.
-         */
-        fun keepShared(refs: List<Files.Ref>)
+        /** Another clip is the current one, so what the last one kept may go. Called outside the lock. */
+        fun clipReplaced()
     }
 
     // ------------------------------------------------------------------ echo suppression
@@ -218,6 +218,13 @@ internal class ClipboardBridge internal constructor(
         if (g != null) return g.members.mapTo(HashSet()) { it.sha256 }
         val f = clipFile ?: return emptySet()
         return setOf(f.sha256)
+    }
+
+    /** The files of the current clip and of the one still waiting to be sent. */
+    internal fun heldFiles(): List<Files.Ref> {
+        synchronized(lock) {
+            return listOfNotNull(clipFile, clipGroup, pendingLocal).flatMap { filesOf(it) }
+        }
     }
 
     internal fun clipTs(): Long {
@@ -370,7 +377,6 @@ internal class ClipboardBridge internal constructor(
                     Logger.i("clip ($source): shared clip already handled, skipped")
                     return
                 }
-                host.keepShared(sh.refs)
             }
             // All or nothing: over the larger limit no peer could take the whole clip, and a part of
             // it is not what the user copied. Unless the user lifted the limits, which only the share
@@ -426,11 +432,13 @@ internal class ClipboardBridge internal constructor(
                 clipFrom = Node.session()
                 clipSha = h
                 holdContent(found)
+                if (isShare) sh.adopted = true
             }
             Logger.i("clip ($source): " + (if (found is String) "text " + found.length + " chars" else found.toString()))
             // copying something new while a file is still moving: stop that transfer first, and
             // withdraw the offers that are now about content nobody wants
             host.supersede(filesOf(found).mapTo(HashSet()) { it.sha256 })
+            host.clipReplaced()
             CopyProgress.superseded(h)
             if (isShare) {
                 CopyProgress.deliver(h, filesOf(found), recipients(found))
@@ -519,6 +527,7 @@ internal class ClipboardBridge internal constructor(
             holdContent(text)      // kept so a third peer that reconnects behind can be given it
         }
         clipboard.setPrimaryClip(ClipData.newPlainText("clipsync", text))
+        host.clipReplaced()
         Logger.i("applied remote clip locally (" + text.length + " chars" +
                 (if (forwarded) ", forwarded" else "") + ")")
 
@@ -608,6 +617,7 @@ internal class ClipboardBridge internal constructor(
             holdContent(ref)
         }
         clipboard.setPrimaryClip(ClipData.newUri(ctx.contentResolver, p.name, uri))
+        host.clipReplaced()
         Logger.i("saved remote file locally (" + p.mime + " " + p.name + " " + p.size + " bytes) as " + uri)
         return true
     }
@@ -643,6 +653,7 @@ internal class ClipboardBridge internal constructor(
         val cd = ClipData.newUri(ctx.contentResolver, first.name, first.uri)
         for (m in group.members.drop(1)) cd.addItem(ctx.contentResolver, ClipData.Item(m.uri))
         clipboard.setPrimaryClip(cd)
+        host.clipReplaced()
         Logger.i("saved remote files locally ($group)")
         return true
     }

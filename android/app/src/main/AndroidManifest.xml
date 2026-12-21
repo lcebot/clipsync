@@ -73,6 +73,20 @@
             </intent-filter>
         </activity>
 
+        <!-- Lets an app the user pastes into read the share sheet's copies (SharedFiles), one URI at a
+             time, by the grant the clipboard issues for each. In the sync process like the sheet
+             and the service, so reading them does not start a second one. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.shared"
+            android:exported="false"
+            android:grantUriPermissions="true"
+            android:process=":sync">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/shared_paths" />
+        </provider>
+
         <!-- specialUse: no 6h/24h cap (unlike dataSync on Android 15).
              Own process (":sync"): swiping the UI task away or a ROM killing the main process
              does not touch the sync; stopWithTask=false for the same reason.

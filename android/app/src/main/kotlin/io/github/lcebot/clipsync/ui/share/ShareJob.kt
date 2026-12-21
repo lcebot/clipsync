@@ -12,6 +12,7 @@ import io.github.lcebot.clipsync.CopyProgress
 import io.github.lcebot.clipsync.Files
 import io.github.lcebot.clipsync.Logger
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.SharedFiles
 import io.github.lcebot.clipsync.Status
 import io.github.lcebot.clipsync.SyncService
 import kotlinx.coroutines.CancellationException
@@ -53,7 +54,7 @@ internal object ShareJob {
         data class SomeOver(val total: Long, val devices: List<Device>) : Ui
 
         /**
-         * Copying into this device's folder and on to the devices, as one run from 0 to [total].
+         * Copying into this app's cache and on to the devices, as one run from 0 to [total].
          * [devices] is how many it is going to, 0 when none is connected.
          */
         data class Copying(val files: Int, val devices: Int, val done: Long, val total: Long, val current: String?) : Ui
@@ -98,7 +99,6 @@ internal object ShareJob {
         val alive: Boolean,
         val lan: Long,
         val internet: Long,
-        val folder: String,
     )
 
     @Synchronized
@@ -143,16 +143,11 @@ internal object ShareJob {
         val p = Config.raw(ctx)
         val internet = p.getProperty("max_file_bytes")?.trim()?.toLongOrNull() ?: DEFAULT_INTERNET
         val lan = p.getProperty("max_file_bytes_local")?.trim()?.toLongOrNull() ?: DEFAULT_LAN
-        val folder = try {
-            Config.relativePathOf(p.getProperty("files_dir", Config.DEFAULT_FILES_DIR).trim())
-        } catch (e: Exception) {
-            Config.relativePathOf(Config.DEFAULT_FILES_DIR)
-        }
         val status = Status.read(ctx)
         val alive = status.alive()
         val peers = if (alive) status.peers else emptyList()
         val routes = Routes.plan(ctx, peers, total)
-        val r = Request(ctx, uris, described.map { it.first }, total, routes, alive, lan, internet, folder)
+        val r = Request(ctx, uris, described.map { it.first }, total, routes, alive, lan, internet)
 
         val question: Ui? = if (routes.isNotEmpty()) {
             val over = routes.count { it.over }
@@ -194,49 +189,63 @@ internal object ShareJob {
         return out
     }
 
-    /** Copy the files into this device's folder, put them on the clipboard, and follow them out. */
+    /** Copy the files into this app's cache, put them on the clipboard, and follow them out. */
     private suspend fun copy(r: Request, waived: Boolean) {
         val ctx = r.ctx
         val going = r.routes.count { waived || !it.over }
         // While the files are copied here and while they go out are one run, so the bar fills once:
         // the two halves of it, when there is anywhere for them to go.
         val halves = if (going > 0) 2 else 1
-        val refs = ArrayList<Files.Ref>()
-        var done = 0L
-        var shown = 0L
         val job = currentCoroutineContext()[Job]
-        for ((i, uri) in r.uris.withIndex()) {
-            val name = r.names[i]
-            ui.value = Ui.Copying(r.uris.size, going, done / halves, r.total, name)
-            try {
-                refs.add(Files.importShared(ctx, r.folder, uri, name, Files.mimeOf(ctx, uri, name)) { n ->
-                    if (job?.isActive == false) throw CancellationException()
-                    done += n
-                    val now = System.nanoTime()
-                    if (now - shown > FRAME_NS) {
-                        shown = now
-                        ui.value = Ui.Copying(r.uris.size, going, done / halves, Math.max(r.total, done), name)
-                    }
-                })
-            } catch (e: Exception) {
-                for (f in refs) try { ctx.contentResolver.delete(f.uri, null, null) } catch (ignored: Exception) {}
-                if (e is CancellationException) throw e
-                Logger.w("share: cannot read $name: $e")
-                end(ctx, Ui.Unreadable(name))
-                return
-            }
-        }
-        val total = refs.sumOf { it.size }
-
-        // First file first: an app that pastes a single item takes that one.
-        val cd = ClipData.newUri(ctx.contentResolver, refs[0].name, refs[0].uri)
-        for (f in refs.drop(1)) cd.addItem(ctx.contentResolver, ClipData.Item(f.uri))
         val clipboard = ctx.getSystemService(ClipboardManager::class.java)
-        // Published before the clipboard holds the clip, so the service's listener can never meet
-        // the clip without knowing it is a share: it would read and hash the files again, and drop
-        // the user's answer about the limits.
-        val shared = ClipboardBridge.Shared(refs, waived, cd)
-        ClipboardBridge.shared = shared
+        var unreadable = ""
+        // Null once a file turned out unreadable: all of them go, or none.
+        val shared = SharedFiles.begin(ctx).use { files ->
+            var done = 0L
+            var shown = 0L
+            for ((i, uri) in r.uris.withIndex()) {
+                val name = r.names[i]
+                ui.value = Ui.Copying(r.uris.size, going, done / halves, r.total, name)
+                try {
+                    files.copy(uri, name, Files.mimeOf(ctx, uri, name)) { n ->
+                        if (job?.isActive == false) throw CancellationException()
+                        done += n
+                        val now = System.nanoTime()
+                        if (now - shown > FRAME_NS) {
+                            shown = now
+                            ui.value = Ui.Copying(r.uris.size, going, done / halves, Math.max(r.total, done), name)
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Logger.w("share: cannot read $name: $e")
+                    unreadable = name
+                    return@use null
+                }
+            }
+            val refs = try {
+                files.finish()
+            } catch (e: Exception) {
+                Logger.w("share: cannot keep the copies: $e")
+                unreadable = r.names[0]
+                return@use null
+            }
+            // First file first: an app that pastes a single item takes that one.
+            val cd = ClipData.newUri(ctx.contentResolver, refs[0].name, refs[0].uri)
+            for (f in refs.drop(1)) cd.addItem(ctx.contentResolver, ClipData.Item(f.uri))
+            // Published before the clipboard holds the clip, so the service's listener can never meet
+            // the clip without knowing it is a share: it would read and hash the files again, and drop
+            // the user's answer about the limits. Before the import closes as well, since from here on
+            // this is what keeps the files.
+            ClipboardBridge.Shared(refs, waived, cd).also { ClipboardBridge.shared = it }
+        }
+        if (shared == null) {
+            end(ctx, Ui.Unreadable(unreadable))
+            return
+        }
+        val refs = shared.refs
+        val total = refs.sumOf { it.size }
+        val cd = shared.clip
         withContext(Dispatchers.Main) { clipboard?.setPrimaryClip(cd) }
         // Read back for the system's stamp, which lets the clipboard code tell this delivery from the
         // listener's; only an app in front may read, so a sheet already sent away keeps its own.
@@ -246,6 +255,8 @@ internal object ShareJob {
         val sha = if (refs.size == 1) refs[0].sha256 else Files.groupId(refs.map { it.sha256 })
 
         if (!r.alive) {
+            // No service to let go of the shares before this one, and none that uses them.
+            SharedFiles.sweep(ctx) { emptySet() }
             end(ctx, Ui.Local(refs.size))
             return
         }

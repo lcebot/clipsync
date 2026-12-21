@@ -133,54 +133,6 @@ object Files {
         return Crypto.toHex(md.digest(shas.joinToString("\n").toByteArray(StandardCharsets.US_ASCII)))
     }
 
-    /**
-     * Copy a shared file into `relativePath` as a file of our own, hashing it on the way.
-     *
-     * A share grants read access to the activity that received it, and only for as long as that
-     * activity lives, while a transfer may be resumed hours later from the service. So the bytes are
-     * copied first, under the same folder received files go to, and everything after reads the copy.
-     *
-     * @param onBytes called with each block copied, for the share sheet's progress
-     */
-    @Throws(Exception::class)
-    fun importShared(ctx: Context, relativePath: String, src: Uri, name: String, mime: String,
-                     onBytes: (Int) -> Unit): Ref {
-        val v = ContentValues()
-        v.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-        v.put(MediaStore.MediaColumns.MIME_TYPE, mime)
-        v.put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-        v.put(MediaStore.MediaColumns.IS_PENDING, 1)
-        val coll = if (relativePath.startsWith("Download"))
-            MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        else MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val r = ctx.contentResolver
-        val dst = r.insert(coll, v) ?: throw IOException("MediaStore insert failed")
-        try {
-            val md = MessageDigest.getInstance("SHA-256")
-            var total = 0L
-            open(ctx, src).use { inp ->
-                (r.openOutputStream(dst) ?: throw IOException("cannot open $dst")).use { out ->
-                    val buf = ByteArray(256 * 1024)
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n <= 0) break
-                        out.write(buf, 0, n)
-                        md.update(buf, 0, n)
-                        total += n
-                        onBytes(n)
-                    }
-                }
-            }
-            val done = ContentValues()
-            done.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            r.update(dst, done, null, null)
-            return Ref(dst, name, mime, total, Crypto.toHex(md.digest()))
-        } catch (e: Exception) {
-            try { r.delete(dst, null, null) } catch (ignored: Exception) {}
-            throw e
-        }
-    }
-
     /** The name and declared size of a shared URI, without reading it. Size -1 when unknown. */
     fun describe(ctx: Context, uri: Uri): Pair<String, Long> {
         var name: String? = null
