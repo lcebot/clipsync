@@ -377,7 +377,6 @@ object Files {
         val mime: String,
         val size: Long,
         sha: String,
-        val seq: Long,
         private val map: File,
     ) {
         val sha256: String = sha
@@ -403,6 +402,19 @@ object Files {
         /** The newest snapshot on disk, so an older one finishing late cannot replace it. */
         private var savedGen = 0L
         private var finalized = false
+        /**
+         * The file's version in this device's clock, from the OFFER this download answers. Kept here
+         * rather than read back from the offer table, which may have dropped the header by the time
+         * a long download ends. Not saved with the map: a resumed download is always answering a
+         * fresh OFFER, which sets it again.
+         */
+        @Volatile var ts: Long = 0
+        /**
+         * [finalizeFile] is hashing the file outside the monitor. Every chunk is in by then and the
+         * channel is closed, so nothing a reader looks at changes; the flag only keeps a second
+         * finalizer and [keep] from acting on a file whose verdict is still out.
+         */
+        private var finalizing = false
         /** See [claimFirstChunk]. */
         private var firstChunkClaimed = false
         /** See [claimReask]. */
@@ -424,7 +436,7 @@ object Files {
                         val o = JSONObject(String(inp.readAllBytes(), StandardCharsets.UTF_8))
                         val p = Partial(
                             ctx, Uri.parse(o.getString("uri")), o.getString("name"), o.getString("mime"),
-                            o.getLong("size"), sha, o.optLong("seq", 0), map,
+                            o.getLong("size"), sha, map,
                         )
                         val a = o.optJSONArray("have")
                         if (a != null) for (i in 0 until a.length()) p.have.set(a.getInt(i))
@@ -443,7 +455,7 @@ object Files {
              */
             @Throws(Exception::class)
             fun create(
-                ctx: Context, relativePath: String, name: String, mime: String, size: Long, sha: String, seq: Long,
+                ctx: Context, relativePath: String, name: String, mime: String, size: Long, sha: String,
             ): Partial {
                 val v = ContentValues()
                 v.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
@@ -454,7 +466,7 @@ object Files {
                     MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                 else MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                 val uri = ctx.contentResolver.insert(coll, v) ?: throw IOException("MediaStore insert failed")
-                val p = Partial(ctx, uri, name, mime, size, sha, seq, mapFile(ctx, sha))
+                val p = Partial(ctx, uri, name, mime, size, sha, mapFile(ctx, sha))
                 p.openChannel()
                 val c = p.ch ?: throw NullPointerException("channel not open")
                 if (size > 0 && c.size() < size) c.write(ByteBuffer.wrap(ByteArray(1)), size - 1)   // pre-size
@@ -659,7 +671,7 @@ object Files {
             }
             val s: String = try {
                 JSONObject().put("uri", uri.toString()).put("name", name).put("mime", mime)
-                    .put("size", size).put("seq", seq).put("have", a).toString()
+                    .put("size", size).put("have", a).toString()
             } catch (e: Exception) {
                 throw IOException(e)
             }
@@ -685,44 +697,73 @@ object Files {
             }
         }
 
-        /** Verify the whole file, publish the row, drop the map. Returns the final URI. */
-        @Synchronized
+        /**
+         * Verify the whole file, publish the row, drop the map. Returns the final URI.
+         *
+         * The hash runs outside the monitor, because it reads the whole file (seconds per gigabyte
+         * on a phone) and the relay's serve threads wait on that monitor for chunks of this very
+         * file; they only need `have`, which is full and stays so. The decision to hash and the
+         * publish are each taken under the monitor, with [finalizing] marking the window between.
+         */
+        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
         @Throws(Exception::class)
         fun finalizeFile(): Uri {
-            if (finalized) return uri
-            closeChannel()
-            val md = MessageDigest.getInstance("SHA-256")
-            ctx.contentResolver.openInputStream(uri).use { inp ->
-                if (inp == null) throw IOException("cannot re-open $uri")
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val k = inp.read(buf)
-                    if (k <= 0) break
-                    md.update(buf, 0, k)
+            synchronized(this) {
+                try {
+                    while (finalizing) (this as java.lang.Object).wait()
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw java.io.InterruptedIOException("finalize $name")
+                }
+                if (finalized) return uri
+                // Claimed before closeChannel, whose wait releases the monitor: a second finalizer
+                // arriving then waits above instead of hashing the file as well.
+                finalizing = true
+                closeChannel()
+            }
+            try {
+                val md = MessageDigest.getInstance("SHA-256")
+                ctx.contentResolver.openInputStream(uri).use { inp ->
+                    if (inp == null) throw IOException("cannot re-open $uri")
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val k = inp.read(buf)
+                        if (k <= 0) break
+                        md.update(buf, 0, k)
+                    }
+                }
+                synchronized(this) {
+                    if (Crypto.toHex(md.digest()) != sha256) {
+                        discard()
+                        throw IOException("hash mismatch after reassembly")
+                    }
+                    val v = ContentValues()
+                    v.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    ctx.contentResolver.update(uri, v, null, null)
+                    map.delete()
+                    finalized = true
+                }
+                return uri
+            } finally {
+                synchronized(this) {
+                    finalizing = false
+                    // Wakes a second finalizer, which then finds the verdict.
+                    (this as java.lang.Object).notifyAll()
                 }
             }
-            if (Crypto.toHex(md.digest()) != sha256) {
-                discard()
-                throw IOException("hash mismatch after reassembly")
-            }
-            val v = ContentValues()
-            v.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            ctx.contentResolver.update(uri, v, null, null)
-            map.delete()
-            finalized = true
-            return uri
         }
 
         /** Stop for now; everything stays on disk for a later resume. */
         @Synchronized
         fun keep() {
             closeChannel()                 // first, so the map below has every writer's chunk in it
-            try { if (!finalized) saveMap() } catch (ignored: IOException) {}
+            // Not while finalizing: the map is about to be dropped, or deleted with the file.
+            try { if (!finalized && !finalizing) saveMap() } catch (ignored: IOException) {}
             firstChunkClaimed = false      // a resumed transfer may announce its first chunk again
         }
 
         @Synchronized
-        fun discard() {
+        private fun discard() {
             closeChannel()
             try { ctx.contentResolver.delete(uri, null, null) } catch (ignored: Exception) {}
             map.delete()

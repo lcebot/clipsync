@@ -19,13 +19,23 @@ param(
     # elevated copy below, because that copy may not be the same person. On a standard user's PC,
     # UAC elevation runs as a DIFFERENT account, so $env:USERNAME inside it names the administrator
     # who typed the password, and a task triggered by that account's logon never fires.
-    [string] $ForUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    [string] $ForUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name,
+    # Set by the unelevated copy when it starts this one elevated. That copy opens the settings
+    # window itself once this one has installed, so the window runs as $ForUser and unelevated.
+    [switch] $Relaunched
 )
 
 # Stop on the first error rather than carrying on with a half-install. Every step below is
 # idempotent, so the answer to a failure is to fix it and run this again, which is only useful if
 # the run stops where it broke instead of continuing past it.
 $ErrorActionPreference = 'Stop'
+
+$here  = $PSScriptRoot
+$app   = Join-Path $here 'app'
+$exe   = Join-Path $app 'ClipSync.exe'
+# The files the program writes for itself, the same folder clipsync_config.DATA_DIR names.
+$data  = Join-Path $here 'data'
+$stateFile = Join-Path $data 'install-state.json'
 
 # --- elevation -------------------------------------------------------------------------------
 # Asking is the first thing, before any work: the alternative, doing what can be done unelevated
@@ -39,10 +49,11 @@ $isAdmin = ([Security.Principal.WindowsPrincipal]$identity).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
     Write-Host "ClipSync needs administrator rights to add firewall rules and a scheduled task."
+    $wasInstalled = Test-Path $stateFile
     try {
-        Start-Process -FilePath (Get-Process -Id $PID).Path -Verb RunAs -ArgumentList @(
+        $elevated = Start-Process -FilePath (Get-Process -Id $PID).Path -Verb RunAs -PassThru -ArgumentList @(
             '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"",
-            '-ForUser', "`"$ForUser`"")
+            '-ForUser', "`"$ForUser`"", '-Relaunched')
     } catch {
         # The user said no. THAT is the failure, not the lack of rights a moment ago.
         Write-Host ""
@@ -50,16 +61,29 @@ if (-not $isAdmin) {
         Write-Host "task cannot be created, so nothing was installed." -ForegroundColor Red
         exit 1
     }
+    # The first-run settings window is opened from here and not by the elevated copy, because that
+    # copy may be another account: an administrator's password typed over a standard user's
+    # shoulder. A window running as that administrator would write config.json for the wrong
+    # account. The record is the last thing the elevated copy writes, so its appearing means the
+    # install finished; the elevated window stays open for reading (-NoExit), which is why this
+    # watches for the file and does not only wait for the process, and an elevated copy that exits
+    # without writing it failed.
+    if (-not $wasInstalled) {
+        while (-not (Test-Path $stateFile)) {
+            if ($elevated.WaitForExit(500)) { break }
+        }
+        if (Test-Path $stateFile) {
+            Write-Host "Opening the settings window so you can set a key..."
+            Start-Process -FilePath $exe -WorkingDirectory $app
+        }
+    }
     exit 0
 }
 
-$here  = $PSScriptRoot
-$app   = Join-Path $here 'app'
-$exe   = Join-Path $app 'ClipSync.exe'
-# The files the program writes for itself, the same folder clipsync_config.DATA_DIR names.
-$data  = Join-Path $here 'data'
-$stateFile = Join-Path $data 'install-state.json'
-$state = @{ rules = @(); task = $null }
+# for_user is the account the service runs as, kept for the settings window: an Apply there rewrites
+# config.json and sets its ACL again, and when that window runs as someone else it still has to let
+# this account read the file.
+$state = @{ rules = @(); task = $null; for_user = $ForUser }
 
 # Read now rather than at the end, because the firewall section has to know which rules an earlier
 # run created in order to clean up the ones that named a different port. $null when there is no file
@@ -228,8 +252,9 @@ Write-Host "ClipSync is installed and running. Changes are recorded in install-s
 
 # --- first run -----------------------------------------------------------------------------------
 # Only the first time. There is nothing useful to say to someone re-running the installer, and a
-# window that opens itself on every run is a window that gets closed without being read.
-if ($firstInstall) {
+# window that opens itself on every run is a window that gets closed without being read. When an
+# unelevated copy started this one, that copy opens it instead, as the user.
+if ($firstInstall -and -not $Relaunched) {
     Write-Host "Opening the settings window so you can set a key..."
     Start-Process -FilePath $exe -WorkingDirectory $app
 }

@@ -171,7 +171,6 @@ class SyncService : Service() {
     // ------------------------------------------------------------------ lifecycle
     override fun onCreate() {
         super.onCreate()
-        Logger.init(this)
         // First line of every run. The id is per-process (see Node), so this line is what ties every
         // later "connected" line to the session it belongs to.
         Logger.i("ClipSync " + Node.name() + ", node " + Node.shortId(Node.id()) +
@@ -179,7 +178,7 @@ class SyncService : Service() {
         startForegroundQuiet()             // must happen promptly after startForegroundService()
         try {
             cfg = Config.load(this)
-            Node.setRelayOptOut(cfg.relayOptOut)
+            Node.freeze(this, cfg.relayOptOut)
             Node.setFileLimits(cfg.maxFileBytes, cfg.maxFileBytesLocal)
         } catch (e: RuntimeException) {
             Logger.w("invalid config: " + e.message + "; open the app and fix it")
@@ -305,7 +304,7 @@ class SyncService : Service() {
             return
         }
         cfg = next
-        Node.setRelayOptOut(cfg.relayOptOut)
+        Node.freeze(this, cfg.relayOptOut)
         Node.setFileLimits(cfg.maxFileBytes, cfg.maxFileBytesLocal)
         Logger.i("config reloaded: " + targets(cfg) +
                 ", " + cfg.threads + " streams, files in " + cfg.filesDir)
@@ -490,7 +489,7 @@ class SyncService : Service() {
 
         override fun knownPeerIds(): Set<String> { return peers.knownPeerIds() }
 
-        override fun sendClip(l: Link, clip: Any) { this@SyncService.sendClip(l, clip) }
+        override fun sendClip(l: Link, clip: Any, ts: Long) { this@SyncService.sendClip(l, clip, ts) }
 
         override fun supersede(except: Set<String>) { files.supersede(except) }
 
@@ -529,10 +528,10 @@ class SyncService : Service() {
      * the peer answers WANT.
      * Nothing else in the app has to know which kind a clip is.
      */
-    private fun sendClip(link: Link, o: Any) {
+    private fun sendClip(link: Link, o: Any, ts: Long = 0) {
         when (o) {
-            is Files.Ref -> files.offer(link, o)
-            is Files.Group -> files.offerGroup(link, o)
+            is Files.Ref -> files.offer(link, o, ts)
+            is Files.Group -> files.offerGroup(link, o, ts)
             else -> clip.sendText(link, o as String)
         }
     }

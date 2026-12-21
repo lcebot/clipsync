@@ -35,26 +35,13 @@ object Node {
      */
     private val ID: String = UUID.randomUUID().toString()
 
-    /**
-     * When true, [persistent] returns false regardless of the actual charging and
-     * exemption state. Set from the config's `relay_opt_out` field by the service on startup
-     * and on reload. A volatile boolean: two threads (the service main thread and the config
-     * reload) can write it, and every connection thread reads it.
-     */
-    @Volatile
-    private var relayOptOut: Boolean = false
-
     internal fun id(): String {
         return ID
     }
 
-    internal fun setRelayOptOut(optOut: Boolean) {
-        relayOptOut = optOut
-    }
-
     /**
      * The two file limits this node keeps, as HELLO declares them: set from the configuration like
-     * [relayOptOut], because a connection builds its HELLO with no configuration in hand.
+     * [freeze], because a connection builds its HELLO with no configuration in hand.
      */
     @Volatile internal var maxFile: Long = 0
         private set
@@ -92,20 +79,6 @@ object Node {
     }
 
     /**
-     * Can this device hold a connection while idle?
-     *
-     * **A declaration of capability, not an inference from type**. It is true only when the
-     * device is charging *and* has the exemptions it needs to survive being idle, because a
-     * non-rooted phone on charge still gets frozen, and electing it as the LAN's relay would elect a
-     * node that silently stops relaying. Saying "yes" here when the answer is "no" is worse than
-     * saying "no": the network would route through it and lose the traffic.
-     */
-    internal fun persistent(ctx: Context): Boolean {
-        if (relayOptOut) return false
-        return charging(ctx) && exempt(ctx)
-    }
-
-    /**
      * `mains` | `high` | `medium` | `low`: four buckets and not a percentage, because peers show
      * it, and what this device acts on is one bucket: at `low` it refuses to relay.
      */
@@ -119,27 +92,44 @@ object Node {
         return "low"
     }
 
-    /** The two HELLO fields the relay election rates a node by. */
-    internal class Declared(val persistent: Boolean, val type: String)
+    /**
+     * The two HELLO fields the relay election rates a node by.
+     *
+     * @property persistent can this device hold a connection while idle? **A declaration of
+     *   capability, not an inference from type**: true only when the relay opt-out is off and the
+     *   device is charging *and* has the exemptions it needs to survive being idle, because a
+     *   non-rooted phone on charge still gets frozen, and electing it as the LAN's relay would
+     *   elect a node that silently stops relaying. Saying "yes" here when the answer is "no" is
+     *   worse than saying "no": the network would route through it and lose the traffic.
+     */
+    internal class Election(val persistent: Boolean, val type: String)
 
     /**
-     * What this device last declared in a peer-link HELLO, recorded by [Hello.control].
+     * This device's [Election] fields, frozen by [freeze].
      *
-     * Peers rate this device by what it declared, not by what is true now, and both fields can
-     * change while the process runs: [persistent] with the charger and the relay opt-out, [type]
-     * when a foldable opens out past 600 dp. So the election here rates it by the same values; a
-     * charger plugged in mid-session would otherwise make this end pick a different winner from
-     * everyone else, which is the one outcome the shared order exists to prevent.
+     * Every peer rates this device by what its HELLO declared and keeps that for the life of the
+     * link, while both inputs can change under a running process: `persistent` with the charger,
+     * [type] when a foldable opens out past 600 dp. So both are read once, at service start and at
+     * every reload, and every HELLO declares the frozen values and the election here rates this
+     * device by them as well. That way every node's order agrees, which is the one thing the shared
+     * order exists for: with a live value, a charger plugged in mid-session would make this end
+     * pick a different relay from everyone else. A reload drops every link, so the next HELLOs
+     * carry what it froze. A change in charge in between waits for that; RELAY_ASK still refuses
+     * on the live battery reading.
      */
-    @Volatile private var lastDeclared: Declared? = null
+    @Volatile private var frozen: Election? = null
 
-    internal fun declare(persistent: Boolean, type: String) {
-        lastDeclared = Declared(persistent, type)
+    /** Read [Election]'s inputs now and keep them; `relay_opt_out` from the configuration. */
+    internal fun freeze(ctx: Context, relayOptOut: Boolean) {
+        frozen = Election(!relayOptOut && charging(ctx) && exempt(ctx), type(ctx))
     }
 
-    /** See [lastDeclared]; the live values until the first HELLO has been built. */
-    internal fun declared(ctx: Context): Declared {
-        return lastDeclared ?: Declared(persistent(ctx), type(ctx))
+    /**
+     * See [frozen]. Before the first [freeze] it claims no persistence, the safe direction for the
+     * reason given at [Election.persistent].
+     */
+    internal fun election(ctx: Context): Election {
+        return frozen ?: Election(false, type(ctx))
     }
 
     private fun charging(ctx: Context): Boolean {

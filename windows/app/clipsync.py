@@ -9,14 +9,14 @@ Inbound and outbound connections are the same thing once the handshake is over: 
 SecureChannel, the same registry in SyncState.clients, the same broadcast.  Only the nonce exchange
 differs, by which end opened the socket.
 
-Protocol (must match the Android side, see Connection.java / SyncService.java):
+Protocol (must match the Android side, see Connection.kt / SyncService.kt):
   handshake : client -> 32B Nc ; server -> 32B Ns
   keys      : HKDF-SHA256(ikm=PSK, salt=Nc||Ns, info="clipsync c2s"/"clipsync s2c") -> 32B each
   nonce     : 12B = 4 zero bytes || u64 big-endian counter, per direction, starts at 0
   frame     : u32 BE len || ChaCha20-Poly1305(type(1B) || payload)
   types     : 1 HELLO   2 BYE {reason}   3 PING {t1}   4 PONG {t1,t2,t3}   5 KEYS {psk,since,next}
               6 CLIP {ts,from,to,forwarded,mime,sha256,data}
-              7 OFFER {seq,name,mime,size,sha256,from,to,forwarded,
+              7 OFFER {seq,ts,name,mime,size,sha256,from,to,forwarded,
                        [bundle,index,count,total], [limit_waived]}  8 WANT {sha256,ranges}
               9 HAVE {sha256}  10 SKIP {sha256,reason}
              11 CHUNK u32 index||bytes  12 PULL {sha256,ranges}
@@ -61,7 +61,6 @@ import atexit
 import ctypes
 import ctypes.wintypes as wt
 import hashlib
-import hmac
 import ipaddress
 import json
 import logging
@@ -84,9 +83,9 @@ from concurrent.futures import ThreadPoolExecutor
 # can import the rules instead of restating them. That module is deliberately free of side effects;
 # this one is not (it configures logging and registers a clipboard format below), which is why the
 # dependency only runs one way.
-from clipsync_config import (CHUNK, LOG_PATH, Cfg, is_self, Schedule, schedule_from_raw,  # noqa: E402
-                             schedule_to_raw, save_schedule, read_config, random_psk_hex,
-                             short_key, as_bool, check_psk, EXTEND_MS, PRE_RETIRE_MS)
+from clipsync_config import (CHUNK, LOG_PATH, Cfg, is_self, Schedule,  # noqa: E402
+                             save_schedule, read_config, random_psk_hex,
+                             short_key, check_psk, EXTEND_MS, PRE_RETIRE_MS)
 from clipsync_image import bmp_to_png, png_and_dib   # noqa: E402
 from clipsync_node import declaration, node_id, node_name, short_id   # noqa: E402
 # Frame types, the key schedule and SecureChannel, so that clipsync_pair.py can speak the protocol
@@ -139,6 +138,17 @@ def link_limit(cfg: Cfg, ch: SecureChannel) -> int:
     return min(own, theirs) if theirs > 0 else own
 
 
+def local_ts(ts, ch: SecureChannel) -> int:
+    """A version stamped in the clock of the peer at the other end of `ch`, in this node's clock.
+
+    The one conversion for text, files and groups, so that all three are compared in the same
+    domain. A missing or zero stamp stays zero: the sender gave no version, which is not a very old
+    one.
+    """
+    ts = int(ts or 0)
+    return ts - getattr(ch, "clock_offset", 0) if ts > 0 else 0
+
+
 def priority_key(persistent: bool, node_type: str) -> tuple:
     """Comparable priority tuple for relay election: lower is higher priority.
 
@@ -147,17 +157,22 @@ def priority_key(persistent: bool, node_type: str) -> tuple:
     **total**: every node computes the same answer from the same declarations, so the relay is
     derived rather than elected and not one message is exchanged to decide it.
 
-    Battery is left out on purpose. A relay low on battery refuses RELAY_ASK on its live battery
-    level and the walk moves on to the next candidate, so the order does not need it; and every
-    input left in is one that cannot change during a link, so every node keeps the same order
-    however the batteries around it move.
+    `persistent` and `type` are what each node declared in its HELLO, never a live reading, and a
+    node rates itself by its own declaration. A PC declares `persistent` from relay_opt_out, which
+    holds for the life of the process because Apply restarts the service; a phone freezes the value
+    it declares for each service start or reload. So the order every node computes agrees for as
+    long as the links it is computed over last.
+
+    Battery is left out on purpose, because it changes while a link is up. A relay low on battery
+    refuses RELAY_ASK on its live battery level and the walk moves on to the next candidate, so the
+    order does not need it.
     """
     type_rank = {"pc": 2, "tablet": 1}.get(node_type, 0)
     return (0 if persistent else 1, -type_rank)
 
 
 class _Bounded:
-    """Insertion-ordered, bounded membership set. Mirrors SyncService.sentHashes.
+    """Insertion-ordered, bounded membership set. Mirrors ClipboardBridge.sentHashes.
 
     Echo suppression needs more than a single remembered hash per direction, because with three or
     more nodes a clip can circulate, A's, then B's, before A's own copy comes back around, and a
@@ -345,6 +360,9 @@ class Partial:
         self.finalized = False
         self.first_chunk_claimed = False      # see claim_first_chunk()
         self.origin = None                    # control channel of the device sending it
+        # The file's version in this node's clock, from the OFFER `origin` sent. Set with `origin`
+        # and never persisted, because a stamp is only meaningful with the link it was converted by.
+        self.ts = 0
         self.streams = 0                      # data connections that have pushed a chunk at it
         self.retries = 0
         self.unsaved = 0
@@ -1111,6 +1129,7 @@ class GroupRx:
         self.id, self.count, self.total = bid, count, total
         self.origin = origin
         self.seq = int(hdr.get("seq", 0) or 0)
+        self.ts = local_ts(hdr.get("ts"), origin)     # set again with `origin`
         self.from_id = str(hdr.get("from", ""))
         self.to = [str(x) for x in (hdr.get("to") or [])]
         self.forwarded = bool(hdr.get("forwarded", False))
@@ -1207,7 +1226,7 @@ class SyncState:
         # life of the process, which is why the idle claim only stretches the back-off to its
         # maximum instead of suppressing the dial outright. Mirrors PeerRegistry.idlePeers.
         self.idle_peers: set[str] = set()
-        # Key rotation state, mirroring SyncService.java's cfg.keys / cfg.rotate.
+        # Key rotation state, mirroring KeyRotation.kt's cfg.keys / cfg.rotate.
         self.schedule = cfg.keys
         self.rotate = cfg.rotate
         # Held across reading the schedule, computing the next one and persisting it, by on_keys on
@@ -1535,7 +1554,7 @@ class SyncState:
 
     # -- frames --
     def header(self, item: Item, *, forwarded: bool = False, from_id: str = "",
-               seq: int = 0, to=None, group: Item = None, index: int = 0,
+               seq: int = 0, ts: int = 0, to=None, group: Item = None, index: int = 0,
                limit_waived: bool = False) -> dict:
         """An OFFER header.
 
@@ -1546,9 +1565,12 @@ class SyncState:
         the clipboard and offered onwards again.
 
         `seq` and `from` together with the digest are also the seen-set key, so a forwarded copy of
-        a file keeps the *originator's* identity rather than acquiring ours.
+        a file keeps the *originator's* identity rather than acquiring ours. `ts` is the version,
+        which a forwarder or relay passes in already in its own clock; an originator passes none,
+        and the version is then its `seq`.
         """
-        hdr = {"seq": seq or int(time.time() * 1000), "name": item.name, "mime": item.mime,
+        seq = seq or int(time.time() * 1000)
+        hdr = {"seq": seq, "ts": ts or seq, "name": item.name, "mime": item.mime,
                "size": item.size, "sha256": item.sha256, "forwarded": forwarded,
                "from": from_id or node_id(),
                "to": list(self.known_peer_ids()) if to is None else list(to)}
@@ -1572,7 +1594,10 @@ class SyncState:
 
     def announce(self, item: Item, targets, *, ts=0, from_id="", forwarded=False, extra_to=None,
                  seq=0):
-        """Push text (with its version fields), or offer a file."""
+        """Push text, or offer a file or a group.
+
+        `ts` is the version in this node's clock, which a forwarder passes in; without it text goes
+        at the current clip's version and a file at its `seq`, as an originator's does."""
         all_ids = self.known_peer_ids()
         if extra_to:
             all_ids |= extra_to
@@ -1597,12 +1622,13 @@ class SyncState:
                     group_seq = seq or int(time.time() * 1000)
                     for i, m in enumerate(item.members):
                         c.send_json(T_OFFER, self.header(m, forwarded=forwarded, from_id=from_id,
-                                                         seq=group_seq, to=all_ids, group=item, index=i,
-                                                         limit_waived=item.limit_waived))
+                                                         seq=group_seq, ts=ts, to=all_ids, group=item,
+                                                         index=i, limit_waived=item.limit_waived))
                     log.info("offered %s to %s%s", item, c.device, " (forwarded)" if forwarded else "")
                 else:
                     c.send_json(T_OFFER, self.header(item, forwarded=forwarded, from_id=from_id,
-                                                     seq=seq, to=all_ids, limit_waived=item.limit_waived))
+                                                     seq=seq, ts=ts, to=all_ids,
+                                                     limit_waived=item.limit_waived))
                     log.info("offered %s to %s%s", item.name, c.device,
                              " (forwarded)" if forwarded else "")
             except Exception as e:
@@ -1633,7 +1659,8 @@ class SyncState:
         # third node.  The sha check above handles the common case; this guard is a tiebreak.
         if peer_clip_ts > 0 and (ts, from_id) <= (peer_clip_ts, ch.node_id or ""):
             return
-        self.announce(item, [ch])
+        # At the clip's own version, so a file is not passed off as newer than it is.
+        self.announce(item, [ch], ts=ts)
 
     # -- local clipboard changed --
     def write_clipboard(self, setter, *args) -> bool:
@@ -1841,8 +1868,8 @@ class SyncState:
         holds. Members are then fetched one at a time, in order, so a group moves through the same
         single transfer per peer that one file does, and goes onto the clipboard when the last is in.
 
-        No relay election: a relay offers what it fetched as a single file, so a member fetched
-        through one would arrive outside its group. Every member comes straight from the origin.
+        Each member goes through the same relay election as a single file. A relay offers the
+        member it fetched as a single file, and `_member_done` files it into its group by digest.
         """
         sha = str(hdr.get("sha256", ""))
         bid = str(hdr.get("bundle", ""))
@@ -1882,6 +1909,7 @@ class SyncState:
                              "which its sender lifted" if waived else "so through a relay")
             elif g.origin not in self.clients:
                 g.origin = origin               # the same group again, over a link that is still up
+                g.ts = local_ts(hdr.get("ts"), origin)
             g.members[index] = hdr
             self.member_group[sha] = bid
             reoffer = sha == g.active
@@ -1959,20 +1987,19 @@ class SyncState:
         item = Item.group(members, limit_waived=g.limit_waived)
         item._sha = g.id                        # the originator's id, which every node keys on
         origin = g.origin
-        norm_ts = g.seq - getattr(origin, "clock_offset", 0)
         author = g.from_id or (origin.node_id or "")
         with self.lock:
             if g.id in self.sent_hashes or g.id in self.remote_hashes:
                 return
             # Compared as a single file is (see _apply_remote).
-            stale = g.seq > 0 and not self._newer_locked(norm_ts, author)
+            stale = g.ts > 0 and not self._newer_locked(g.ts, author)
             if not stale:
                 self.remote_hashes.add(g.id)
                 for m in members:
                     self.remote_hashes.add(m.sha256)
                 self.latest_item = item
-                if g.seq > 0:
-                    self.clip_ts = norm_ts
+                if g.ts > 0:
+                    self.clip_ts = g.ts
                     self.clip_from = author
                 self.clip_sha = g.id
                 others = [c for c in self.clients if c is not origin]
@@ -1994,7 +2021,7 @@ class SyncState:
         targets = [c for c in others if c.node_id and c.node_id not in to_set]
         if targets:
             self.announce(item, targets, forwarded=True, from_id=g.from_id or node_id(),
-                          seq=g.seq, extra_to=to_set)
+                          seq=g.seq, ts=g.ts, extra_to=to_set)
 
     def _want_from_peer(self, hdr: dict, origin: SecureChannel):
         """The common WANT path: prepare a Partial, send WANT (extracted for relay fallback)."""
@@ -2021,6 +2048,7 @@ class SyncState:
                 return
             self.cache.partials[sha] = pt
         pt.origin = origin
+        pt.ts = local_ts(hdr.get("ts"), origin)
         pt.retries = 0
         missing = pt.missing()
         if not missing:
@@ -2171,13 +2199,13 @@ class SyncState:
         # Offer it to every waiter that asked us to relay this file, carrying the originator's
         # seq/from, since this is the only caller that still holds them, and without them the completed
         # offer would land under a different seen-set key than the early one already sent.
-        self.offer_to_waiters(pt.sha, seq=pt.seq, from_id=pt.origin_id)
+        self.offer_to_waiters(pt.sha, seq=pt.seq, from_id=pt.origin_id, ts=pt.ts)
         if self._member_done(pt.sha, path):
             return
         received = Item.from_path(path, pt.mime, pt.sha)
         received.limit_waived = pt.limit_waived
-        self._apply_remote(received, pt.origin or ch,
-                           forwarded=pt.forwarded, to=pt.to, from_id=pt.origin_id, seq=pt.seq)
+        self._apply_remote(received, pt.origin or ch, forwarded=pt.forwarded, to=pt.to,
+                           from_id=pt.origin_id, seq=pt.seq, ts=pt.ts)
 
     def _receipt(self, sha: str, origin_id: str):
         """Tell the originator a file is here, whichever way it came. A HAVE after the fact: it is
@@ -2470,9 +2498,7 @@ class SyncState:
         remote_from = str(msg.get("from", ""))
         forwarded = bool(msg.get("forwarded", False))
 
-        # Normalise ts into local clock domain.
-        offset = getattr(origin, "clock_offset", 0)
-        norm_ts = remote_ts - offset
+        norm_ts = local_ts(remote_ts, origin)
 
         # Seen-set check. The digest is part of the key, not just (ts, from): two different clips
         # from one sender can land in the same millisecond, and a key without it would drop the
@@ -2505,14 +2531,15 @@ class SyncState:
 
         # Forward to exactly `my peers ∖ to`: the ones the origin could not reach itself. One hop
         # only: a frame we forward is marked so and nobody forwards it again, which bounds the
-        # depth at two without a TTL, and it never goes back down the link it arrived on.
+        # depth at two without a TTL, and it never goes back down the link it arrived on. It goes
+        # at its version in this node's clock, because the next hop has no offset to the origin.
         if not forwarded and others:
             to_set = set(msg.get("to") or [])
             to_set.add(remote_from)
             to_set.add(node_id())
             forward_targets = [c for c in others if c.node_id and c.node_id not in to_set]
             if forward_targets:
-                self.announce(item, forward_targets, ts=remote_ts, from_id=remote_from,
+                self.announce(item, forward_targets, ts=norm_ts, from_id=remote_from,
                               forwarded=True, extra_to=to_set)
                 for c in forward_targets:
                     log.info("forwarded clip to %s", c.device)
@@ -2524,7 +2551,7 @@ class SyncState:
         return self.clip_ts <= 0 or (norm_ts, from_id) > (self.clip_ts, self.clip_from)
 
     def _apply_remote(self, item: Item, origin: SecureChannel, *, forwarded: bool = False,
-                      to=None, from_id: str = "", seq: int = 0):
+                      to=None, from_id: str = "", seq: int = 0, ts: int = 0):
         """Apply a received file to the local clipboard, and forward it where text would go.
 
         Forwarding is the same rule as for text (`on_remote_text`), and it has to be: unconditional
@@ -2533,23 +2560,24 @@ class SyncState:
         the OFFER's `to` list did not already cover, carries `forwarded=True` so they pass it no
         further, and keeps the originator's `from`/`seq` so everyone's seen-set agrees about which
         file this is.
+
+        `ts` is the file's version, already in this node's clock (see local_ts), and 0 when the
+        OFFER gave none. Versioned like a text clip, with the OFFER's `from` as the originator, the
+        same as Android's adoptFile.
         """
         h = item.sha256
-        # Versioned like a text clip, with the originator's `seq` in our clock domain as the
-        # timestamp and the OFFER's `from` as the originator, the same as Android's adoptFile.
-        norm_ts = seq - getattr(origin, "clock_offset", 0)
         author = from_id or (origin.node_id or "")
         with self.lock:
             if h in self.sent_hashes or h in self.remote_hashes:
                 return
             # A large file can finish after a newer clip has arrived. It stays in the cache, but
             # the clipboard keeps the newer clip, and like older text it goes no further.
-            stale = seq > 0 and not self._newer_locked(norm_ts, author)
+            stale = ts > 0 and not self._newer_locked(ts, author)
             if not stale:
                 self.remote_hashes.add(h)
                 self.latest_item = item
-                if seq > 0:
-                    self.clip_ts = norm_ts
+                if ts > 0:
+                    self.clip_ts = ts
                     self.clip_from = author
                 self.clip_sha = h
                 others = [c for c in self.clients if c is not origin]
@@ -2572,7 +2600,7 @@ class SyncState:
         targets = [c for c in others if c.node_id and c.node_id not in to_set]
         if targets:
             self.announce(item, targets, forwarded=True, from_id=from_id or node_id(),
-                          seq=seq, extra_to=to_set)
+                          seq=seq, ts=ts, extra_to=to_set)
 
     # -- relay coordination --
     def _leg(self, via: str, to: str):
@@ -2871,7 +2899,7 @@ class SyncState:
         elif self._advance(rw, origin.node_id):
             self._ask_relay(rw)
 
-    def offer_to_waiters(self, sha: str, *, seq: int = 0, from_id: str = ""):
+    def offer_to_waiters(self, sha: str, *, seq: int = 0, from_id: str = "", ts: int = 0):
         """Send OFFER to every waiter that asked for this file via RELAY_ASK.
 
         A normal OFFER, deliberately: there is no READY frame, because OFFER already means "I have
@@ -2886,7 +2914,8 @@ class SyncState:
         (`early_offer_to_waiters`) used the originator's pair, so restamping here would make one
         file look like two to the same waiter. Zero means "we never had the header", the case
         `on_relay_ask` hits when the file was already in the cache; `header()` then falls back to
-        this node's own values, exactly as SyncService.relayOrigin does.
+        this node's own values, exactly as RelayCoordinator.relayOrigin does. `ts` is the version
+        in this node's clock, which a relay restamps like any forwarder.
         """
         with self.lock:
             waiters = self.relay_accepted.pop(sha, None)
@@ -2906,8 +2935,8 @@ class SyncState:
                 continue
             try:
                 # forwarded=True: we are a relay handing on someone else's file, so the waiter that
-                # asked for it must not pass it along again. Matches SyncService.offerToWaiters.
-                ch.send_json(T_OFFER, self.header(item, forwarded=True, seq=seq,
+                # asked for it must not pass it along again. Matches RelayCoordinator.offerToWaiters.
+                ch.send_json(T_OFFER, self.header(item, forwarded=True, seq=seq, ts=ts,
                                                   from_id=from_id, to=[ch.node_id], limit_waived=waived))
                 log.info("relay: offered %s to waiter %s", item.name, ch.device)
             except Exception as e:
@@ -2934,8 +2963,9 @@ class SyncState:
                 # forwarded=True, and seq/from taken from the Partial rather than restamped: this is
                 # a relay handing on someone else's file, so the waiter must not pass it along again
                 # (one hop), and the seen-set key it computes has to match the one it would get by
-                # the direct route. Matches SyncService.earlyOfferToWaiters.
-                ch.send_json(T_OFFER, {"seq": pt.seq, "name": pt.name,
+                # the direct route. The version is restamped into this node's clock, as every
+                # forwarder's is. Matches RelayCoordinator.earlyOfferToWaiters.
+                ch.send_json(T_OFFER, {"seq": pt.seq, "ts": pt.ts or pt.seq, "name": pt.name,
                                        "mime": pt.mime, "size": pt.size, "sha256": pt.sha,
                                        "forwarded": True, "from": pt.origin_id or node_id(),
                                        "to": [ch.node_id], **({"limit_waived": True} if waived else {})})

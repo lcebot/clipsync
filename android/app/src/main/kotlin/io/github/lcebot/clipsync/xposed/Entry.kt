@@ -14,9 +14,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * where the logic lives.
  *
  * Hooks are kept to the minimum: only the overloads whose signature is actually relied on are
- * intercepted (package name at the expected argument index), every interceptor is a couple of
- * comparisons, and nothing is deoptimized, since LSPosed's hooking already takes care of inlined
- * callees on the releases this targets.
+ * intercepted (package name and uid at the expected argument indices), every interceptor is a
+ * couple of comparisons, and nothing is deoptimized, since LSPosed's hooking already takes care of
+ * inlined callees on the releases this targets.
  *
  * **Failure containment, because this runs in system_server.** Three layers, so no failure of this
  * module can take the system down with it:
@@ -77,20 +77,25 @@ class Entry : XposedModule() {
             for (m in svc.declaredMethods) {
                 when (m.name) {
                     "clipboardAccessAllowed" -> {
-                        if (!stringAt(m, 1)) continue                  // (int op, String callingPackage, ...)
+                        // (int op, String callingPackage, String attributionTag, int uid, ...). The
+                        // original's first step verifies that callingPackage belongs to uid, so a
+                        // short cut past it is only safe once the uid itself is known to be ours.
+                        val uidAt = Common.uidArg(m, 2)
+                        if (!stringAt(m, 1) || uidAt < 0) continue
                         hook(m).setId("access").setExceptionMode(ExceptionMode.PROTECTIVE)
                             .intercept { chain ->
                                 val ours = try {
-                                    Common.PKG == chain.getArg(1)
+                                    Common.isOurCall(chain.getArg(1), chain.getArg(uidAt))
                                 } catch (t: Throwable) {
                                     false
                                 }
                                 if (ours) java.lang.Boolean.TRUE else chain.proceed()
                             }
-                        hooked.add("clipboardAccessAllowed")
+                        hooked.add("clipboardAccessAllowed(uid $uidAt)")
                     }
                     "showAccessNotificationLocked" -> {
-                        if (!stringAt(m, 0)) continue                  // (String callingPackage, ...)
+                        val uidAt = Common.uidArg(m, 1)        // (String callingPackage, int uid, ...)
+                        if (!stringAt(m, 0) || uidAt < 0) continue
                         // Void on AOSP 14 (android-14.0.0_r18) and 15 (android-15.0.0_r1):
                         // showAccessNotificationLocked(String callingPackage, int uid, int userId,
                         // Clipboard clipboard). The return type is still checked: should a ROM or a
@@ -101,13 +106,13 @@ class Entry : XposedModule() {
                         hook(m).setId("toast").setExceptionMode(ExceptionMode.PROTECTIVE)
                             .intercept { chain ->
                                 val ours = try {
-                                    Common.PKG == chain.getArg(0)
+                                    Common.isOurCall(chain.getArg(0), chain.getArg(uidAt))
                                 } catch (t: Throwable) {
                                     false
                                 }
                                 if (ours) skip else chain.proceed()
                             }
-                        hooked.add("showAccessNotificationLocked")
+                        hooked.add("showAccessNotificationLocked(uid $uidAt)")
                     }
                     else -> {}
                 }
@@ -119,7 +124,7 @@ class Entry : XposedModule() {
                 // never guessed from the argument VALUES. See Common.sourceArg.
                 val clipAt = Common.clipArg(setter)
                 val sourceAt = Common.sourceArg(setter)
-                val uidAt = Common.uidArg(setter)
+                val uidAt = Common.uidArg(setter, 0)
                 val granter = Common.uriGranter(svc)
                 if (granter == null) {
                     both(Log.WARN, "no way to grant URI reads on this ROM; images and files copied in other apps will not sync", null)

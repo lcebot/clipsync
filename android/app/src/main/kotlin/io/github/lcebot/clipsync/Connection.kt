@@ -92,7 +92,9 @@ class Connection : AutoCloseable {
         // channel is an ordinary one keyed by a nine-digit code instead of the PSK; see Pairing.
         /**
          * The joiner sends `PAIR_ASK` to the provider, "give me the key", and the provider sends
-         * `PAIR_KEY` back with it.
+         * `PAIR_KEY` back with it. What each end sends and when, and the rest of a pairing
+         * window's rules, are the table beside `T_PAIR_ASK` in `windows/app/clipsync_proto.py`,
+         * which [Pairing], [PairProvider] and [PairJoiner] follow.
          *
          * Ordinary frames on an ordinary channel, reached after an ordinary handshake and an ordinary
          * `HELLO`; only the key differs. Nothing here is allowed to be parsed before a key has
@@ -284,7 +286,7 @@ class Connection : AutoCloseable {
             val found = ArrayList<Mdns.Candidate>()
             for (a in inst.addrs) found.add(Mdns.Candidate(a, inst.name))
             if (found.isEmpty()) throw IOException("mdns: " + inst.name + " advertised no usable address")
-            val cands = OnLink.sort(ctx, net, found)
+            val cands = OnLink.sort(ctx, net, found) { it.addr.address }
             val w = race(cands, MDNS_CONNECT_TIMEOUT_MS, net)
             return closingOnFailure(w.s) { s ->
                 Connection(cfg.psk, cfg.maxFrame(), cfg.port,
@@ -712,8 +714,9 @@ class Connection : AutoCloseable {
         // two fields nothing else could supply are listenPort (an accepted connection cannot see
         // our listening port any other way) and lanPeer, which is this end's verdict on whether the
         // two are on one LAN and which the accepter takes as final.
-        val mine = Hello.control(Node.id(), Node.name(), Node.type(ctx),
-            Node.persistent(ctx), Node.battery(ctx), clipTs, clipSha, lanPeer, listenPort,
+        val me = Node.election(ctx)
+        val mine = Hello.control(Node.id(), Node.name(), me.type,
+            me.persistent, Node.battery(ctx), clipTs, clipSha, lanPeer, listenPort,
             Node.maxFile, Node.maxFileLocal)
         // Once per process, and here rather than at start-up because this is the only place a real
         // outgoing declaration exists: the thing being checked is what control() built, not a
@@ -782,6 +785,16 @@ class Connection : AutoCloseable {
      * The two differ for a discovery target, and the one that stops the redial is the dialler's.
      */
     class SelfConnection internal constructor(target: String) : IOException("that is this device: $target")
+
+    /**
+     * The peer's first frame arrived whole and did not authenticate under any key this end accepts:
+     * the caller holds a different key, which on a pairing channel means a wrong code. Its own type
+     * because a pairing provider counts this ending and no other (the pairing table's Counted row,
+     * beside `T_PAIR_ASK` in `windows/app/clipsync_proto.py`). The message names no key, not even
+     * a prefix: it goes to the log.
+     */
+    class Unauthenticated internal constructor() :
+        IOException("the first frame did not authenticate under any accepted key")
 
     /**
      * Single-key constructor: outbound connections, pairing, and data channels.
@@ -886,7 +899,7 @@ class Connection : AutoCloseable {
     }
 
     /** Orders candidates so that addresses on one of the phone's own prefixes come first. */
-    private object OnLink {
+    internal object OnLink {
         fun mine(ctx: Context, net: Network?): List<LinkAddress> {
             val mine = ArrayList<LinkAddress>()
             val cm: ConnectivityManager? = ctx.getSystemService(ConnectivityManager::class.java)
@@ -911,11 +924,16 @@ class Connection : AutoCloseable {
             return a is Inet6Address && (a.address[0].toInt() and 0xfe) == 0xfc
         }
 
-        fun sort(ctx: Context, net: Network?, `in`: List<Mdns.Candidate>): List<Mdns.Candidate> {
+        /**
+         * The candidates with the on-link ones first, each group in its given order. Ordinary
+         * discovery and the pairing joiner both dial in this order, so a PC's virtual adapters cost
+         * neither of them a connect timeout ahead of its real one.
+         */
+        fun <T> sort(ctx: Context, net: Network?, `in`: List<T>, addr: (T) -> InetAddress): List<T> {
             val mine = mine(ctx, net)
-            val first = ArrayList<Mdns.Candidate>()
-            val rest = ArrayList<Mdns.Candidate>()
-            for (c in `in`) (if (onLink(c.addr.address, mine)) first else rest).add(c)
+            val first = ArrayList<T>()
+            val rest = ArrayList<T>()
+            for (c in `in`) (if (onLink(addr(c), mine)) first else rest).add(c)
             first.addAll(rest)
             return first
         }
@@ -1088,10 +1106,19 @@ class Connection : AutoCloseable {
                     // Wrong key: try the next candidate.
                 }
             }
-            throw IOException("no accepted key could authenticate this peer")
+            throw Unauthenticated()
         }
 
-        val n = (rx ?: throw NullPointerException("rx")).openInto(ct, 0, len, pt, 0)
+        val opener = rx ?: throw NullPointerException("rx")
+        val n = if (peerAuthenticated) {
+            opener.openInto(ct, 0, len, pt, 0)
+        } else {
+            try {
+                opener.openInto(ct, 0, len, pt, 0)
+            } catch (ignored: GeneralSecurityException) {
+                throw Unauthenticated()
+            }
+        }
         peerAuthenticated = true       // it decrypted under a key we accept; that is the proof
         return frameOf(pt, n)
     }

@@ -64,7 +64,8 @@ class ChaCha20Poly1305:
         ctx = self._start(nonce, 1, associated_data)
         try:
             body = self._update(ctx, bytes(data))
-            self._final(ctx)
+            if not self._final(ctx):
+                raise RuntimeError("OpenSSL could not finish the encryption")
             tag = ctypes.create_string_buffer(TAG_SIZE)
             if _lib.EVP_CIPHER_CTX_ctrl(ctx, _EVP_CTRL_AEAD_GET_TAG, TAG_SIZE, tag) != 1:
                 raise RuntimeError("OpenSSL could not produce the tag")

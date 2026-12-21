@@ -1,6 +1,10 @@
 package io.github.lcebot.clipsync
 
+import android.app.Application
 import android.content.Context
+import android.system.ErrnoException
+import android.system.Os
+import android.system.StructStat
 
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -8,14 +12,12 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.PrintWriter
-import java.io.RandomAccessFile
 import java.io.StringWriter
-import java.nio.channels.FileLock
+import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
-import java.nio.file.StandardCopyOption
-import java.time.LocalDateTime
+import java.time.Instant
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -24,18 +26,24 @@ import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 
 /**
- * App-process log: in-memory ring buffer (shown on the Log page) + files/clipsync.log
- * (survives process death, rotated at 256 KB). Nothing goes to logcat.
+ * The app's log: one file per process, files/clipsync-ui.log for the main process and
+ * files/clipsync-sync.log for :sync (the service, the share sheet and the boot receiver), each rotated
+ * to `.1` at 256 KB by the process that writes it. The Log page reads both into an in-memory buffer,
+ * merged by the time each entry was logged. Nothing goes to logcat.
  *
- * Lines are collected in memory and appended to the file at most every [FLUSH_MS] ms, so a line can
- * be up to that far behind the disk, which is the price of not paying a write and a lock across
- * processes per line on whichever thread happened to log. A crash can therefore lose the last
+ * One file per process, so that every file has a single writer: appending and rotating need no lock
+ * between processes, and a rotation in one process leaves alone what a reader holds of the other.
+ *
+ * Lines are collected in memory and appended to the file at most every [FLUSH_MS] ms, on a thread of
+ * the logger's own, so a line can be up to that far behind the disk, which is the price of not
+ * paying a write per line on whichever thread happened to log. A crash can therefore lose the last
  * fraction of a second; everything older is there.
  * The Xposed hook runs in system_server and is a different process; it keeps using the
  * framework logger (visible in LSPosed's log viewer).
  */
 object Logger {
-    fun interface Listener { fun onLine(line: String) }
+    /** Told, on the logger's writing thread, after this process has written lines to its file. */
+    fun interface Listener { fun onWritten() }
 
     /**
      * Entries kept in memory, oldest dropped first. One entry is one logged message: a message that
@@ -44,18 +52,27 @@ object Logger {
      * which shows one item per entry.
      */
     internal const val MAX_ENTRIES = 512
+    /** The size at which a file is rotated, and the most of one process's log a [refresh] reads. */
     private const val MAX_FILE_BYTES = 256L * 1024
 
     /**
-     * What every line of an entry after its first begins with in the file, so the ring can put the
+     * The processes that log, by the names their files carry: the main process and :sync, the two
+     * AndroidManifest.xml runs the app in.
+     */
+    private val PROCESSES = arrayOf("ui", "sync")
+
+    /**
+     * What every line of an entry after its first begins with in the file, so the buffer can put the
      * entry back together. A tab, because the stack frames printStackTrace writes already begin with
      * one; the first line of an entry begins with its timestamp and never with this.
      */
     private const val CONTINUATION = '\t'
 
-    // DateTimeFormatter is immutable/thread-safe (SimpleDateFormat is not; write() is called from
-    // the net, ping, push and UI threads concurrently)
-    private val TS: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss", Locale.US)
+    /**
+     * How an entry's time is shown. The files keep it as epoch milliseconds, which sort the same
+     * whatever the time zone and across a change of it; the buffer shows them as local time.
+     */
+    private val TS: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss.SSS", Locale.US)
 
     /**
      * How many evicted entries a reader tolerates before it is told to rebuild instead of append.
@@ -66,79 +83,36 @@ object Logger {
     private const val REBUILD_SLACK = 64
 
     /**
-     * The class lock: the one monitor behind every `synchronized` method of this object and every
-     * block that locks the class as a whole. Covers the in-memory ring and its counters.
+     * The class lock: the one monitor behind every block that locks the class as a whole. Covers the
+     * in-memory buffer, its counters and how far it has read each process's file.
      */
     private val classLock = Any()
 
-    private val lines = ArrayDeque<String>(MAX_ENTRIES)
+    /** One entry of the buffer: when it was logged, the file it came from, and how it reads. */
+    private class Entry(val at: Long, val source: Source, var text: String)
+
+    /** One process's file, and how far the buffer has read it. */
+    private class Source(val file: File) {
+        val rotated = File(file.path + ".1")
+        /** The inode the buffer is reading, which is how a rotation shows; -1 before the first read. */
+        var ino = -1L
+        var offset = 0L
+        /** When the last entry read was logged, for a first line whose own time cannot be read. */
+        var lastAt = 0L
+    }
+
+    /** A run of whole lines read from a file, and where the reader got to in that file. */
+    private class Chunk(val bytes: ByteArray, val begin: Int, val end: Int, val cut: Boolean, val next: Long)
+
+    private val NOTHING = ByteArray(0)
+
+    /** Oldest first, by when each entry was logged. */
+    private val entries = ArrayList<Entry>(MAX_ENTRIES + 1)
+    private var sources: List<Source> = emptyList()
     private val listeners: MutableList<Listener> = CopyOnWriteArrayList()
-    /** Volatile: set under the class lock by [init], read under [FILE_LOCK]. */
-    @Volatile
-    private var file: File? = null
-
-    // ------------------------------------------------------------------ the file side
-    /**
-     * Guards [pending], [out], [lockFile] and the flush schedule; the file side of this class, and
-     * nothing else.
-     *
-     * A second lock rather than reusing the class lock, because they protect different things and
-     * one of them touches the disk. Holding the class lock across a flush would block every other
-     * thread, including the UI's [read], for the duration of a lock across processes and a write.
-     * So the class lock covers only the in-memory ring, and this one covers the file.
-     *
-     * **Lock order is always class lock first, then this one, then the lock on [lockFile]**
-     * ([refresh] and [clear] hold all three). Nothing under this lock ever asks for the class lock.
-     */
-    private val FILE_LOCK = Any()
-    /**
-     * Entries logged and not yet written, as UTF-8. Written in one append per flush rather than one
-     * per line: an append per log call is a write and a lock across processes on whichever thread
-     * happened to log, and on the screen-on broadcast, that is the main thread.
-     */
-    private val pending = ByteArrayOutputStream()
-    /** Append-mode stream on the log, opened by the first flush and held open after it. */
-    private var out: FileOutputStream? = null
-    /**
-     * clipsync.log.lock: the lock both processes hold around everything that writes, truncates or
-     * reads the log, and the log's generation, a counter bumped whenever the log is truncated.
-     *
-     * A file of its own because the lock is a POSIX record lock, which a process loses as soon as it
-     * closes any descriptor of the locked file, and both processes open and close the log itself
-     * all the time.
-     *
-     * The generation is how a reader tells that the file it has read part of was emptied and
-     * refilled. While the Log page is not showing, the UI process does not read, and the :sync
-     * process may meanwhile rotate the log and write past the offset the reader had reached, so the
-     * length alone cannot tell.
-     */
-    private var lockFile: RandomAccessFile? = null
-    /**
-     * How long a line may sit in [pending].
-     *
-     * Not "never" and not "immediately". Never is wrong because this log's whole purpose is to
-     * survive the process, and because the UI process reads the :sync process's lines out of this
-     * very file, so an unwritten line is a line that never appears on the Log page. Immediately is
-     * wrong because it is a write per line again. A third of a second is below what anybody
-     * notices on a log tail and still batches a burst, such as a reload or a network change, into one
-     * write.
-     */
-    private const val FLUSH_MS = 300L
-    private var flusher: ScheduledExecutorService? = null
-    /** A deferred flush is already queued; no need for another. */
-    private var flushPending = false
-    private var lastFlushAt = 0L
-
-    /**
-     * How far into the file the ring has read, in generation [loadedGen]. Every entry comes from
-     * the file, so this is exact.
-     */
-    private var loadedLen = 0L
-    /** The log's generation when the ring last read it; -1 before the first read. */
-    private var loadedGen = -1
     private var added = 0L          // entries ever pushed; never reset except by a rebuild
     private var evicted = 0L        // entries dropped off the head
-    private var epoch = 0           // bumped whenever the buffer is thrown away and rebuilt
+    private var epoch = 0           // bumped whenever readers' copies must be thrown away and rebuilt
 
     /** A reader's place in the buffer. Single-threaded use (the UI thread). */
     class Cursor {
@@ -166,96 +140,221 @@ object Logger {
                 c.epoch = epoch
                 c.evicted = evicted
                 c.seen = added
-                return Tail(true, ArrayList(lines))
+                return Tail(true, entries.map { it.text })
             }
             val fresh = added - c.seen
             c.seen = added
             if (fresh <= 0) return Tail(false, java.util.List.of())
-            if (fresh >= lines.size) return Tail(true, ArrayList(lines))
-            val out = ArrayList<String>(fresh.toInt())
-            val skip = lines.size - fresh.toInt()
-            var i = 0
-            for (l in lines) {
-                if (i++ >= skip) out.add(l)
-            }
-            return Tail(false, out)
-        }
-    }
-
-    /** Idempotent; loads the tail of the on-disk log into the buffer the first time. */
-    fun init(ctx: Context) {
-        synchronized(classLock) {
-            if (file != null) return
-            file = File(ctx.applicationContext.filesDir, "clipsync.log")
-            load()
+            if (fresh >= entries.size) return Tail(true, entries.map { it.text })
+            val skip = entries.size - fresh.toInt()
+            return Tail(false, entries.subList(skip, entries.size).map { it.text })
         }
     }
 
     /**
-     * The service writes the log from its own process (":sync") and the UI from its own, both
-     * appending to one file; the UI polls this to pick up new lines. Entries enter the ring only
-     * here, so the ring holds the file's entries in the file's order, this process's own included,
-     * which is why they are written first. Only the bytes appended since the last call are read, so
-     * a new line costs one small read and one entry, so readers can then append rather than
-     * rebuild. A log that was truncated, by rotation or by [clear] in either process, is the one
-     * case that reloads wholesale.
+     * Idempotent. Names this process's file and the files the buffer reads; nothing is read before
+     * the first [refresh], which only the Log page asks for.
+     */
+    fun init(ctx: Context) {
+        synchronized(classLock) {
+            if (file != null) return
+            val dir = ctx.applicationContext.filesDir
+            sources = PROCESSES.map { Source(File(dir, "clipsync-$it.log")) }
+            // the main process is named after the package alone, every other one after the package
+            // and a suffix following ':'
+            val process = Application.getProcessName().substringAfter(':', "ui")
+            file = File(dir, "clipsync-$process.log")
+        }
+    }
+
+    /**
+     * Reads what both processes have written since the last call into the buffer; the UI polls
+     * this to pick up new lines. Entries enter the buffer only here, this process's own included,
+     * so the buffer holds both files merged by time.
      *
-     * Returns true when anything was added.
+     * Only what was appended since the last call is read, so a new line costs one small read and
+     * one entry, and readers can then append rather than rebuild. They rebuild only when an entry
+     * arrives later than one logged after it in the other process, which a reader would otherwise
+     * show out of order. A rotated file is followed to `.1` for whatever the buffer had not read of
+     * it yet, so a rotation drops nothing the buffer holds.
+     *
+     * Returns true when anything changed.
      */
     fun refresh(): Boolean {
         synchronized(classLock) {
-            return load()
-        }
-    }
-
-    /** Caller holds the class lock. The body of [refresh], and of [init]'s first read. */
-    private fun load(): Boolean {
-        val f = file ?: return false
-        var rebuild = false
-        val buf = acrossProcesses(f) { lf ->
-            drain(f, lf)
-            val gen = generation(lf)
-            val len = f.length()
-            if ((gen != null && gen != loadedGen) || len < loadedLen) {
-                rebuild = true
-                if (gen != null) loadedGen = gen
-                loadedLen = 0
+            val batches = sources.map { s ->
+                val batch = ArrayList<Entry>()
+                var rejoined = false
+                for (c in readNew(s)) {
+                    if (parse(c, s, batch)) rejoined = true
+                }
+                // The newest entries of both files together are among the newest of each, and the
+                // newest are all the buffer keeps.
+                if (batch.size > MAX_ENTRIES) batch.subList(0, batch.size - MAX_ENTRIES).clear()
+                Pair(batch, rejoined)
             }
-            if (len == loadedLen) null else readFrom(f, loadedLen, len)
+            var changed = false
+            var reordered = batches.any { it.second }
+            // A merge of the two batches, each taken in its file's order, the main process's first
+            // where two were logged in the same millisecond.
+            val heads = IntArray(batches.size)
+            while (true) {
+                var pick = -1
+                for (k in batches.indices) {
+                    val b = batches[k].first
+                    if (heads[k] == b.size) continue
+                    if (pick < 0 || b[heads[k]].at < batches[pick].first[heads[pick]].at) pick = k
+                }
+                if (pick < 0) break
+                if (insert(batches[pick].first[heads[pick]++])) reordered = true
+                changed = true
+            }
+            if (reordered) epoch++
+            return changed || reordered
         }
-        if (rebuild) {
-            lines.clear()
-            epoch++
-            added = 0
-            evicted = 0
-        }
-        if (buf == null) return rebuild
-        // stop at the last newline: the read is capped, so the tail can be half a line, and that
-        // half must be left for the next call
-        var end = buf.size
-        while (end > 0 && buf[end - 1] != '\n'.code.toByte()) end--
-        if (end == 0) return rebuild
-        // The rest of an entry readers may already hold, which only a rebuild shows them. Rare,
-        // because an entry is written whole, but a capped read can still end inside one.
-        if (buf[0] == CONTINUATION.code.toByte() && !lines.isEmpty()) epoch++
-        for (l in String(buf, 0, end, StandardCharsets.UTF_8).split("\n")) {
-            if (!l.isEmpty()) push(l)
-        }
-        loadedLen += end
-        return true
     }
 
-    /** Bytes `from` up to `len` of the log, at most [MAX_FILE_BYTES] of them; null if unreadable. */
-    private fun readFrom(f: File, from: Long, len: Long): ByteArray? {
-        val buf = ByteArray(Math.min(len - from, MAX_FILE_BYTES).toInt())
+    /**
+     * Caller holds the class lock. Places `e` after every entry logged no later than it and after
+     * every entry of its own file, so each file keeps its own order whatever its clock did. Returns
+     * true when that is anywhere but the end, which only a rebuild shows readers.
+     */
+    private fun insert(e: Entry): Boolean {
+        var i = entries.size
+        while (i > 0 && entries[i - 1].at > e.at && entries[i - 1].source !== e.source) i--
+        val atEnd = i == entries.size
+        entries.add(i, e)
+        added++
+        if (entries.size > MAX_ENTRIES) {
+            entries.removeAt(0)
+            evicted++
+        }
+        return !atEnd
+    }
+
+    /**
+     * Caller holds the class lock. Reads what `s`'s process has written since the last call, oldest
+     * first, and moves `s` past it: the rest of the file it was reading and, when that file has been
+     * rotated since, the rest of it under its `.1` name followed by the new file. At most
+     * [MAX_FILE_BYTES] of it, the newest.
+     *
+     * The rotation shows as a different inode under the name. A file of the same inode that is
+     * shorter than where the buffer got to was emptied in place by [clear], and is read again from
+     * its start.
+     */
+    private fun readNew(s: Source): List<Chunk> {
+        val chunks = ArrayList<Chunk>(2)
+        open(s.file).use { cur ->
+            val curStat = cur?.let { stat(it) }
+            if (curStat != null && curStat.st_ino == s.ino) {
+                if (curStat.st_size < s.offset) s.offset = 0
+            } else {
+                open(s.rotated).use { old ->
+                    val oldStat = old?.let { stat(it) }
+                    // the same inode as the current file only when it was rotated between the two
+                    // opens, and then it is read once, as the current file
+                    if (old != null && oldStat != null && oldStat.st_ino != curStat?.st_ino) {
+                        val from = if (oldStat.st_ino == s.ino && oldStat.st_size >= s.offset) s.offset else 0L
+                        // the current file is newer, so it has the first claim on the budget
+                        val c = readRange(old, from, oldStat.st_size, MAX_FILE_BYTES - (curStat?.st_size ?: 0L))
+                        chunks.add(c)
+                        s.ino = oldStat.st_ino
+                        s.offset = c.next
+                    }
+                }
+                if (curStat == null) return chunks
+                s.ino = curStat.st_ino
+                s.offset = 0
+            }
+            if (cur != null && curStat != null) {
+                val c = readRange(cur, s.offset, curStat.st_size, MAX_FILE_BYTES)
+                chunks.add(c)
+                s.offset = c.next
+            }
+        }
+        return chunks
+    }
+
+    private fun open(f: File): FileInputStream? {
+        return try {
+            FileInputStream(f)
+        } catch (e: IOException) {
+            null
+        }
+    }
+
+    private fun stat(inp: FileInputStream): StructStat? {
+        return try {
+            Os.fstat(inp.fd)
+        } catch (e: ErrnoException) {
+            null
+        } catch (e: IOException) {
+            null
+        }
+    }
+
+    /**
+     * Bytes `from` to `to` of `inp`, or only the last `budget` of them when there are more, whole
+     * lines only. The chunk's [Chunk.next] is where the reader goes on from: after the last newline,
+     * so a half-written line is read whole next time, or past everything when a cut leaves no
+     * newline at all to stop at.
+     */
+    private fun readRange(inp: FileInputStream, from: Long, to: Long, budget: Long): Chunk {
+        val cut = to - from > budget
+        val start = if (cut) to - Math.max(budget, 0L) else from
+        val buf = ByteArray((to - start).toInt())
+        val bb = ByteBuffer.wrap(buf)
         try {
-            FileInputStream(f).use { inp ->
-                if (inp.skip(from) != from || inp.read(buf) != buf.size) return null
+            val ch = inp.channel
+            while (bb.hasRemaining()) {
+                // emptied by [clear] while being read
+                if (ch.read(bb, start + bb.position()) < 0) break
             }
         } catch (e: IOException) {
-            return null
+            return Chunk(NOTHING, 0, 0, false, from)
         }
-        return buf
+        var end = bb.position()
+        while (end > 0 && buf[end - 1] != '\n'.code.toByte()) end--
+        // a cut starts inside a line, so what is whole begins after the first newline
+        var begin = 0
+        if (cut) {
+            while (begin < end && buf[begin] != '\n'.code.toByte()) begin++
+            if (begin < end) begin++
+        }
+        val next = if (cut && end == 0) to else start + end
+        return Chunk(buf, begin, end, cut, next)
+    }
+
+    /**
+     * Caller holds the class lock. Turns the lines of `c` into entries of `s` at the end of `batch`.
+     * A continuation line rejoins the entry before it, which can be one the buffer already holds
+     * when a read ended inside an entry; returns true then, since only a rebuild shows readers that.
+     */
+    private fun parse(c: Chunk, s: Source, batch: ArrayList<Entry>): Boolean {
+        if (c.begin == c.end) return false
+        var rejoined = false
+        // the rest of an entry whose first line a cut left behind belongs to nothing that is read
+        var orphan = c.cut
+        val zone = ZoneId.systemDefault()
+        for (line in String(c.bytes, c.begin, c.end - c.begin, StandardCharsets.UTF_8).split('\n')) {
+            if (line.isEmpty()) continue
+            if (line[0] == CONTINUATION) {
+                if (orphan) continue
+                val last = batch.lastOrNull() ?: entries.lastOrNull { it.source === s }?.also { rejoined = true }
+                if (last != null) last.text += "\n" + line
+                continue
+            }
+            orphan = false
+            val sp = line.indexOf(' ')
+            val at = if (sp > 0) line.substring(0, sp).toLongOrNull() else null
+            if (at == null) {
+                batch.add(Entry(s.lastAt, s, line))
+                continue
+            }
+            s.lastAt = at
+            batch.add(Entry(at, s, TS.format(Instant.ofEpochMilli(at).atZone(zone)) + line.substring(sp)))
+        }
+        return rejoined
     }
 
     fun i(msg: String) { write("I", msg, null) }
@@ -270,8 +369,8 @@ object Logger {
             // trimmed with Java's rule (every character up to U+0020), as String.trim() defines it
             text += "\n" + sw.toString().trim { it <= ' ' }
         }
-        val sb = StringBuilder(LocalDateTime.now().format(TS)).append(' ').append(level).append(' ')
-        // Every line after the first carries the marker, which is what lets the ring rejoin them.
+        val sb = StringBuilder().append(System.currentTimeMillis()).append(' ').append(level).append(' ')
+        // Every line after the first carries the marker, which is what lets the buffer rejoin them.
         for ((i, l) in text.lines().withIndex()) {
             if (i > 0) {
                 sb.append('\n')
@@ -279,55 +378,62 @@ object Logger {
             }
             sb.append(l)
         }
-        val entry = sb.toString()
-        // Only to the file: the ring reads it back from there in [refresh]. Pushing it here as well
-        // would place it by this process's clock, out of order with the other process's lines.
-        appendFile(entry)
-        for (l in listeners) l.onLine(entry)
+        // Only to the file: the buffer reads every entry back from the files in [refresh], where it
+        // is placed among the other process's entries by time.
+        appendFile(sb.toString())
     }
 
-    /** One line of the file into the ring; a continuation line rejoins the entry before it. */
-    private fun push(line: String) {
-        if (line.startsWith(CONTINUATION) && !lines.isEmpty()) {
-            lines.addLast(lines.pollLast() + "\n" + line)
-            return
-        }
-        if (lines.size >= MAX_ENTRIES) {
-            lines.pollFirst()
-            evicted++
-        }
-        lines.addLast(line)
-        added++
-    }
+    // ------------------------------------------------------------------ writing this process's file
+    /** Volatile: set under the class lock by [init], read under [PENDING_LOCK] and on the flusher. */
+    @Volatile
+    private var file: File? = null
+
+    /**
+     * Guards [pending], [flushPending], [lastFlushAt] and [flusher], and nothing else, so a thread
+     * that logs waits at most for another thread's append to memory and never for the disk.
+     *
+     * **Lock order is the class lock first, then this one** ([clear] holds both). Nothing under this
+     * lock ever asks for the class lock.
+     */
+    private val PENDING_LOCK = Any()
+    /**
+     * Entries logged and not yet written, as UTF-8. Written in one append per flush rather than one
+     * per line, and on the flusher rather than by the caller: whichever thread happened to log may
+     * be the main thread, as it is for the screen-on broadcast.
+     */
+    private val pending = ByteArrayOutputStream()
+    /**
+     * How long a line may sit in [pending].
+     *
+     * Not "never" and not "immediately". Never is wrong because this log's whole purpose is to
+     * survive the process, and because the Log page reads every line out of the files, so an
+     * unwritten line is a line that never appears there. Immediately is wrong because it is a
+     * write per line again. A third of a second is below what anybody notices on a log tail and
+     * still batches a burst, such as a reload or a network change, into one write.
+     */
+    private const val FLUSH_MS = 300L
+    private var flusher: ScheduledExecutorService? = null
+    /** A flush is already queued; no need for another. */
+    private var flushPending = false
+    private var lastFlushAt = 0L
+    /** Append-mode stream on [file], opened by the first flush; only the flusher touches it. */
+    private var out: FileOutputStream? = null
 
     private fun appendFile(entry: String) {
-        synchronized(FILE_LOCK) {
+        val bytes = entry.toByteArray(StandardCharsets.UTF_8)
+        synchronized(PENDING_LOCK) {
             if (file == null) return
-            val bytes = entry.toByteArray(StandardCharsets.UTF_8)
             pending.write(bytes, 0, bytes.size)
             pending.write('\n'.code)
-            val now = System.currentTimeMillis()
-            if (now - lastFlushAt >= FLUSH_MS) {
-                flushNow()
-            } else if (!flushPending) {
-                flushPending = true
-                scheduleFlush(FLUSH_MS - (now - lastFlushAt))
-            }
+            if (flushPending) return
+            flushPending = true
+            // No delay once the last flush is that long past, so a lone line is on the disk as soon
+            // as it would be if it were written here.
+            scheduleFlush(FLUSH_MS - (System.currentTimeMillis() - lastFlushAt))
         }
     }
 
-    /** Gets the pending lines onto the disk, where [refresh] and the other process can read them. */
-    private fun flushNow() {
-        synchronized(FILE_LOCK) {
-            flushPending = false
-            lastFlushAt = System.currentTimeMillis()
-            val f = file
-            if (f == null || pending.size() == 0) return
-            acrossProcesses(f) { lf -> drain(f, lf) }
-        }
-    }
-
-    /** One daemon thread, created on the first deferred flush and shared from then on. */
+    /** Caller holds [PENDING_LOCK]. One daemon thread, created on the first flush and kept. */
     private fun scheduleFlush(delayMs: Long) {
         val f: ScheduledExecutorService = flusher
             ?: Executors.newSingleThreadScheduledExecutor(ThreadFactory { r ->
@@ -335,130 +441,42 @@ object Logger {
                 t.isDaemon = true
                 t
             }).also { flusher = it }
-        f.schedule(Runnable { flushNow() }, Math.max(0L, delayMs), TimeUnit.MILLISECONDS)
+        f.schedule(Runnable { flush() }, Math.max(0L, delayMs), TimeUnit.MILLISECONDS)
+    }
+
+    /** On the flusher: gets the pending lines onto the disk, where [refresh] reads them. */
+    private fun flush() {
+        val bytes = synchronized(PENDING_LOCK) {
+            flushPending = false
+            lastFlushAt = System.currentTimeMillis()
+            if (pending.size() == 0) return
+            pending.toByteArray().also { pending.reset() }
+        }
+        val f = file ?: return
+        append(f, bytes)
+        for (l in listeners) l.onWritten()
     }
 
     /**
-     * Runs [block] holding [FILE_LOCK] and the lock on [lockFile], handing it the lock file, or
-     * null when that lock could not be had. The log is then still written, only unprotected from
-     * the other process, which beats losing it.
-     */
-    private inline fun <T> acrossProcesses(f: File, block: (RandomAccessFile?) -> T): T {
-        synchronized(FILE_LOCK) {
-            val lf = openLockFile(f)
-            val held: FileLock? = try {
-                lf?.channel?.lock()
-            } catch (e: IOException) {
-                // an interrupted thread closes the channel as it fails, so start again next time
-                closeLockFile()
-                null
-            }
-            try {
-                return block(if (held == null) null else lf)
-            } finally {
-                if (held != null) {
-                    try {
-                        held.release()
-                    } catch (e: IOException) {
-                        closeLockFile()        // closing the file is what releases it then
-                    }
-                }
-            }
-        }
-    }
-
-    /** Caller holds [FILE_LOCK]. */
-    private fun openLockFile(f: File): RandomAccessFile? {
-        lockFile?.let { return it }
-        return try {
-            RandomAccessFile(File(f.path + ".lock"), "rw").also { lockFile = it }
-        } catch (e: IOException) {
-            null
-        }
-    }
-
-    /** Caller holds [FILE_LOCK]. */
-    private fun closeLockFile() {
-        val r = lockFile
-        lockFile = null
-        try {
-            r?.close()
-        } catch (ignored: IOException) {
-        }
-    }
-
-    /**
-     * Caller holds the lock on `lf`. The log's generation, or null when it cannot be read, which
-     * every caller takes as unchanged.
-     */
-    private fun generation(lf: RandomAccessFile?): Int? {
-        if (lf == null) return null
-        return try {
-            if (lf.length() < 4) {
-                0
-            } else {
-                lf.seek(0)
-                lf.readInt()
-            }
-        } catch (e: IOException) {
-            closeLockFile()
-            null
-        }
-    }
-
-    /**
-     * Caller holds the lock on `lf`. Empties the log in place and returns its new generation, or
-     * null when the generation could not be bumped.
+     * On the flusher, the one thread that writes this process's file. Rotates the file first if it
+     * is full, by renaming it to `.1`: nothing else writes it, and a reader partway through it finds
+     * the rest under the new name.
      *
-     * In place, never by deleting or renaming, because the other process holds its own append-mode
-     * stream on the log. A deleted log goes on receiving that stream's lines in an inode nothing can
-     * open, and a renamed one goes on receiving them under its new name, so either way the other
-     * process's lines stay off the Log page until it reopens. An append-mode stream always writes at
-     * the current end, so after a truncation its next line lands at the start of the emptied file,
-     * where [refresh] finds it.
+     * Measured rather than counted as lines are written, because [clear] in the other process can
+     * empty the file, and a stat per flush is cheap.
      */
-    @Throws(IOException::class)
-    private fun truncate(f: File, lf: RandomAccessFile?): Int? {
-        FileOutputStream(f, false).use {
-            // opening without append is the truncation
-        }
-        if (lf == null) return null
-        val gen = generation(lf) ?: return null
-        return try {
-            lf.seek(0)
-            lf.writeInt(gen + 1)
-            gen + 1
-        } catch (e: IOException) {
-            closeLockFile()
-            null
-        }
-    }
-
-    /**
-     * Caller holds the lock on `lf`, or could not get it. Writes [pending] in one append, first
-     * rotating the log if it is full: copied to `.1`, then [truncate]d.
-     *
-     * Measured here, under the lock, rather than counted as lines are written, because the other
-     * process appends to and rotates the same file, and a stat per flush is cheap.
-     */
-    private fun drain(f: File, lf: RandomAccessFile?) {
-        if (pending.size() == 0) return
+    private fun append(f: File, bytes: ByteArray) {
         try {
             if (f.length() > MAX_FILE_BYTES) {
-                try {
-                    java.nio.file.Files.copy(f.toPath(), File(f.path + ".1").toPath(),
-                            StandardCopyOption.REPLACE_EXISTING)
-                    truncate(f, lf)
-                } catch (e: IOException) {
-                    // the log outgrows its limit until a rotation succeeds, which beats losing lines
-                }
+                closeWriter()
+                // when the rename fails, the file outgrows its limit until one succeeds, which beats
+                // losing lines
+                f.renameTo(File(f.path + ".1"))
             }
             val o = out ?: FileOutputStream(f, true).also { out = it }
-            pending.writeTo(o)
+            o.write(bytes)
         } catch (e: IOException) {
             closeWriter()                  // a broken stream stays broken; reopen on the next flush
-        } finally {
-            pending.reset()
         }
     }
 
@@ -472,23 +490,33 @@ object Logger {
         }
     }
 
+    /**
+     * Empties the log: the buffer, this process's unwritten lines, and both processes' files.
+     *
+     * Each file is truncated in place, never deleted, because its writer, in whichever process,
+     * holds an append-mode stream on it. Such a stream always writes at the current end, so after a
+     * truncation its next line lands at the start of the emptied file, where [refresh] finds it,
+     * whereas a deleted file would go on receiving that stream's lines in an inode nothing can open.
+     */
     fun clear() {
         synchronized(classLock) {
-            lines.clear()
+            entries.clear()
             epoch++                    // readers rebuild rather than try to append onto nothing
             added = 0
             evicted = 0
-            val f = file ?: return
-            acrossProcesses(f) { lf ->
+            synchronized(PENDING_LOCK) {
                 pending.reset()        // logged before the clear, so cleared with it
-                try {
-                    truncate(f, lf)?.let { loadedGen = it }
-                } catch (e: IOException) {
-                    // nothing to clear, or nothing that can be: the next write reopens it
-                }
-                File(f.path + ".1").delete()
             }
-            loadedLen = 0
+            for (s in sources) {
+                try {
+                    FileOutputStream(s.file, false).close()      // opening without append truncates
+                } catch (e: IOException) {
+                    // nothing to clear, or nothing that can be
+                }
+                s.rotated.delete()
+                s.ino = -1
+                s.offset = 0
+            }
         }
     }
 

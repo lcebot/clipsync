@@ -22,9 +22,9 @@ sleep 10
 
 # Is auto-start wanted? The BootReceiver component's enabled state IS the app's Stop switch: Stop
 # calls setComponentEnabledSetting(DISABLED), Apply re-enables it, and the system_server watchdog
-# reads the same flag (PackageManager.getComponentEnabledSetting). Starting the service
-# unconditionally from here overrode a Stop the user had pressed: the service came back by itself
-# after every reboot, with nothing in the app to explain why.
+# reads the same flag (PackageManager.getComponentEnabledSetting). So this script starts the
+# service only while BootReceiver is enabled; otherwise a Stop the user pressed would be undone by
+# the next reboot, with nothing in the app to explain why.
 #
 # There is genuinely no `pm get-enabled-setting` (pm only offers enable/disable/disable-user/
 # disable-until-used/default-state and `list packages -d/-e`), so we read `pm dump`. IMPORTANT: a

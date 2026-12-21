@@ -23,11 +23,10 @@ import socket
 import threading
 import time
 
-from clipsync_aead import InvalidTag
+from clipsync_proto import (PROTOCOL_VERSION, T_HELLO, T_PAIR_ASK, T_PAIR_KEY, AuthError,
+                            SecureChannel)
 
-from clipsync_proto import (PROTOCOL_VERSION, T_HELLO, T_PAIR_ASK, T_PAIR_KEY, SecureChannel)
-
-# Must match Pairing.java exactly, because both ends derive the same key from the same code or
+# Must match Pairing.kt exactly, because both ends derive the same key from the same code or
 # nothing works, and nothing about the failure would say why.  CODE_DIGITS and all four scrypt parameters
 # feed the key derivation, so a mismatch is not a degraded pairing, it is a pairing that fails every
 # time and reports "wrong code" for a code that was typed correctly.  They are not negotiated in the
@@ -92,9 +91,8 @@ MAX_FRAME = 4096
 CONNECT_TIMEOUT = 5
 
 # --- provider only ---------------------------------------------------------------------------
-# How long a window stays open, and how many wrong codes end it early.  Must match Pairing.java:
-# they are one agreement seen from two sides, and a device whose window closes while the other is
-# still counting down is a bug report nobody can reproduce.
+# How long a window stays open, and how many wrong codes end it early.  What each means is in the
+# pairing rules beside T_PAIR_ASK in clipsync_proto.py, which both platforms follow.
 WINDOW_S = 120
 MAX_TRIES = 5
 # Where the provider listens.  A bounded search from port+1, and bounded is the point: install.ps1
@@ -109,13 +107,13 @@ PAIR_PORT_SPAN = 8
 HANDSHAKE_TIMEOUT = 10
 # How long the provider's own user has to approve a caller before it is refused.  Long enough to
 # look up from the phone and read a device name, short enough that a caller who has guessed the code
-# cannot sit on the window while nobody is at the PC.  Matches PairProvider.java.
+# cannot sit on the window while nobody is at the PC.
 ASK_TIMEOUT = 20
 
-# What one served connection turned out to be.  Only ASK_CODE is evidence of anyone guessing, and
-# only it is allowed to spend one of MAX_TRIES; see Provider._run.
+# What one served connection turned out to be.  Only ATTEMPT_CODE spends one of MAX_TRIES, as the
+# pairing rules in clipsync_proto.py say; _serve tells the endings apart and _run counts them.
 ATTEMPT_OK = "ok"
-ATTEMPT_CODE = "code"            # the first frame did not decrypt: the code was wrong
+ATTEMPT_CODE = "code"            # the first frame did not authenticate: the code was wrong
 ATTEMPT_VERSION = "version"      # it decrypted, so the code was right; the two ends differ in version
 ATTEMPT_NETWORK = "network"      # nothing was ever proved either way: the caller went away
 ATTEMPT_PROTOCOL = "protocol"    # right code, wrong conversation
@@ -168,8 +166,8 @@ def format_code(code: str) -> str:
 
     A plain U+0020 rather than a thin space: both ends draw the code in a monospace font, where
     every character has the same advance, so the width of the result is computable, and the
-    Android sheet does compute it, against a layout budget eleven characters only just fit (see
-    pair_code in sheet_pair.xml).  U+2009 would measure a full advance anyway where the font has it
+    Android sheet is laid out on it, with eleven characters only just fitting a narrow phone (see
+    Code in ui/pair/PairSheet.kt).  U+2009 would measure a full advance anyway where the font has it
     and something unpredictable where it does not.
     """
     return " ".join(code[i:i + 3] for i in range(0, len(code), 3))
@@ -347,17 +345,11 @@ class Provider:
     """
     Offer this PC's key for a while.
 
-    The mirror of PairProvider.java, and the same three bounds: a window, five attempts, and one
-    caller served at a time.  Pairing is something a person does with two devices in front of them,
-    so there is no concurrency to serve, and not spawning a thread per connection is what makes a
-    flood cost nothing but a queue.
-
-    Only a wrong code counts towards the five, because a wrong code is cheaply distinguishable from
-    everything else that can end a connection: the first frame either decrypts or it does not.
-    Counting a dropped Wi-Fi connection or a protocol-version mismatch against the same budget would
-    silently spend the window on a caller who never mistyped anything, and report it to them as "too
-    many wrong codes". `on_attempt` is what stops those failures being silent; `_serve` is where
-    they are told apart.
+    The mirror of PairProvider.kt, and both follow the pairing rules beside T_PAIR_ASK in
+    clipsync_proto.py: what ends the window, what counts towards MAX_TRIES, and when a yes still
+    sends the key.  Callers are served one at a time.  Pairing is something a person does with two
+    devices in front of them, so there is no concurrency to serve, and not spawning a thread per
+    connection is what makes a flood cost nothing but a queue.
     """
 
     def __init__(self, psk_hex: str, base_port: int, device: str, on_ask, on_paired, on_closed,
@@ -370,17 +362,14 @@ class Provider:
                        sent, and blocking until the person at this PC answers.  Knowing the code is
                        not consent: a caller that has guessed it, or one the user did not mean to
                        pair, gets as far as a device name on screen and no further.  Returning False,
-                       which is also what a timeout must return, refuses without spending an
-                       attempt.
-        :param on_paired: (device, type) -> None, ONCE PER DEVICE.  The window does not end on a
-                          success: setting up three devices is the ordinary case, and closing after
-                          the first would mean a new window and a new code read out for each of the
-                          others, two minutes of work to save nothing.
+                       which is also what a timeout must return, is a refusal.
+        :param on_paired: (device, type) -> None, ONCE PER DEVICE, since handing the key over does
+                          not end the window.
         :param on_closed: burned: bool -> None, once, when the window is over
         :param on_attempt: (outcome, detail) -> None for every connection that did not end in a
-                           key being handed over, on the provider's thread.  Optional only because
-                           a caller that shows nothing is a choice; making it required would not
-                           make anyone read it.
+                           key being handed over, on the provider's thread.  Optional, because the
+                           rules have the screen show none of them one by one; it is for a caller
+                           that keeps a log or checks the outcomes.
         """
         try:
             from zeroconf import IPVersion, ServiceInfo, Zeroconf
@@ -397,7 +386,7 @@ class Provider:
         self._closed = False
         self._failures = 0
 
-        # Rejection-sampled rather than reduced modulo 10**9, matching Pairing.java: 2**32 is not a
+        # Rejection-sampled rather than reduced modulo 10**9, matching Pairing.kt: 2**32 is not a
         # multiple of 1e9, so the plain modulo favours the low values.  The bias is tiny and free to
         # avoid, and impossible to explain away afterwards.  Leading zeros kept, because a code the
         # user reads as nine digits is a code they will type as nine.  (Four bytes are still enough,
@@ -485,11 +474,7 @@ class Provider:
                     break                    # closed from under us
                 outcome, detail = self._serve(conn)
                 if outcome == ATTEMPT_OK:
-                    # A success does NOT end the window; the next device wants the same key and the
-                    # same code is still on screen.  It does clear the strikes, because five wrong
-                    # codes means someone guessing, and a caller who has just proved it knows the
-                    # code is evidence that nobody was.
-                    self._failures = 0
+                    self._failures = 0       # the window stays open; see the pairing rules
                     continue
                 if self._on_attempt is not None:
                     try:
@@ -497,7 +482,7 @@ class Provider:
                     except Exception:
                         pass             # a UI that throws must not close the pairing window
                 if outcome != ATTEMPT_CODE:
-                    continue             # not a guess, so not one of the five
+                    continue             # not a guess, so not counted
                 self._failures += 1
                 if self._failures >= MAX_TRIES:
                     burned = True
@@ -531,12 +516,12 @@ class Provider:
                 return ATTEMPT_NETWORK, str(e)
             try:
                 hello = ch.read_hello()
-            except InvalidTag:
-                # THE one failure that is evidence of guessing: the frame arrived whole and did not
-                # authenticate under the key this window's code derives.
+            except AuthError:
+                # The frame arrived whole and did not authenticate under the key this window's code
+                # derives: a wrong code, and the one ending the rules count.
                 return ATTEMPT_CODE, "the code did not match"
             except ConnectionError as e:
-                # read_hello raises ConnectionError for two unrelated things, and rx_ctr tells them
+                # Any other ConnectionError is one of two unrelated things, and rx_ctr tells them
                 # apart without parsing the message: it only advances once a frame has decrypted, so
                 # a non-zero counter means the caller already proved it knows the code and this is a
                 # version or protocol disagreement, while zero means the socket died before anything
@@ -555,10 +540,13 @@ class Provider:
             if typ != T_PAIR_ASK:
                 return ATTEMPT_PROTOCOL, "expected PAIR_ASK, got frame %d" % typ
             # The last gate, and the only one a correct code does not open: the person at this PC
-            # sees who is asking before the key leaves it.  PairProvider.java asks in the same place,
-            # for the same reason: the code is a channel key, not an authorisation.
+            # sees who is asking before the key leaves it, because the code is a channel key, not an
+            # authorisation.
             if not self._on_ask(ch.device, ch.node_type):
                 return ATTEMPT_DECLINED, "%s was refused at this PC" % ch.device
+            # The question can outlast the window, and a yes counts only while it is open.
+            if self._closed or time.monotonic() >= self.closes_at:
+                return ATTEMPT_DECLINED, "the window closed before %s was let in" % ch.device
             # The port goes with the key: it is the other half of being able to connect at all, and
             # the one setting a joiner cannot discover or negotiate.  Two devices that agree on the
             # key and disagree on the port never meet.

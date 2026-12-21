@@ -70,7 +70,10 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         /** Remember this file as offered, so a WANT for it can be answered. */
         fun rememberOffered(sha: String, f: Files.Ref)
 
-        /** The OFFER header this file arrived with, or null, for its originator's seq and from. */
+        /**
+         * The OFFER header this file arrived with, or null, for its originator's seq and from and
+         * its version, whose ts is already in this device's clock.
+         */
         fun inboundOffer(sha: String): JSONObject?
 
         /** Is the complete file already in the cache? */
@@ -83,7 +86,7 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         fun finishDownload(l: Link?, p: Files.Partial)
 
         /** The ordinary WANT path, for when the walk gives up and falls back to the origin. */
-        fun wantFromPeer(l: Link, sha: String, name: String, hdr: JSONObject, size: Long, seq: Long)
+        fun wantFromPeer(l: Link, sha: String, name: String, hdr: JSONObject, size: Long)
 
         /** Was this file last WANTed over [l]? */
         fun wantedOver(sha: String, l: Link): Boolean
@@ -181,9 +184,10 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         val direct = waived || size <= FileExchange.limitFor(cfg, originConn)
         // Each candidate: [id, persistent, type].
         val cands = ArrayList<Array<String>>()
-        // Me, as last declared in HELLO: that is how every peer rates this device.
+        // Me, by the frozen values every HELLO of mine declares: that is how every peer rates
+        // this device (see Node.frozen).
         if (direct) {
-            val me = Node.declared(ctx)
+            val me = Node.election(ctx)
             cands.add(arrayOf(Node.id(), me.persistent.toString(), me.type))
         }
         // Origin, if on LAN.
@@ -489,8 +493,7 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
                 host.skipOverLimit(rw.origin, rw.sha256, name, rw.size)
                 return
             }
-            host.wantFromPeer(rw.origin, rw.sha256, name, rw.offerHdr,
-                rw.offerHdr.optLong("size", -1), rw.offerHdr.optLong("seq", 0))
+            host.wantFromPeer(rw.origin, rw.sha256, name, rw.offerHdr, rw.offerHdr.optLong("size", -1))
             Logger.i("relay: fell back to origin for " + Frames.shortSha(rw.sha256))
         } catch (e: Exception) {
             Logger.w("relay: fallback to origin failed: " + e.message)
@@ -645,21 +648,27 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         }, jitter, TimeUnit.MILLISECONDS)
     }
 
+    /** What a relay's OFFER says about where a file came from; see [relayOrigin]. */
+    private class Origin(val seq: Long, val ts: Long, val from: String)
+
     /**
-     * The originator's `seq` and `from` for a file we are relaying, if we still know
-     * them.
+     * The originator's `seq` and `from` for a file we are relaying, if we still know them, and the
+     * file's version.
      *
-     * A relay must not restamp these. They are two thirds of the seen-set key, so a waiter that
-     * also receives the file directly has to compute the same key from both copies or it treats the
-     * second as new. Looked up rather than removed: the early offer, the completed offer and
+     * A relay must not restamp `seq` and `from`. They are two thirds of the seen-set key, so a
+     * waiter that also receives the file directly has to compute the same key from both copies or
+     * it treats the second as new. The version is the opposite: it is the header's `ts`, which
+     * `FileExchange.onOffer` read into this device's clock, so passing it on is what re-normalises
+     * it for the waiter. Looked up rather than removed: the early offer, the completed offer and
      * `FileExchange.forwardFile` all want it, and only the last is done with it.
      *
-     * @return `seq` and `from` from the OFFER that brought this file in, or this device's own
-     *         values when it did not arrive by OFFER at all.
+     * @return the values from the OFFER that brought this file in, or this device's own when it
+     *         did not arrive by OFFER at all.
      */
-    private fun relayOrigin(sha: String): Pair<Long, String> {
-        val `in` = host.inboundOffer(sha) ?: return Pair(System.currentTimeMillis(), Node.id())
-        return Pair(`in`.optLong("seq", System.currentTimeMillis()), `in`.optString("from", Node.id()))
+    private fun relayOrigin(sha: String): Origin {
+        val now = System.currentTimeMillis()
+        val `in` = host.inboundOffer(sha) ?: return Origin(now, now, Node.id())
+        return Origin(`in`.optLong("seq", now), `in`.optLong("ts", 0), `in`.optString("from", Node.id()))
     }
 
     /**
@@ -693,14 +702,14 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
      */
     private fun offerTo(waiters: Collection<Link>, name: String, mime: String, size: Long, sha: String,
                         waived: Boolean, early: Boolean) {
-        val (seq, from) = relayOrigin(sha)
+        val o = relayOrigin(sha)
         for (w in waiters) {
             if (!w.isOpen()) continue
             try {
                 // A relay is a forward: the waiter asked us for this file and must not pass it on
                 // again, or the two of us hand it round the LAN between us.
                 w.connection().sendJson(Connection.T_OFFER, FileExchange.offerHeader(name, mime, size, sha,
-                    seq, from, listOfNotNull(w.peerId()), forwarded = true, waived = waived))
+                    o.seq, o.ts, o.from, listOfNotNull(w.peerId()), forwarded = true, waived = waived))
                 Logger.i(if (early) "relay: early offer $name to waiter ${Node.shortId(w.peerId())} (streaming)"
                     else "relay: offered $name to waiter ${Node.shortId(w.peerId())}")
             } catch (e: Exception) {

@@ -64,7 +64,7 @@ import io.github.lcebot.clipsync.ui.common.rememberHaptics
  *                         its own
  */
 @Composable
-fun AddressListEditor(
+internal fun AddressListEditor(
     state: AddressListState,
     problems: List<RowProblem?>,
     keyboardAway: KeyboardAway,

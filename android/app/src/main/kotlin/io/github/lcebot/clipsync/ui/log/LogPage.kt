@@ -55,10 +55,10 @@ import kotlinx.coroutines.withContext
  * full rebuild of the buffer replaces them. The buffer is capped (Logger.MAX_ENTRIES), which keeps
  * the list short enough that a selection spanning it stays cheap.
  *
- * Polled only while this page is composed and the screen is resumed: reading the log file while
- * Settings is in front is work whose result nothing displays. Lines from this process arrive at
- * once through the listener; lines from :sync arrive with the poll, which re-reads the file that
- * process writes.
+ * Polled only while this page is composed and the screen is resumed: reading the log files while
+ * Settings is in front is work whose result nothing displays. Lines from this process arrive as soon
+ * as they are on the disk, through the listener; lines from :sync arrive with the poll, which
+ * re-reads the file that process writes.
  *
  * [contentPadding] keeps the text clear of the bars and a display cutout; the page adds its own
  * gutter and the room its last line needs to scroll clear of the toolbar.
@@ -92,7 +92,7 @@ fun LogPage(
                     }
                 }
                 for (ignored in wake) {
-                    // Every line reaches the buffer through the file, this process's own included.
+                    // Every line reaches the buffer through the files, this process's own included.
                     withContext(Dispatchers.IO) { Logger.refresh() }
                     // Sampled before the append: a reader at the bottom keeps following, a reader
                     // who scrolled up to read something is left where they are.

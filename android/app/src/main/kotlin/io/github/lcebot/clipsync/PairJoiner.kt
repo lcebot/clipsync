@@ -16,8 +16,9 @@ import java.util.Properties
  *
  * Static, and deliberately so: unlike [PairProvider] there is no window to hold open and
  * nothing to close. A join is one attempt with one code; if it fails, the user tries again, and
- * **that attempt is one of the provider's five**, which is where the brute-force bound lives.
- * Nothing on this side needs to remember anything between tries.
+ * a wrong code is one of the provider's [Pairing.MAX_TRIES], which is where the brute-force bound
+ * lives. Nothing on this side needs to remember anything between tries. This is the joiner's side
+ * of the pairing rules tabled beside `T_PAIR_ASK` in `windows/app/clipsync_proto.py`.
  *
  * Every method here blocks, and blocks for seconds rather than for a moment: a browse runs for a
  * fixed window, the key derivation is slow on purpose (under a second, see
@@ -102,16 +103,18 @@ object PairJoiner {
     private fun dial(ctx: Context, provider: Mdns.Instance, key: ByteArray): Result {
         val net = network(ctx)
         var last: IOException? = null
-        // The addresses of ONE provider, in the order mDNS resolved them: several routes to the
-        // same device, not several devices. Tried in turn rather than raced, because a pairing attempt is
-        // not free, since each failure that reaches the far end spends one of its five.
-        for (addr in provider.addrs) {
+        // The addresses of ONE provider: several routes to the same device, not several devices.
+        // On-link ones first, as ordinary discovery orders them, because a PC advertises its virtual
+        // adapters too and each dead address costs a connect timeout. Tried in turn rather than
+        // raced, because each address dialled with a wrong code would spend one of the provider's
+        // tries.
+        for (addr in Connection.OnLink.sort(ctx, net, provider.addrs) { it.address }) {
             // The connect is separated from everything after it, and the split is exactly where the
             // meaning changes. Only reaching the address can fail in a way another address might
             // fix; once the socket is open we are talking to the device, and the nonce exchange
             // inside pairTo is plaintext, so a failure past this point is the code being wrong,
             // which every address would report identically while spending one of the provider's
-            // five attempts each time.
+            // attempts each time.
             val c: Connection = try {
                 Connection.pairTo(addr, key, net)
             } catch (e: Exception) {
@@ -138,11 +141,9 @@ object PairJoiner {
                 )
                 return Result(psk, port, m.optString("device", "?"), m.optString("type", "?"))
             } catch (e: Exception) {
-                // Not split by exception type: a provider that cannot decrypt closes the socket, so
-                // a wrong code surfaces here as an EOFException, indistinguishable from any other
-                // IOException a dropped connection could produce. Reporting them the same way is
-                // correct, because either way the attempt is spent and the user's only useful next
-                // move is the same.
+                // Not split by exception type: a wrong code, a refusal and a closed window all reach
+                // this end as the socket closing before PAIR_KEY, so they are reported as one (the
+                // table's Reporting row), and the user's only useful next move is the same.
                 throw PairFailure.WrongCode(e)
             } finally {
                 c.close()

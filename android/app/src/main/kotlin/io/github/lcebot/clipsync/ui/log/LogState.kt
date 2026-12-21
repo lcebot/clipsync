@@ -31,7 +31,7 @@ class LogState {
         return true
     }
 
-    /** Empties the log file off the main thread, then catches up with the emptied buffer on it. */
+    /** Empties the log files off the main thread, then catches up with the emptied buffer on it. */
     suspend fun clear() {
         withContext(Dispatchers.IO) { Logger.clear() }
         pull()

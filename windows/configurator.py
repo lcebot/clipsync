@@ -279,10 +279,12 @@ def restart_service() -> bool:
 
 # ----------------------------------------------------------------------------- config.json's ACL
 # config.json holds the PSK in clear, and a file created under %LOCALAPPDATA% or Program Files
-# inherits an ACL that lets every account on the PC read it. Three principals are kept: SYSTEM
-# because services and backup software expect it, Administrators because an administrator can take
-# ownership anyway and pretending otherwise only makes the file hard to repair, and the current user
-# because the service runs as them and cannot start without reading this.
+# inherits an ACL that lets every account on the PC read it. SYSTEM is kept because services and
+# backup software expect it, and Administrators because an administrator can take ownership anyway and
+# pretending otherwise only makes the file hard to repair. So are the account the service runs as,
+# which cannot start without reading this, and the account running this window, which has to read
+# it back. They are one account except when this window runs elevated as another administrator, so
+# the service's account comes from install-state.json, where install.ps1 records it as `for_user`.
 #
 # It runs after every write and not only at install time, and that is a documented consequence of
 # how `write_config` saves: it writes config.json.tmp *in the same directory* and calls os.replace.
@@ -336,9 +338,32 @@ def _current_account() -> str:
     return "{}\\{}".format(domain, user) if domain and user else user
 
 
+def _install_state() -> dict:
+    """
+    install-state.json as install.ps1 and this window keep it.
+
+    utf-8-sig, not utf-8, and this is a necessity rather than a precaution. install.ps1 writes this
+    file with `Set-Content -Encoding UTF8`, and in Windows PowerShell 5.1, the PowerShell that ships
+    with Windows and the one a double-clicked .ps1 gets, "any Unicode encoding, except UTF7, always
+    creates a BOM"; `utf8NoBOM` does not exist before PowerShell 6
+    (https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding).
+    So the first character is U+FEFF, which plain utf-8 would hand to json.load as a syntax error.
+    utf-8-sig reads the file with or without the mark; writes stay plain utf-8, which both
+    PowerShell scripts read back happily.
+
+    :raises OSError: when the file is missing or unreadable
+    :raises ValueError: when it does not hold a JSON object
+    """
+    with open(cfgmod.STATE_PATH, "r", encoding="utf-8-sig") as f:
+        state = json.load(f)
+    if not isinstance(state, dict):
+        raise ValueError("install-state.json does not hold an object")
+    return state
+
+
 def protect_config() -> str:
     """
-    Lock config.json down to SYSTEM, Administrators and this user.
+    Lock config.json down to SYSTEM, Administrators, this user and the user the service runs as.
 
     :return: "" when it worked, otherwise the reason. Never raises and never fails an Apply: a
              readable config.json is a working config.json, and refusing to save settings because
@@ -350,14 +375,29 @@ def protect_config() -> str:
     me = _current_account()
     if not me:
         return "cannot tell which account this is"
-    result = _run(["icacls", cfgmod.CONFIG_PATH, "/inheritancelevel:r",
-                   "/grant:r", _SID_SYSTEM + ":(F)",
-                   "/grant:r", _SID_ADMINISTRATORS + ":(F)",
-                   "/grant:r", me + ":(F)"])
+    accounts = [me]
+    try:
+        owner = str(_install_state().get("for_user") or "")
+    except (OSError, ValueError):
+        owner = ""                  # not installed by install.ps1: the service runs as this user
+    if owner and owner.lower() != me.lower():
+        accounts.append(owner)
+    def grant(names):
+        args = ["icacls", cfgmod.CONFIG_PATH, "/inheritancelevel:r",
+                "/grant:r", _SID_SYSTEM + ":(F)", "/grant:r", _SID_ADMINISTRATORS + ":(F)"]
+        for account in names:
+            args += ["/grant:r", account + ":(F)"]
+        return _run(args)
+    result = grant(accounts)
     if result.returncode != 0:
         # icacls writes its failures to stderr and still prints a summary on stdout, so both are
         # worth looking at before giving up on a message.
-        return (result.stderr or result.stdout).strip() or "icacls failed"
+        reason = (result.stderr or result.stdout).strip() or "icacls failed"
+        # A recorded account that has since been renamed or removed fails the whole call, which
+        # would leave the file readable by everyone; this account alone still locks it down.
+        if len(accounts) > 1:
+            grant([me])
+        return reason
     return ""
 
 
@@ -445,18 +485,7 @@ def _rename_recorded_rules(old_port: int, new_port: int, span: int):
                "ClipSync pairing %d-%d" % (old_port + 1, old_port + span):
                    "ClipSync pairing %d-%d" % (new_port + 1, new_port + span)}
     try:
-        # utf-8-sig, not utf-8, and this is a necessity rather than a precaution. install.ps1
-        # writes this file with `Set-Content -Encoding UTF8`, and in Windows PowerShell 5.1, the
-        # PowerShell that ships with Windows and the one a double-clicked .ps1 gets, "any Unicode
-        # encoding, except UTF7, always creates a BOM"; `utf8NoBOM` does not exist before PowerShell
-        # 6 (https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding).
-        # So the first character is U+FEFF, and with plain utf-8 json.load would raise ValueError,
-        # the except below would swallow it, and the recorded rule names would quietly stay at the
-        # old port for ever. utf-8-sig reads
-        # the file with or without the mark; the write below stays plain utf-8, which both
-        # PowerShell scripts read back happily.
-        with open(cfgmod.STATE_PATH, "r", encoding="utf-8-sig") as f:
-            state = json.load(f)
+        state = _install_state()
         state["rules"] = [renames.get(name, name) for name in state.get("rules") or []]
         with open(cfgmod.STATE_PATH, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)
@@ -1352,9 +1381,9 @@ class App:
 
     def share(self):
         """
-        Offer this PC's saved key to devices that do not have one, as Android's "Pair new devices"
-        does. The saved key is the one the service and every paired device run on, so an edit in
-        the key field that has not been applied is not what goes out. With no key anywhere yet,
+        Offer this PC's saved key and port to devices that do not have them, as Android's "Pair new
+        devices" does. They are the ones the service and every paired device run on, so an edit in
+        either field that has not been applied is not what goes out. With no key anywhere yet,
         one is made and saved first.
 
         Each device that enters the right code is shown by name, and the key is sent only after the
@@ -1384,7 +1413,7 @@ class App:
             return
 
         win = self._dialog(t("pair_offer_title"))
-        state = {"provider": None, "tick": None, "over": False, "given": []}
+        state = {"provider": None, "tick": None, "over": False, "dismissed": False, "given": []}
         ttk.Label(win, wraplength=400, justify="left", text=t("pair_offer_hint")).grid(
             row=0, column=0, sticky="w", padx=PAD * 2, pady=(PAD * 2, 0))
         # Big, monospaced and grouped three-and-three: it is read across a room and typed on a phone
@@ -1409,6 +1438,7 @@ class App:
             code_label.config(text="")
 
         def close():
+            state["dismissed"] = True
             if state["provider"] is not None:
                 state["provider"].close()
             if state["tick"] is not None:
@@ -1452,31 +1482,14 @@ class App:
                 return False
             return answer["ok"]
 
-        def attempted(_outcome, _detail):
-            """Failed attempts are not reported one by one: the code stays valid for the next try,
-            and too many of them end the window, which `closed` does say."""
-
+        # Failed attempts are not shown one by one, as the pairing rules in clipsync_proto.py say,
+        # so no on_attempt is passed; `closed` says when wrong codes ended the window.
         def closed(burned):
             win.after(0, lambda: finish(
                 t("pair_burned") if burned else t("pair_offer_over") if state["given"] else t("pair_expired")))
 
-        # The field, if it holds a valid port, rather than the saved file: the user may be mid-edit,
-        # and the range install.ps1 opened is keyed to whatever port they are about to apply.
-        typed = self.port.get()
-        base = int(typed) if cfgmod.check_port(typed) is None else cfgmod.DEFAULTS["port"]
-        try:
-            p = clipsync_pair.Provider(psk, base, socket.gethostname().split(".")[0],
-                                       ask, paired, closed, attempted)
-        except Exception as e:                      # noqa: BLE001 - the message is the user's to read
-            finish(t("pair_cannot_open", e))
-            return
-        state["provider"] = p
-        # format_code and not p.code: the spaces are for this label only; the channel key was
-        # derived from the bare digits.
-        code_label.config(text=clipsync_pair.format_code(p.code), style="TLabel")
-
         def tick():
-            left = max(0.0, p.closes_at - time.monotonic())
+            left = max(0.0, state["provider"].closes_at - time.monotonic())
             # Rounded UP and scheduled to the boundary: a truncating countdown skips a second on its
             # first tick, and a flat one-second interval drifts against the real deadline.
             secs = int(left) + (1 if left % 1 else 0)
@@ -1485,7 +1498,47 @@ class App:
                 return
             state["tick"] = win.after(int((left - (secs - 1)) * 1000), tick)
 
-        tick()
+        def opened(p):
+            # A dialog closed while the window was opening leaves nobody to show the code to.
+            if state["dismissed"]:
+                p.close()
+                return
+            state["provider"] = p
+            # format_code and not p.code: the spaces are for this label only; the channel key was
+            # derived from the bare digits.
+            code_label.config(text=clipsync_pair.format_code(p.code), style="TLabel")
+            tick()
+
+        def failed(e):
+            if not state["dismissed"]:
+                finish(t("pair_cannot_open", e))
+
+        def post(fn) -> bool:
+            try:
+                win.after(0, fn)
+                return True
+            except (tk.TclError, RuntimeError):
+                return False                # the settings window itself has gone
+
+        # The saved port, like the saved key: the service listens on it, and the pairing range the
+        # firewall opens follows it, both in install.ps1 and on every Apply that moves the port. A
+        # port typed here and not applied is one nothing serves and the firewall has not opened.
+        saved = self._saved_port()
+        base = saved if saved is not None and cfgmod.check_port(str(saved)) is None else cfgmod.DEFAULTS["port"]
+        device = socket.gethostname().split(".")[0]
+
+        def open_window():
+            # Off tk's thread: the key derivation, the port search and the mDNS name probe take about
+            # a second between them, which would hold the dialog frozen on its "opening" line.
+            try:
+                p = clipsync_pair.Provider(psk, base, device, ask, paired, closed)
+            except Exception as e:                  # noqa: BLE001 - the message is the user's to read
+                post(lambda err=e: failed(err))
+                return
+            if not post(lambda: opened(p)):
+                p.close()
+
+        threading.Thread(target=open_window, name="clipsync-pair-open", daemon=True).start()
 
     # ------------------------------------------------------------------ dialogs
     def _dialog(self, title):

@@ -23,8 +23,9 @@ internal object Routes {
     data class Route(val peer: Status.Peer, val via: String?, val limit: Long, val over: Boolean)
 
     fun plan(ctx: Context, peers: List<Status.Peer>, size: Long): List<Route> {
-        // Rated by what it declared to its peers, as they and RelayCoordinator rate it.
-        val d = Node.declared(ctx)
+        // Rated by the frozen values it declares to its peers, as they and RelayCoordinator rate it.
+        // This sheet runs in the service's process, which froze them.
+        val d = Node.election(ctx)
         val me = Candidate(Node.id(), d.persistent, d.type)
         return peers.mapNotNull { p ->
             if (p.id == null) return@mapNotNull null

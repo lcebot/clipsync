@@ -19,7 +19,7 @@ would start writing to the running service's log.
 **This module must stay free of side effects.** No logging setup, no ctypes calls, no sockets, no
 directories created; nothing but constants, functions and one class. Two processes import it.
 
-The check_* functions mirror Config.java's on the Android side one for one, including the wording of
+The check_* functions mirror Config.kt's on the Android side one for one, including the wording of
 the messages: the same rule explained two different ways is the same bug reported twice. They return
 None when the value is good and a short lower-case phrase when it is not, so a caller can write
 "port: " + problem.
@@ -137,7 +137,7 @@ def as_list(v) -> list:
 
 
 # ----------------------------------------------------------------------------- key rotation
-# Mirrors Keys.java on the Android side, with the same constants, same logic, and same field names in the file.
+# Mirrors Keys.kt on the Android side, with the same constants, same logic, and same field names in the file.
 
 PRE_RETIRE_MS = 48 * 3600_000
 RETIRE_MS = 72 * 3600_000

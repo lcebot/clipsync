@@ -23,11 +23,13 @@ import androidx.annotation.Keep
  * string to the derivation derives a different key and reports it to the user as a wrong code.
  *
  * This class is the part with no I/O in it: the code, the key the code turns into, and the limits
- * on how long and how often it may be tried.
+ * on how long and how often it may be tried. How those limits apply, and everything else about a
+ * pairing window, is specified once, in the table beside `T_PAIR_ASK` in
+ * `windows/app/clipsync_proto.py`; [PairProvider] and [PairJoiner] follow it.
  *
  * ## Why the code is stretched, not just hashed
  *
- * *Online* guessing is bounded properly, since five failed handshakes end the window, but a
+ * *Online* guessing is bounded properly, since [MAX_TRIES] wrong codes end the window, but a
  * listener on the same Wi-Fi can record the exchange and try every code *offline*, at
  * whatever rate its hardware allows. With a plain HKDF that is seconds of CPU for the key to the
  * user's clipboard, permanently. The window being short does not help: the recording outlives it.
@@ -98,7 +100,7 @@ object Pairing {
     internal const val TXT_SALT = "s"
 
     /**
-     * How long a pairing window stays open.
+     * How long a pairing window stays open; the table's Window row says from when.
      *
      * Long enough to walk to the other device and type the code, short enough that an
      * advertisement nobody is watching does not stay on the network. It is a bound on opportunity,
@@ -107,11 +109,11 @@ object Pairing {
     internal const val WINDOW_MS: Long = 2 * 60_000L
 
     /**
-     * Failed handshakes before the code is burned and the window closes.
+     * Counted attempts before the code is burned and the window closes; the table's Counted row
+     * says which attempts count.
      *
-     * Five, and the count is of *handshake* failures, which is the only thing a wrong code
-     * can produce: the channel's authentication is the check, so there is no separate "wrong code"
-     * message to count and no way for a caller to fail more cheaply than by using up one of these.
+     * A wrong code can only show itself as a channel that fails to authenticate, so there is no
+     * separate "wrong code" message and no way for a guess to cost less than one of these.
      */
     internal const val MAX_TRIES = 5
 

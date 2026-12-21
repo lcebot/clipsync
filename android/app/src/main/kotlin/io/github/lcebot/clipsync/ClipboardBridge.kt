@@ -74,8 +74,11 @@ internal class ClipboardBridge internal constructor(
         /** Direct ∪ indirect peer ids: the `to` set a CLIP frame carries. */
         fun knownPeerIds(): Set<String>
 
-        /** Put one clip on one link: text as a CLIP frame, a file or a group as OFFERs. */
-        fun sendClip(l: Link, clip: Any)
+        /**
+         * Put one clip on one link: text as a CLIP frame, a file or a group as OFFERs. A file or a
+         * group goes out at version `ts`, this device's clock, or at the current time when it is 0.
+         */
+        fun sendClip(l: Link, clip: Any, ts: Long = 0)
 
         /**
          * A newer clip has just been captured: stop any transfer it supersedes and withdraw the
@@ -189,7 +192,7 @@ internal class ClipboardBridge internal constructor(
      *
      * Separate fields rather than one Object because the two are used differently: text is sent
      * as a CLIP and compared by version, a file is OFFERed and compared by hash alone. A received
-     * file does get a version, because [adoptFile] borrows the originator's `seq` for
+     * file does get a version, because [adoptFile] takes its OFFER's `ts` for
      * [clipTs], so the file takes its place in the text ordering and goes on the clipboard only
      * when it is newer than what is there, as a received text does; [catchUp] only runs
      * `compareVersion` for text, and asks about a file by offering it.
@@ -538,7 +541,11 @@ internal class ClipboardBridge internal constructor(
                 if (peer === l) continue             // don't send back to the link it came from
                 try {
                     val fwd = JSONObject()
-                    fwd.put("ts", remoteTs)         // original ts, not normalised
+                    // Re-normalised into this device's clock, because the next hop has an offset
+                    // for us and none for the originator. Its seen-set key differs from the
+                    // originator's with it; a copy that reaches it by two routes is still stopped
+                    // by the digest and version checks above, which it runs too.
+                    fwd.put("ts", normTs)
                     fwd.put("from", remoteFrom)
                     val fwdTo = JSONArray()
                     // include everyone the originator listed plus us and the forwarded-to peer
@@ -573,28 +580,27 @@ internal class ClipboardBridge internal constructor(
      * A file finished downloading: adopt it as what this device now holds, and put it on the
      * clipboard.
      *
-     * A received file's `seq` is the originator's wall clock, the same kind of number a clip's `ts`
-     * is, so it stands in as the version: read against [via]'s clock like a text's `ts`, with the
-     * originator's id, [author], as the tie-break.
+     * Versioned like a text, by [ts] with the originator's id, [author], as the tie-break.
      *
      * @param via    the link that delivered it, or null when none is known
      * @param author the originator's id from the OFFER, or empty to credit [via]'s peer
+     * @param ts     the OFFER's `ts`, already read into this device's clock by
+     *               `FileExchange.onOffer`, or 0 when it carried none
      * @return false when the file turned out to be our own echo, already the current clip, or older
      *         than it, in which case nothing was written and the caller should stop, because the
      *         bytes are on disk and that is all that was wanted.
      */
-    internal fun adoptFile(via: Link?, p: Files.Partial, uri: Uri, ref: Files.Ref?, author: String): Boolean {
-        val ts = p.seq - (via?.clockOffset ?: 0)
+    internal fun adoptFile(via: Link?, p: Files.Partial, uri: Uri, ref: Files.Ref?, author: String, ts: Long): Boolean {
         val from = author.ifEmpty { via?.peerId() ?: "" }
         synchronized(lock) {
             if (wasSentByUs(p.sha256) || p.sha256 == lastRemoteHash) return false
-            if (p.seq > 0 && !newerLocked(ts, from)) {
+            if (ts > 0 && !newerLocked(ts, from)) {
                 Logger.i("received " + p.name + ", older than the current clip, so kept off the clipboard")
                 return false
             }
             lastRemoteHash = p.sha256
             lastRemoteUri = uri.toString()
-            if (p.seq > 0) {
+            if (ts > 0) {
                 clipTs = ts
                 clipFrom = from
             }
@@ -611,24 +617,23 @@ internal class ClipboardBridge internal constructor(
      * of it on the clipboard, first file first. An app that pastes several items takes them all;
      * one that pastes a single item takes the first, and the rest are in the received files folder.
      *
-     * Versioned as [adoptFile] versions a file, by the originator's `seq` read against [via]'s clock.
+     * Versioned as [adoptFile] versions a file, by [ts], which is already in this device's clock.
      *
      * @return false when the group turned out to be our own echo, already the current clip, or older
      *         than it, in which case nothing was written
      */
-    internal fun adoptGroup(via: Link?, group: Files.Group, seq: Long, fromId: String): Boolean {
+    internal fun adoptGroup(via: Link?, group: Files.Group, ts: Long, fromId: String): Boolean {
         val first = group.members[0]
-        val ts = seq - (via?.clockOffset ?: 0)
         val from = fromId.ifEmpty { via?.peerId() ?: "" }
         synchronized(lock) {
             if (wasSentByUs(group.sha256) || group.sha256 == lastRemoteHash) return false
-            if (seq > 0 && !newerLocked(ts, from)) {
+            if (ts > 0 && !newerLocked(ts, from)) {
                 Logger.i("received $group, older than the current clip, so kept off the clipboard")
                 return false
             }
             lastRemoteHash = group.sha256
             lastRemoteUri = first.uri.toString()
-            if (seq > 0) {
+            if (ts > 0) {
                 clipTs = ts
                 clipFrom = from
             }
@@ -761,11 +766,13 @@ internal class ClipboardBridge internal constructor(
      *   sending ours would push the network backwards.
      *
      * The third does not apply to a file, and the `text != null` guard below is where that
-     * is enforced. A received file does carry a version: [adoptFile] borrows the
-     * originator's `seq` for [clipTs], so it takes its place in the text ordering and
+     * is enforced. A received file does carry a version: [adoptFile] takes its
+     * OFFER's `ts` for [clipTs], so it takes its place in the text ordering and
      * goes out in HELLO, but catching a peer up never compares a file by it, because two
      * copies of one file are the same bytes and a digest settles that question outright. So an OFFER
      * is the only way to ask, and it costs one frame: a peer that already has it answers HAVE.
+     * The OFFER carries the file's own version, [clipTs], so a peer whose clip is newer keeps its
+     * clip and only caches the file.
      */
     internal fun catchUp(l: Link, peerTs: Long, peerSha: String?) {
         var text: String? = null
@@ -784,7 +791,7 @@ internal class ClipboardBridge internal constructor(
         if (text != null && peerTs > 0 && ts > 0 &&
                 compareVersion(ts, from, peerTs, l.peerId()) <= 0) return
         try {
-            host.sendClip(l, clip)
+            host.sendClip(l, clip, ts)
             Logger.i("catch-up to " + l.connection().peerLabel + ": sent what it was missing")
         } catch (e: Exception) {
             Logger.i("catch-up to " + l.connection().peerLabel + " failed: " + e)

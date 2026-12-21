@@ -12,7 +12,7 @@ This module is deliberately free of side effects.  It takes a logger by name rat
 one, so the service's handlers apply when the service imports it and nothing is emitted when the
 configurator does.
 
-The Android side of all of this is Connection.java; the two files are read together, and between
+The Android side of all of this is Connection.kt; the two files are read together, and between
 them they are the protocol's only specification, because there is no separate document to consult, so a
 rule that is not written down here or there is not written down anywhere.
 
@@ -56,7 +56,7 @@ __all__ = [
     "T_RELAY_ASK", "T_RELAY_OK", "T_RELAY_NO",
     "T_PEERS",
     "BYE_IDLE", "PROTOCOL_VERSION", "READ_TIMEOUT", "HANDSHAKE_TIMEOUT", "PRE_AUTH_MAX_FRAME",
-    "hkdf_sha256", "SecureChannel", "audit_hello_sent",
+    "hkdf_sha256", "AuthError", "SecureChannel", "audit_hello_sent",
 ]
 
 log = logging.getLogger("clipsync")
@@ -131,11 +131,18 @@ T_KEYS = 5
 # delivery harmless whatever the topology, which is what lets the rest stay this simple.
 T_CLIP = 6
 
-# File transfer.  OFFER {seq,name,mime,size,sha256,from,to,forwarded} is answered with HAVE
+# File transfer.  OFFER {seq,ts,name,mime,size,sha256,from,to,forwarded} is answered with HAVE
 # (already on disk, nothing moves), SKIP (over this link's size limit), or WANT {ranges of missing
-# chunks}; then the
-# bytes over up to N parallel data connections, as CHUNK (u32 index || bytes) answered by PULL
-# {ranges}, ending in END or ABORT.
+# chunks}; then the bytes move over up to N parallel data connections, as CHUNK (u32 index || bytes)
+# answered by PULL {ranges}, ending in END or ABORT.
+#
+# An OFFER carries two stamps because it needs two things that a CLIP gets from one.  `ts` is the
+# file's version and behaves exactly like a CLIP's: the originator sets it to its `seq`, every
+# forwarder and relay re-normalises it into its own clock domain on the way out, and a receiver
+# compares `ts` minus the delivering link's clock_offset against its current clip.  `seq` and `from`
+# are the originator's and pass through every hop untouched, because with the digest they are the
+# seen-set key, and a file that reaches a node by two routes has to carry the same key both times.
+# Every member of a group carries the group's `seq` and `ts`.
 #
 # Chunks are addressed **by index, not by byte offset**, and that is load-bearing rather than
 # cosmetic: they may arrive over eight connections in any order, be forwarded in that order by a
@@ -150,6 +157,36 @@ T_CHUNK, T_PULL, T_END, T_ABORT = 11, 12, 13, 14
 # an ordinary handshake and an ordinary HELLO, where only the key differs, being derived from the code
 # the user reads off one screen and types into the other rather than from the PSK.  That is the
 # whole of what makes pairing possible without new machinery.  See clipsync_pair.py.
+#
+# The rules of a pairing window.  This table is the specification: clipsync_pair.py on this side,
+# and Pairing.kt, PairProvider.kt and PairJoiner.kt on Android, follow it and point here instead of
+# restating it.  The constants are clipsync_pair's WINDOW_S (120 s), MAX_TRIES (5) and ASK_TIMEOUT
+# (20 s), which Pairing.WINDOW_MS, Pairing.MAX_TRIES and PairProvider.ASK_TIMEOUT_MS match.
+#
+#   Order      The joiner derives the channel key from the code and the advertised salt before it
+#              dials, then sends HELLO {v, role: "pair", device, type} and PAIR_ASK, and waits for
+#              PAIR_KEY for at least ASK_TIMEOUT, because a person is deciding.  The provider reads
+#              HELLO and PAIR_ASK, asks the person in front of it, and on a yes sends PAIR_KEY
+#              {psk, port, device, type}.  It sends no other frame, so every other ending is the
+#              socket closing.
+#   Window     It opens with a fresh code and salt and lasts WINDOW_S from the moment the provider
+#              starts accepting.  It ends at that deadline, when the person closes it, or once
+#              MAX_TRIES attempts have been counted.  Handing the key over does not end it, because
+#              the next device wants the same key.
+#   Counted    Only a first frame that arrived whole and did not authenticate under the window's
+#              key, which is a wrong code.  A refusal, an unanswered question, a connection that
+#              drops or stalls before its first frame, and a version or protocol error after an
+#              authenticated frame cost nothing, since none of them tests a guess.  Handing the key
+#              over sets the count back to zero.
+#   Answer     A question not answered within ASK_TIMEOUT is a refusal.  A yes counts only while
+#              the window is still open, neither closed nor past its deadline; a yes given later
+#              is a refusal, and nothing is sent.
+#   Reporting  The provider's screen names each device given the key and, when the window ends
+#              without the person closing it, whether the clock ended it or MAX_TRIES wrong codes
+#              did.  Attempts that did not end in a key are not shown one by one; an end that keeps
+#              a log writes each there with its reason.  The joiner cannot tell a wrong code, a
+#              refusal and a closed window apart, since each is a close before PAIR_KEY, and reports
+#              them as one.
 T_PAIR_ASK, T_PAIR_KEY = 15, 16
 
 # Relay coordination: one copy per LAN.  A file sent to N peers is otherwise uploaded N times, and
@@ -228,7 +265,8 @@ READ_TIMEOUT = 90          # seconds without any frame before the client is drop
 # claim, including the length prefix.  A HELLO is a dozen short JSON fields, so this is several
 # times what the largest legitimate one needs, and it is the difference between "a stranger can
 # make us allocate 8 KiB" and "a stranger can make us allocate max_frame".  Mirrors
-# Connection.PAIR_MAX_FRAME on the Android side, raised to 8192 for room for long device names.
+# Connection.PRE_AUTH_MAX_FRAME on the Android side. A pairing channel has a smaller cap of its own,
+# clipsync_pair.MAX_FRAME, which matches Connection.PAIR_MAX_FRAME.
 PRE_AUTH_MAX_FRAME = 8192
 # An absolute deadline for the whole handshake, not a per-read timeout.  A per-read timeout is no
 # defence against a caller that sends one byte every 14 seconds: each read succeeds, and the worker
@@ -305,6 +343,17 @@ def audit_hello(ch: "SecureChannel", theirs: dict) -> None:
     if ignored or missing:
         log.warning("hello audit with %s: peer sent but we ignore %s; we expect but peer omits %s",
                     ch.device, ignored or "[]", missing or "[]")
+
+
+class AuthError(ConnectionError):
+    """
+    The first frame arrived whole and did not authenticate under any key this end holds.
+
+    A class of its own because it is the one ending that says something about the peer's secret:
+    every other ConnectionError before it (a drop, a timeout, a bad length) is the network or a
+    stranger, and a pairing provider counts only this one towards MAX_TRIES. It stays a
+    ConnectionError so that every caller that treats a failed handshake as a lost link still does.
+    """
 
 
 class SecureChannel:
@@ -493,7 +542,7 @@ class SecureChannel:
                     return pt[0], pt[1:]
                 except Exception:
                     pass
-            raise ConnectionError("no accepted key could authenticate this peer")
+            raise AuthError("no accepted key could authenticate this peer")
 
         try:
             pt = self.rx.decrypt(self._nonce(self.rx_ctr), ct, None)
@@ -507,10 +556,8 @@ class SecureChannel:
             # can act on. Later in a session it means the stream desynchronised, which is a bug
             # here rather than a misconfiguration, so the two are worth telling apart.
             if self.rx_ctr == 0:
-                mine = (self.matched_secret or b"").hex()[:8] or "none"
-                raise ConnectionError(
-                    "first frame did not authenticate: this end holds key %s…, the peer holds "
-                    "another one" % mine) from None
+                raise AuthError(
+                    "first frame did not authenticate: the peer holds another key") from None
             raise ConnectionError(
                 "frame %d did not authenticate (stream out of step)" % self.rx_ctr) from None
         self.rx_ctr += 1

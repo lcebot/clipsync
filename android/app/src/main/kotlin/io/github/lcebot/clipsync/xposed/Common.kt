@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.SystemClock
+import android.os.UserHandle
 import android.os.UserManager
 import android.util.Log
 import java.io.FileInputStream
@@ -26,8 +27,9 @@ import java.lang.reflect.Method
  *
  * - Clipboard: writes are allowed without focus on every release, so "writing works in the
  *   background" proves nothing about the hooks. Reads and listener dispatch require focus;
- *   clipboardAccessAllowed is forced to true for our package, and on top of that every clipboard
- *   change is pushed straight into SyncService with the ClipData attached to the intent. Read
+ *   clipboardAccessAllowed is forced to true for a call that names our package and comes from our
+ *   uid (see [isOurCall]), and on top of that every clipboard change is pushed straight into
+ *   SyncService with the ClipData attached to the intent. Read
  *   access to its content:// URIs is granted on behalf of the copying app and held by
  *   ClipboardService's own permission owner, see [uriGranter].
  * - Keep-alive: our ProcessRecord is flagged shouldNotFreeze when created; as a safety net
@@ -189,7 +191,11 @@ internal object Common {
     @Volatile
     private var uidLookupAt = 0L
 
-    /** uid == ours? Resolved once from the system context; refreshed every 10 min (reinstall). */
+    /**
+     * Is this uid ClipSync's, in any user? Compared by app id, because the system context answers
+     * for user 0 while a copy in a secondary user or work profile runs under that user's uid.
+     * Resolved once from the system context; refreshed every 10 min (reinstall).
+     */
     fun isOurUid(uidArg: Any?, pidArg: Any?): Boolean {
         return try {
             val uid = uidArg as? Int ?: -1
@@ -202,7 +208,7 @@ internal object Common {
                     -1
                 }
             }
-            if (ourUid >= 0) uid == ourUid
+            if (ourUid >= 0) uid >= 0 && UserHandle.getAppId(uid) == UserHandle.getAppId(ourUid)
             else pidArg is Int && isOurPid(pidArg)          // fallback: /proc/pid/cmdline
         } catch (t: Throwable) {
             false
@@ -370,8 +376,8 @@ internal object Common {
      * access hooks read callingPackage by fixed index 0 or 1, never "the last String".
      *
      * If a ROM reshapes the internal setter with no String at all this returns -1: nothing is
-     * recognised as our own write, and the echo is caught one layer up by SyncService's sent-hash
-     * set instead: a graceful degradation, not a crash.
+     * recognised as our own write, and the echo is caught one layer up by ClipboardBridge's
+     * sent-hash set instead: a graceful degradation, not a crash.
      */
     fun sourceArg(m: Method): Int {
         val p = m.parameterTypes
@@ -380,16 +386,34 @@ internal object Common {
     }
 
     /**
-     * Where the copying app's `uid` sits in the clip setter's parameter list, or -1.
+     * Where the calling or copying app's `uid` sits in a hooked method's parameter list, or -1.
      *
-     * The first int. In both shapes listed at [clipSetter] that is `uid`, ahead of `deviceId` in
-     * the first one and the only int in the second, on Android 15 through 17 alike.
+     * The first int at index [from] or later. Each hooked shape carries the uid as its first int
+     * past the point given (verified against ClipboardService.java at android-15.0.0_r1, with
+     * android-14.0.0_r18 agreeing):
+     *
+     * - both clip setters listed at [clipSetter], from 0: `uid` comes ahead of `deviceId` in the
+     *   first one and is the only int in the second;
+     * - `clipboardAccessAllowed(int op, String callingPackage, String attributionTag, int uid,
+     *   int userId, int intendingDeviceId[, boolean shouldNoteOp])`, from 2, which skips `op`;
+     * - `showAccessNotificationLocked(String callingPackage, int uid, int userId, Clipboard)`,
+     *   from 1.
+     *
+     * In each of them the uid is the one ClipboardService derives from `Binder.getCallingUid()`
+     * (`getIntendingUid`), which a caller cannot choose, unlike the package string beside it.
      */
-    fun uidArg(m: Method): Int {
+    fun uidArg(m: Method, from: Int): Int {
         val p = m.parameterTypes
-        for (i in p.indices) if (p[i] == java.lang.Integer.TYPE) return i
+        for (i in from until p.size) if (p[i] == java.lang.Integer.TYPE) return i
         return -1
     }
+
+    /**
+     * Tells whether a ClipboardService call comes from this app: the package string names us AND
+     * the uid is ours. The package alone is whatever the binder caller passed, so any app could
+     * claim it; the uid is the system's own record of the caller. An unreadable uid answers no.
+     */
+    fun isOurCall(pkgArg: Any?, uidArg: Any?): Boolean = PKG == pkgArg && isOurUid(uidArg, null)
 
     /**
      * Grants this app read access to the URIs of one clip item on behalf of the copying app.
@@ -534,7 +558,8 @@ internal object Common {
     }
 
     /**
-     * Pull the ClipData out of a clip-setter call and push it unless we wrote it ourselves.
+     * Pull the ClipData out of a clip-setter call and push it unless we wrote it ourselves, which
+     * [isOurCall] decides from the source package and the uid together.
      *
      * Runs synchronously inside the setter, under ClipboardService's lock, so the grant is issued
      * while this clip is still the primary one: a later copy revokes it, and a grant issued after
@@ -549,8 +574,8 @@ internal object Common {
     fun onClipSet(svc: Any?, args: Array<Any?>, clipAt: Int, sourceAt: Int, uidAt: Int, granter: UriGranter?) {
         try {
             val clip = args.getOrNull(clipAt) as? ClipData ?: return
-            if (PKG == args.getOrNull(sourceAt)) return
             val uid = args.getOrNull(uidAt) as? Int
+            if (isOurCall(args.getOrNull(sourceAt), uid)) return
             if (svc != null && granter != null && uid != null) grantReads(svc, granter, clip, uid)
             pushClip(clip)
         } catch (ignored: Throwable) {

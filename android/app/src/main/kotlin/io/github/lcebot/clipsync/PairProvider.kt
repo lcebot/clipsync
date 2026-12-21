@@ -18,6 +18,12 @@ import java.net.SocketTimeoutException
  * handshake proves possession of the code; the prompt is what makes a guessed code still not enough,
  * because a device the user has never heard of shows up under a name they do not recognise.
  *
+ * The rules of the window (what each end sends, when it ends, what counts towards
+ * [Pairing.MAX_TRIES], how the question is answered and what the screen reports) are specified
+ * once, in the table beside `T_PAIR_ASK` in `windows/app/clipsync_proto.py`. This class is the
+ * provider's side of that table, and the comments below name the row a line enforces rather than
+ * restating it.
+ *
  * **The port is asked for, not chosen.** `ServerSocket(0)` cannot collide, cannot fail
  * and needs no search, and the joiner never has to guess it because it is in the SRV record it just
  * discovered. There is no firewall on the device to pre-authorise, so a predictable number would buy
@@ -35,10 +41,8 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
         /**
          * A device completed the handshake and was given the key.
          *
-         * **May fire more than once.** The window does not end on a success: setting up three
-         * devices is the ordinary case, and closing after the first would mean opening a new window
-         * and reading out a new code for each of the others, which is two minutes of work to save nothing.
-         * One code, one window, as many devices as walk up to it.
+         * **May fire more than once**, because a handover does not end the window (the table's
+         * Window row).
          */
         fun onPaired(device: String?, type: String?)
 
@@ -57,19 +61,16 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
          * there recognises.
          *
          * @return true to hand the key over. False, including on a timeout (see
-         *         [PairProvider.ASK_TIMEOUT_MS]), means no, and **a no is not a wrong
-         *         code**: it does
-         *         not count towards [Pairing.MAX_TRIES]. Burning the window on the user's own
-         *         refusal would turn "no, not that one" into "now read out a new code".
+         *         [PairProvider.ASK_TIMEOUT_MS]), is a refusal, which the table's Counted row does
+         *         not count.
          */
         fun onAskUser(device: String?, type: String?): Boolean
 
         /**
          * The window is over, whether or not anyone joined.
          *
-         * @param burned true when [Pairing.MAX_TRIES] wrong codes ended it early, rather than
-         *               the clock. The distinction is the user's: a timer running out invites
-         *               another go, five wrong guesses is worth saying out loud.
+         * @param burned true when [Pairing.MAX_TRIES] counted attempts ended it rather than the
+         *               clock, which the table's Reporting row has the screen tell apart.
          */
         fun onClosed(burned: Boolean)
     }
@@ -93,8 +94,8 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
     /**
      * The [Pairing.CODE_DIGITS] digits, **ungrouped**: what [Pairing.channelKey]
      * stretched, and what the other device has to end up with. [Pairing.grouped] is what
-     * turns it into the "123 456 789" a person is shown, and that happens in the sheet, once,
-     * on its way into a TextView.
+     * turns it into the "123 456 789" a person is shown, and that happens once, in the pairing
+     * sheet's code line (`Code` in ui/pair/PairSheet.kt).
      */
     val code: String
 
@@ -198,19 +199,12 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
                 // thread per connection is what stops a flood from costing anything but a queue.
                 val o = serve(s)
                 if (o == Outcome.PAIRED) {
+                    // The window goes on, and the count starts over (the Window and Counted rows).
                     paired++
-                    // A success does NOT end the window: the next device in the pile wants the same
-                    // key, and the same code is still on screen. It does clear the strikes, because
-                    // five wrong codes means someone guessing, and a caller who has just proved it
-                    // knows the code is evidence that nobody was.
                     failures = 0
                     continue
                 }
-                // A refusal is not a strike. The caller knew the code, which is why the user was
-                // asked at all, so counting it would let a mis-tap on "No" burn a window the user
-                // is still standing in front of, and would let a device the user keeps declining
-                // close the window on the devices queued behind it.
-                if (o == Outcome.DECLINED) continue
+                if (o != Outcome.WRONG_CODE) continue      // the Counted row counts nothing else
                 if (++failures >= Pairing.MAX_TRIES) {
                     burned = true
                     break
@@ -231,7 +225,7 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
         }
     }
 
-    /** How one caller ended, and the three endings are three different things to do next. */
+    /** How one caller ended, which decides whether it resets, raises or leaves the count. */
     private enum class Outcome {
         /** The key was handed over. */
         PAIRED,
@@ -239,7 +233,10 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
         /** The user said no, or did not answer. Costs the caller nothing but its connection. */
         DECLINED,
 
-        /** Wrong code, wrong protocol, or a dropped connection: one of [Pairing.MAX_TRIES]. */
+        /** The first frame did not authenticate: counted towards [Pairing.MAX_TRIES]. */
+        WRONG_CODE,
+
+        /** Wrong protocol, or a connection that dropped or stalled. Tests no guess, so not counted. */
         FAILED,
     }
 
@@ -267,9 +264,8 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
                 Logger.i("pairing: the user declined " + c.peerLabel + " (" + c.peerType + ")")
                 return Outcome.DECLINED
             }
-            // A yes counts only while the window is still open. An answer that lands after close()
-            // or after the deadline would otherwise hand the key over from a window nobody is
-            // looking at any more.
+            // The Answer row: a yes counts only while the window is still open, so the window's
+            // deadline and close() are checked again after the person answered.
             if (closed || System.currentTimeMillis() >= closesAt) {
                 Logger.i("pairing: the window closed before the answer for " + c.peerLabel)
                 return Outcome.DECLINED
@@ -286,13 +282,11 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
             Logger.i("pairing: key given to " + c.peerLabel + " (" + c.peerType + ")")
             listener.onPaired(c.peerLabel, c.peerType)
             return Outcome.PAIRED
+        } catch (ignored: Connection.Unauthenticated) {
+            Logger.i("pairing: wrong code (" + (failures + 1) + " of " + Pairing.MAX_TRIES + ")")
+            return Outcome.WRONG_CODE
         } catch (e: Exception) {
-            // Every failure is counted, including the ones that are not guesses. A dropped
-            // connection looks exactly like a wrong code from here, and erring towards closing the
-            // window early is the safe direction when the thing being guarded is the key itself.
-            // (A refusal is the one ending that is NOT counted, and it returns above rather than
-            // throwing, precisely so it cannot be swept in here.)
-            Logger.i("pairing: attempt " + (failures + 1) + " failed: " + e)
+            Logger.i("pairing: attempt failed, not counted: $e")
             return Outcome.FAILED
         } finally {
             if (c != null) {
