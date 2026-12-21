@@ -115,7 +115,7 @@ class SettingsState(initial: SettingsValues) {
             ownAddresses.enabled = on
         }
 
-    var pskRotate by mutableStateOf(false)
+    var pskRotate by mutableStateOf(true)
     var relayOptOut by mutableStateOf(false)
     var threadsIndex by mutableStateOf(0)
     var browseIndex by mutableStateOf(0)

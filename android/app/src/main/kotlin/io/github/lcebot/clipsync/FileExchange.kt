@@ -101,10 +101,22 @@ internal class FileExchange internal constructor(
      */
     private val inboundOffers = java.util.LinkedHashMap<String, JSONObject>()
 
+    /**
+     * The group each file of an outgoing group was offered in, by member hash. It is what lets two
+     * peers fetching the same group queue behind each other instead of each aborting the other's
+     * upload, and what puts a whole group back in the pending slot when one of its uploads dies.
+     */
+    private val outGroups = java.util.LinkedHashMap<String, Files.Group>()
+
+    /** WANTs for members of the group being uploaded, waiting for the upload slot. */
+    private val queued = java.util.ArrayDeque<Pair<Connection, JSONObject>>()
+
+    // A group of files is several entries at once, and every one of them has to stay answerable
+    // until each peer has fetched it, so the bound is sized for groups rather than for one file.
     override fun rememberOffered(sha: String, f: Files.Ref) {
         synchronized(offered) {
             offered[sha] = f
-            while (offered.size > 8) offered.remove(offered.keys.iterator().next())
+            while (offered.size > OFFER_MEMORY) offered.remove(offered.keys.iterator().next())
         }
     }
 
@@ -146,15 +158,46 @@ internal class FileExchange internal constructor(
     internal fun offer(link: Link, f: Files.Ref) {
         val c = link.connection()
         val limit = limitFor(config(), c)
-        if (f.size > limit) {
+        if (f.size > limit && !f.limitWaived) {
             Logger.i("not offering " + f + ": over the " + (if (c.lanPeer) "LAN" else "internet") +
                     " limit (" + limit / (1024 * 1024) + " MB)")
             return
         }
         clip.markSent(f.sha256)
         rememberOffered(f.sha256, f)
-        c.sendJson(Connection.T_OFFER, header(f, false))
+        c.sendJson(Connection.T_OFFER, header(f, false, System.currentTimeMillis(), Node.id(),
+                waived = f.limitWaived))
         Logger.i("offered local file to remote: $f")
+    }
+
+    /**
+     * Announce a group of files on one link: every member at once, under one seq. The receiver
+     * fetches them one at a time, in order, itself, so the offers only have to tell it what the
+     * group holds. The limit is the group's total, and the group goes whole or not at all.
+     */
+    internal fun offerGroup(link: Link, g: Files.Group) {
+        clip.markSent(g.sha256)
+        offerGroup(link, g, false, System.currentTimeMillis(), Node.id(), host.knownPeerIds())
+    }
+
+    private fun offerGroup(link: Link, g: Files.Group, forwarded: Boolean, seq: Long, fromId: String,
+                           to: Collection<String>) {
+        val c = link.connection()
+        val limit = limitFor(config(), c)
+        if (g.size > limit && !g.limitWaived) {
+            Logger.i("not offering " + g + ": over the " + (if (c.lanPeer) "LAN" else "internet") +
+                    " limit (" + limit / (1024 * 1024) + " MB)")
+            return
+        }
+        synchronized(offered) {
+            for (m in g.members) outGroups[m.sha256] = g
+            while (outGroups.size > OFFER_MEMORY) outGroups.remove(outGroups.keys.iterator().next())
+        }
+        for ((i, m) in g.members.withIndex()) {
+            rememberOffered(m.sha256, m)
+            c.sendJson(Connection.T_OFFER, header(m, forwarded, seq, fromId, to, g, i, g.limitWaived))
+        }
+        Logger.i("offered " + g + " to " + c.peerLabel + (if (forwarded) " (forwarded)" else ""))
     }
 
     /**
@@ -167,10 +210,6 @@ internal class FileExchange internal constructor(
      *                  copied since. A hop count would say more; a boolean is what the text path
      *                  already uses, and two mechanisms for one rule is how they drift apart.
      */
-    private fun header(f: Files.Ref, forwarded: Boolean): JSONObject {
-        return header(f, forwarded, System.currentTimeMillis(), Node.id())
-    }
-
     /**
      * The same header, but keeping the originator's `seq` and `from`.
      *
@@ -179,7 +218,10 @@ internal class FileExchange internal constructor(
      * second copy looks like a new one and lands on the clipboard. The text path passes the
      * original through the same way (see the CLIP forwarding arm).
      */
-    private fun header(f: Files.Ref, forwarded: Boolean, seq: Long, fromId: String): JSONObject {
+    private fun header(
+        f: Files.Ref, forwarded: Boolean, seq: Long, fromId: String, to: Collection<String>? = null,
+        group: Files.Group? = null, index: Int = 0, waived: Boolean = false,
+    ): JSONObject {
         val hdr = JSONObject()
         hdr.put("seq", seq)
         hdr.put("name", f.name)
@@ -188,9 +230,18 @@ internal class FileExchange internal constructor(
         hdr.put("sha256", f.sha256)
         hdr.put("from", fromId)
         hdr.put("forwarded", forwarded)
-        val to = JSONArray()
-        for (id in host.knownPeerIds()) to.put(id)
-        hdr.put("to", to)
+        val ids = JSONArray()
+        for (id in to ?: host.knownPeerIds()) ids.put(id)
+        hdr.put("to", ids)
+        if (group != null) {
+            // A member of a group: which group, where in it, and the group's total, so the receiver
+            // can refuse the whole group on its first OFFER rather than part of the way through.
+            hdr.put("bundle", group.sha256)
+            hdr.put("index", index)
+            hdr.put("count", group.members.size)
+            hdr.put("total", group.size)
+        }
+        if (waived) hdr.put("limit_waived", true)
         return hdr
     }
 
@@ -201,6 +252,10 @@ internal class FileExchange internal constructor(
      * peer fetch it for us, or ask for the chunks we miss (WANT) and pull them.
      */
     internal fun onOffer(l: Link, hdr: JSONObject) {
+        if (hdr.optString("bundle").isNotEmpty()) {
+            onGroupOffer(l, hdr)
+            return
+        }
         val cfg = config()
         val c = l.connection()
         val sha = hdr.optString("sha256")
@@ -245,12 +300,17 @@ internal class FileExchange internal constructor(
             return
         }
         val limit = limitFor(cfg, c)
-        if (size < 0 || size > limit) {
+        val waived = hdr.optBoolean("limit_waived", false)
+        if (size < 0 || (size > limit && !waived)) {
             val why = size.toString() + " bytes > " + limit + " (" + (if (c.lanPeer) "LAN" else "internet") + " limit)"
             c.sendJson(Connection.T_SKIP, Frames.shaMsg(sha).put("reason", why))
             Logger.i("offer: $name skipped, $why")
             return
         }
+        if (size > limit)
+            Logger.i("offer: $name ($size bytes) is over the limit, which its sender lifted for it")
+        // A single file from this peer replaces any group it was still giving us.
+        dropGroups(l)
 
         // Relay election: an OFFER from outside the LAN that carries a recipient list is one several
         // nodes here are about to pull separately. Every node computes the same priority order, the
@@ -426,8 +486,13 @@ internal class FileExchange internal constructor(
             cache.put(p.sha256, uri, p.name, p.mime, p.size)
             // Offer it to any waiters that asked us to relay it.
             relay.offerToWaiters(p.sha256)
+            if (memberDone(p.sha256, uri)) return
+            // Read before forwardFile, which consumes the header: the waiver stays with the clip, so
+            // that this device passing it on, now or on a later catch-up, passes the waiver on too.
+            val waived = inboundOffer(p.sha256)?.optBoolean("limit_waived", false) ?: false
             forwardFile(l, p.sha256)
             val ref = refFor(p.sha256)        // outside the lock: it may touch the provider
+            ref?.limitWaived = waived
             if (!clip.adoptFile(l, p, uri, ref)) return
             cache.prune(cfg.keepHours, cfg.keepMaxBytes, uri, inFlight())
         } catch (e: Exception) {
@@ -435,11 +500,187 @@ internal class FileExchange internal constructor(
         }
     }
 
-    /** Hashes a transfer is still using, which `prune` must not delete out from under it. */
+    /**
+     * Hashes `prune` must not delete: what a transfer is still using, the files of the current clip,
+     * and every member already in of a group still arriving.
+     */
     private fun inFlight(): MutableSet<String> {
         val s: MutableSet<String> = java.util.HashSet(partials.keys)
         s.addAll(pushing.keys)
+        s.addAll(clip.currentShas())
+        synchronized(groups) {
+            for (g in groups.values) for (i in g.uris.keys) g.members[i]?.let { s.add(it.optString("sha256")) }
+        }
         return s
+    }
+
+    // ------------------------------------------------------------------ receiving a group of files
+
+    /** A group of files being received: what its OFFERs said, and which members are here. */
+    private class GroupRx(val id: String, val count: Int, val total: Long, hdr: JSONObject, @Volatile var origin: Link) {
+        val seq: Long = hdr.optLong("seq", 0)
+        val fromId: String = hdr.optString("from", "")
+        val to: List<String> = hdr.optJSONArray("to").let { a ->
+            if (a == null) emptyList() else (0 until a.length()).map { a.optString(it, "") }
+        }
+        val forwarded: Boolean = hdr.optBoolean("forwarded", false)
+        val limitWaived: Boolean = hdr.optBoolean("limit_waived", false)
+        val members = HashMap<Int, JSONObject>()      // index: the member's OFFER header
+        val uris = HashMap<Int, Uri>()                // index: where the member is, once it is here
+        var active: String? = null                    // the member being fetched now
+    }
+
+    /** Groups being received, by group id. Its monitor also guards [memberGroup] and every GroupRx. */
+    private val groups = java.util.LinkedHashMap<String, GroupRx>()
+    private val memberGroup = HashMap<String, String>()
+
+    /**
+     * One member of a group. The group is decided on as a whole: its total against this link's
+     * limit, unless its originator lifted the limit, and its identity against what this device
+     * already holds. Members are then fetched one at a time, in order, so a group moves through the
+     * same single download slot one file does, and goes onto the clipboard when the last is in.
+     *
+     * No relay election: a relay offers what it fetched as a single file, so a member fetched
+     * through one would arrive outside its group. Every member comes straight from the origin.
+     */
+    private fun onGroupOffer(l: Link, hdr: JSONObject) {
+        val c = l.connection()
+        val sha = hdr.optString("sha256")
+        val bid = hdr.optString("bundle")
+        val index = hdr.optInt("index", -1)
+        val count = hdr.optInt("count", 0)
+        val total = hdr.optLong("total", -1)
+        if (sha.isEmpty() || count < 1 || index !in 0 until count || total < 0) {
+            c.sendJson(Connection.T_SKIP, Frames.shaMsg(sha).put("reason", "malformed group offer"))
+            return
+        }
+        // Already on our clipboard, or our own coming back: nothing to fetch, and the clipboard
+        // must not be written again.
+        if (clip.holds(bid)) {
+            c.sendJson(Connection.T_HAVE, Frames.shaMsg(sha))
+            return
+        }
+        val limit = limitFor(config(), c)
+        val waived = hdr.optBoolean("limit_waived", false)
+        if (total > limit && !waived) {
+            val why = "group of " + total + " bytes > " + limit + " (" + (if (c.lanPeer) "LAN" else "internet") + " limit)"
+            c.sendJson(Connection.T_SKIP, Frames.shaMsg(sha).put("reason", why))
+            if (index == 0) Logger.i("offer: $count files skipped, $why")
+            return
+        }
+        val (g, again) = synchronized(groups) {
+            var x = groups[bid]
+            if (x == null) {
+                // A new group from this peer replaces anything it was still giving us.
+                for (k in groups.filterValues { it.origin === l }.keys) forgetGroupLocked(k)
+                x = GroupRx(bid, count, total, hdr, l)
+                groups[bid] = x
+                while (groups.size > 8) forgetGroupLocked(groups.keys.iterator().next())
+                Logger.i("offer: " + count + " files, " + total + " bytes" +
+                        (if (total > limit) ", over the limit, which its sender lifted" else ""))
+            } else if (!x.origin.isOpen()) {
+                x.origin = l                  // the same group again, over a link that is still up
+            }
+            x.members[index] = hdr
+            memberGroup[sha] = bid
+            Pair(x, sha == x.active)
+        }
+        val cached: Uri? = cache.get(sha)
+        if (cached != null) {
+            synchronized(groups) { g.uris[index] = cached }
+            c.sendJson(Connection.T_HAVE, Frames.shaMsg(sha))
+        }
+        groupNext(g, again)
+    }
+
+    /**
+     * Fetch the next member of `g` that is not here yet, or apply the group when none is left.
+     *
+     * `again` is a member being offered a second time while it is the one being fetched, after a
+     * reconnect or a catch-up: it is asked for again, which resumes it from its partial file.
+     */
+    private fun groupNext(g: GroupRx, again: Boolean) {
+        var hdr: JSONObject? = null
+        var origin: Link? = null
+        synchronized(groups) {
+            if (groups[g.id] !== g) return                 // superseded or already applied
+            if (g.uris.size == g.count) {
+                forgetGroupLocked(g.id)
+            } else {
+                if (g.active != null && !again) return
+                val next = g.members.keys.filter { it !in g.uris }.minOrNull() ?: return
+                hdr = g.members.getValue(next).also { g.active = it.optString("sha256") }
+                origin = g.origin
+            }
+        }
+        val h = hdr
+        val l = origin
+        if (h == null || l == null) {
+            applyGroup(g)
+            return
+        }
+        wantFromPeer(l, h.optString("sha256"), safeName(h.optString("name", "clip")), h,
+                h.optLong("size", -1), h.optLong("seq", 0))
+    }
+
+    /** A file finished arriving. True when it is a member of a group, which then moves on. */
+    private fun memberDone(sha: String, uri: Uri): Boolean {
+        val g = synchronized(groups) {
+            val bid = memberGroup[sha] ?: return false
+            val x = groups[bid] ?: return false
+            for ((i, m) in x.members) if (m.optString("sha256") == sha) x.uris[i] = uri
+            if (x.active == sha) x.active = null
+            x
+        }
+        groupNext(g, false)
+        return true
+    }
+
+    private fun forgetGroupLocked(bid: String) {
+        val g = groups.remove(bid) ?: return
+        for (m in g.members.values) memberGroup.remove(m.optString("sha256"))
+    }
+
+    private fun dropGroups(l: Link) {
+        synchronized(groups) {
+            for (k in groups.filterValues { it.origin === l }.keys) forgetGroupLocked(k)
+        }
+    }
+
+    /**
+     * Every member of a group is here: put them all on the clipboard, and pass the group on where a
+     * single file would go, under the originator's seq and id.
+     */
+    private fun applyGroup(g: GroupRx) {
+        val cfg = config()
+        val members = (0 until g.count).map { i ->
+            val h = g.members.getValue(i)
+            Files.Ref(g.uris.getValue(i), safeName(h.optString("name", "clip")),
+                    h.optString("mime", "application/octet-stream"), h.optLong("size", 0), h.optString("sha256"))
+        }
+        val group = Files.Group(members, g.limitWaived)
+        if (group.sha256 != g.id) {
+            Logger.w("group " + Frames.shortSha(g.id) + " does not match its members, dropped")
+            return
+        }
+        if (!clip.adoptGroup(g.origin, group, g.seq, g.fromId)) return
+        cache.prune(cfg.keepHours, cfg.keepMaxBytes, members[0].uri, inFlight())
+        if (g.forwarded) return
+        val has: MutableSet<String> = java.util.HashSet(g.to)
+        val from = g.fromId.ifEmpty { g.origin.peerId() ?: "" }
+        has.add(from)
+        has.add(Node.id())
+        val to = host.knownPeerIds() + has
+        for (peer in host.links()) {
+            val peerId = peer.peerId()
+            if (!peer.isOpen() || peerId == null) continue
+            if (peer === g.origin || has.contains(peerId)) continue
+            try {
+                offerGroup(peer, group, true, g.seq, from.ifEmpty { Node.id() }, to)
+            } catch (e: Exception) {
+                Logger.i("forwarding " + group + " to " + peer.connection().peer + " failed: " + e)
+            }
+        }
     }
 
     /**
@@ -473,7 +714,7 @@ internal class FileExchange internal constructor(
                 rememberOffered(sha, f)
                 peer.connection().sendJson(Connection.T_OFFER, header(f, true,
                         hdr.optLong("seq", System.currentTimeMillis()),
-                        hdr.optString("from", Node.id())))
+                        hdr.optString("from", Node.id()), waived = hdr.optBoolean("limit_waived", false)))
                 Logger.i("forwarded " + f.name + " to " + peer.connection().peer)
             } catch (e: Exception) {
                 Logger.i("forwarding " + f.name + " to " + peer.connection().peer + " failed: " + e)
@@ -486,6 +727,7 @@ internal class FileExchange internal constructor(
     /** The peer wants (part of) a file we offered, or one we still have: push the requested chunks. */
     internal fun onWant(c: Connection, msg: JSONObject) {
         val sha = msg.optString("sha256")
+        settleEarlierMembers(c.peerId, sha)
         if (!c.drivesTransfer()) {
             // The other end opens the streams on this link (Connection.drivesTransfer), so there is
             // nothing to start: it will PULL, and servePull() answers. Exactly what the PC does in
@@ -504,24 +746,75 @@ internal class FileExchange internal constructor(
             c.sendJson(Connection.T_ABORT, Frames.shaMsg(sha).put("reason", "not available any more"))
             return
         }
-        if (u != null && !u.isAborted()) u.abort()          // a different file: the newer request wins
+        if (u != null && !u.isAborted()) {
+            // Two peers fetching one group ask for its members at their own pace; the second waits
+            // for the slot rather than aborting the first. Anything else is newer, and wins.
+            if (sameGroup(u.sha256, sha)) {
+                synchronized(queued) { queued.addLast(Pair(c, msg)) }
+                Logger.i("want: " + Frames.shortSha(sha) + " queued behind " + Frames.shortSha(u.sha256))
+                return
+            }
+            synchronized(queued) { queued.clear() }
+            u.abort()
+        }
         val ref: Files.Ref = f
         val t = Transfer.upload(ctx, config(), PeerRoute.of(c), f,
                 rangesOf(msg.optJSONArray("ranges"), Connection.chunks(f.size)), Transfer.Done { tr, complete ->
-            upload.compareAndSet(tr, null)
+            val mine = upload.compareAndSet(tr, null)
             if (complete) {
                 // done from our side: no longer "outstanding" (screen-off burst may end), but still
                 // servable should the peer ask again for a lost stream
-                synchronized(offered) {
-                    offered.remove(ref.sha256)
-                    sent[ref.sha256] = ref
-                    while (sent.size > 8) sent.remove(sent.keys.iterator().next())
-                }
+                retire(ref)
+                CopyProgress.settled(c.peerId, ref.sha256)
             }
+            if (mine) nextQueued()
         })
         val displaced = upload.getAndSet(t)
         if (displaced != null && displaced !== t) displaced.abort()
         t.start()
+    }
+
+    /**
+     * A peer fetches a group in order, so asking for one member means it has every member before it,
+     * whether or not this device saw all their bytes go: some may have come from a partial file.
+     */
+    private fun settleEarlierMembers(peer: String?, sha: String) {
+        val g = synchronized(offered) { outGroups[sha] } ?: return
+        for (m in g.members) {
+            if (m.sha256 == sha) break
+            CopyProgress.settled(peer, m.sha256)
+        }
+    }
+
+    /** Is `b` in the same outgoing group as `a`? */
+    private fun sameGroup(a: String, b: String): Boolean {
+        synchronized(offered) {
+            val g = outGroups[a] ?: return false
+            return outGroups[b] === g
+        }
+    }
+
+    /** Start the oldest WANT that was waiting for the upload slot, if any. */
+    private fun nextQueued() {
+        val next = synchronized(queued) { queued.pollFirst() } ?: return
+        try {
+            onWant(next.first, next.second)
+        } catch (e: Exception) {
+            Logger.i("queued want for " + Frames.shortSha(next.second.optString("sha256")) + " failed: " + e)
+            nextQueued()
+        }
+    }
+
+    /**
+     * A file no peer is waiting on any more from this offer: out of `offered`, which holds the
+     * screen-off burst open, and into `sent`, which keeps it servable for a late re-WANT.
+     */
+    private fun retire(ref: Files.Ref) {
+        synchronized(offered) {
+            offered.remove(ref.sha256)
+            sent[ref.sha256] = ref
+            while (sent.size > OFFER_MEMORY) sent.remove(sent.keys.iterator().next())
+        }
     }
 
     /**
@@ -541,7 +834,8 @@ internal class FileExchange internal constructor(
         }
         if (f == null) {
             val cached: Uri? = cache.get(sha)
-            if (cached != null) f = Files.stat(ctx, cached, config().maxFileAny())
+            // No limit here: the cache holds only what this device accepted, waived limits included.
+            if (cached != null) f = Files.stat(ctx, cached, Long.MAX_VALUE)
         }
         return if (f != null && f.sha256 == sha) f else null
     }
@@ -785,6 +1079,7 @@ internal class FileExchange internal constructor(
                 for (i in r[0] until r[1]) {
                     val len = src.read(i, buf)
                     c.sendChunk(i, buf, len)
+                    CopyProgress.sent(c.peerId, sha, len.toLong())
                 }
         }
         c.sendJson(Connection.T_END, Frames.shaMsg(sha))
@@ -857,16 +1152,29 @@ internal class FileExchange internal constructor(
 
     // ------------------------------------------------------------------ the peer's answers
 
-    internal fun onHave(msg: JSONObject) {
+    internal fun onHave(c: Connection, msg: JSONObject) {
         val sha = msg.optString("sha256")
-        val f: Files.Ref? = synchronized(offered) { offered.remove(sha) }
+        val f = answered(sha)
+        CopyProgress.settled(c.peerId, sha)
         Logger.i("peer already has " + (if (f != null) f.name else Frames.shortSha(sha)) + ", nothing transferred")
     }
 
-    internal fun onSkip(msg: JSONObject) {
+    internal fun onSkip(c: Connection, msg: JSONObject) {
         val sha = msg.optString("sha256")
-        val f: Files.Ref? = synchronized(offered) { offered.remove(sha) }
+        val f = answered(sha)
+        CopyProgress.settled(c.peerId, sha)
         Logger.i("peer skipped " + (if (f != null) f.name else Frames.shortSha(sha)) + ": " + msg.optString("reason"))
+    }
+
+    /**
+     * One peer answered an offer without a transfer. A member of a group stays servable, since the
+     * other peers fetch the group at their own pace; a single file is withdrawn.
+     */
+    private fun answered(sha: String): Files.Ref? {
+        val grouped = synchronized(offered) { outGroups.containsKey(sha) }
+        val f: Files.Ref? = synchronized(offered) { if (grouped) offered[sha] else offered.remove(sha) }
+        if (grouped && f != null) retire(f)
+        return f
     }
 
     internal fun onAbort(msg: JSONObject) {
@@ -894,12 +1202,13 @@ internal class FileExchange internal constructor(
      * supplies: a transfer knows which link it is running on, so there is nothing for the caller to
      * guess, and with several links a caller that guessed would risk telling the wrong peer.
      *
-     * @param except a hash to leave alone, or null. It is the hash of the clip that is causing the
-     *               abort, in the case where the new clip *is* the file already moving.
+     * @param except hashes to leave alone: the files of the clip that is causing the abort, in the
+     *               case where the new clip *is* the file already moving.
      */
-    private fun abortTransfers(reason: String, except: String?) {
+    private fun abortTransfers(reason: String, except: Set<String>) {
+        synchronized(queued) { queued.clear() }
         for (t in arrayOf(upload.get(), download.get())) {
-            if (t == null || t.isAborted() || t.sha256 == except) continue
+            if (t == null || t.isAborted() || t.sha256 in except) continue
             t.abort()
             noteAborted(t.sha256)       // so a re-ask armed a moment ago does not undo this
             Logger.i("aborting " + (if (t.upload) "upload" else "download") + " of " +
@@ -913,19 +1222,28 @@ internal class FileExchange internal constructor(
 
     /** Everything in flight has to stop, and nothing takes its place. Used on reload. */
     internal fun abortAll(reason: String) {
-        abortTransfers(reason, null)
+        abortTransfers(reason, emptySet())
     }
 
     /**
      * The user copied something new: stop the transfer the new clip supersedes and withdraw every
      * open offer, which is now about content nobody is going to ask for.
      *
-     * @param hash the new clip's hash, the one transfer that must survive, for the case where the
-     *             new clip is the file that is already moving
+     * Groups still arriving are dropped too: the clip the user copied is newer than any of them.
+     *
+     * @param keep the new clip's file hashes, the transfers that must survive, for the case where
+     *             the new clip is the file that is already moving
      */
-    internal fun supersede(hash: String) {
-        abortTransfers("superseded by a newer clip on the phone", hash)
-        synchronized(offered) { offered.clear() }
+    internal fun supersede(keep: Set<String>) {
+        abortTransfers("superseded by a newer clip on the phone", keep)
+        synchronized(offered) {
+            offered.clear()
+            outGroups.clear()
+        }
+        synchronized(groups) {
+            groups.clear()
+            memberGroup.clear()
+        }
     }
 
     /**
@@ -956,15 +1274,16 @@ internal class FileExchange internal constructor(
      *
      * `offered` is deliberately NOT cleared. It is what answers a WANT, it is keyed by hash
      * rather than by peer, and the same file is offered to every link, so clearing it when one link
-     * dies would make the others' offers unanswerable. It is bounded at 8 and emptied by
+     * dies would make the others' offers unanswerable. It is bounded and emptied by
      * HAVE / SKIP / ABORT, or wholesale by [supersede].
      *
-     * @return the file this link was uploading and never got an answer about, for the caller to put
-     *         back in the pending slot, or null
+     * @return the clip this link was uploading and never got an answer about, for the caller to put
+     *         back in the pending slot, or null: the file, or the whole group when it was a member
      */
-    internal fun stopTransfersOn(l: Link): Files.Ref? {
+    internal fun stopTransfersOn(l: Link): Any? {
         val c = l.connection()
-        var unanswered: Files.Ref? = null
+        var unanswered: Any? = null
+        synchronized(queued) { queued.removeIf { it.first === c } }
         val u = upload.get()
         val d = download.get()
         // Only what this link was carrying. With several connections "no connection given" would
@@ -981,9 +1300,9 @@ internal class FileExchange internal constructor(
             download.compareAndSet(d, null)
         }
         if (u != null && u.route().carriedBy(c)) {
-            if (!u.isAborted()) unanswered = u.ref
+            if (!u.isAborted()) unanswered = synchronized(offered) { outGroups[u.sha256] } ?: u.ref
             u.abort()
-            upload.compareAndSet(u, null)
+            if (upload.compareAndSet(u, null)) nextQueued()
         }
         return unanswered
     }
@@ -994,6 +1313,9 @@ internal class FileExchange internal constructor(
 
     internal companion object {
         private const val DOWNLOAD_RETRIES = 3
+
+        /** How many offered, sent or grouped files are remembered: a few groups' worth. */
+        private const val OFFER_MEMORY = 256
 
         /**
          * How often this device re-asks a peer for the chunks it is still missing, in one session.

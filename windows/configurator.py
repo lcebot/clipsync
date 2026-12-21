@@ -21,6 +21,7 @@ honest about what it does, because the service re-reads everything, so there is 
 to reason about.
 """
 import ctypes
+from ctypes import wintypes as wt
 import json
 import os
 import re
@@ -30,6 +31,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import messagebox, ttk
 
 # The service and everything it imports live in app/, out of the way: this window is the supported
@@ -39,60 +41,92 @@ from tkinter import messagebox, ttk
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "app"))
 
 import clipsync_config as cfgmod   # noqa: E402
+import ui_text   # noqa: E402
+from ui_text import t   # noqa: E402
 
 TASK_NAME = "ClipSync"          # the scheduled task install.ps1 registers
 PAD = 6
+# The page width, in multiples of the body type size.
+PAGE_EMS = 40
 
 
 # ----------------------------------------------------------------------------- look and feel
-# A small, named set of semantic styles rather than a "foreground=" on every Label: the same red,
-# grey, green and amber recur throughout the window (error text, hint text, a pairing outcome), and
-# a ttk.Style is the themed way to say "this label means an error" once instead of forty times.
-_FONT_FAMILY = "Segoe UI"
+def _dark_mode() -> bool:
+    """Whether Windows is set to dark mode for apps, the same switch every other app follows."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
+    except OSError:
+        return False
+
+
+# Semantic colours, keyed to what the colour MEANS, so the main form and the pairing dialogs share
+# one style per meaning. The light set is Material's, matching the Android app; the dark set is its
+# dark counterpart, readable on Sun Valley's dark background.
+_COLOURS = {
+    False: {"muted": "#49454f", "error": "#b3261e", "success": "#1a5e20", "placeholder": "#79747e"},
+    True: {"muted": "#cac4d0", "error": "#f2b8b5", "success": "#a5d6a7", "placeholder": "#938f99"},
+}
 
 
 def _apply_theme(root) -> ttk.Style:
     """
-    Pick a themed look and lay down the semantic label styles the rest of the window uses.
-
-    'vista' is the ttk theme that follows the current Windows visual style: light or dark, accent
-    colour and all. It exists only on Windows, which is the only place this window runs; the
-    fallback to 'clam' keeps this from raising on a Python build that lacks 'vista'. Nothing here
-    changes what a widget does, only how it is drawn.
+    Sun Valley (sv-ttk), the Windows 11 look for ttk, in the light or dark variant Windows is set to,
+    with a dark title bar to match when dark. The typeface is the one Windows uses for the display
+    language: Segoe UI, or Microsoft YaHei UI for Chinese, whose CJK glyphs Segoe UI lacks.
     """
+    import sv_ttk
+    dark = _dark_mode()
+    sv_ttk.set_theme("dark" if dark else "light", root)
+    # Sun Valley lays its colours on in a <<ThemeChanged>> handler, so they exist only once the
+    # event loop has run; the canvas below reads the background from the style.
+    root.update()
+    family = "Microsoft YaHei UI" if ui_text.CHINESE else "Segoe UI"
+    # Sun Valley sizes its fonts in pixels, which Tk does not scale, so on a 125% display its 14 px
+    # body text would be drawn at 14 physical pixels, a fifth smaller than every other app's.
+    scale = root.winfo_fpixels("1i") / 96
+    for name in tkfont.names(root):
+        if name.startswith(("SunValley", "Tk")) and name != "TkFixedFont":
+            font = tkfont.nametofont(name, root)
+            size = font.cget("size")
+            font.configure(family=family, size=-round(-size * scale) if size < 0 else size)
+    # Entries draw in TkTextFont rather than a style font; typed values match the text around them.
+    tkfont.nametofont("TkTextFont", root).configure(size=tkfont.nametofont("SunValleyBodyFont", root).cget("size"))
     style = ttk.Style(root)
-    for theme in ("vista", "clam"):
-        if theme in style.theme_names():
-            style.theme_use(theme)
-            break
-
-    default_font = (_FONT_FAMILY, 9)
-    root.option_add("*Font", default_font)
-    style.configure(".", font=default_font)
-    style.configure("TLabelframe.Label", font=(_FONT_FAMILY, 9, "bold"))
-    style.configure("TButton", padding=(10, 4))
-    style.configure("TEntry", padding=(4, 2))
-    style.configure("TCheckbutton", padding=(0, 2))
-
-    # Semantic label styles, keyed to what the colour MEANS rather than to the widget it happens to
-    # sit in, so the same style is reused by the main form and by the pairing dialogs.
-    style.configure("Muted.TLabel", foreground="#49454f")
-    style.configure("Error.TLabel", foreground="#b3261e")
-    style.configure("Success.TLabel", foreground="#1a5e20")
-    style.configure("Warning.TLabel", foreground="#7a5900")
-    style.configure("Placeholder.TLabel", foreground="#79747e")
-    style.configure("CodeReal.TLabel", foreground="#1d192b")
+    colours = _COLOURS[dark]
+    style.configure("Muted.TLabel", foreground=colours["muted"])
+    style.configure("Error.TLabel", foreground=colours["error"])
+    style.configure("Success.TLabel", foreground=colours["success"])
+    style.configure("Placeholder.TLabel", foreground=colours["placeholder"])
+    style.configure("Section.TLabel", font="SunValleySubtitleFont")
+    # A switch with no text of its own, named by the label beside it. Without the padding the theme
+    # gives a switch for its text, its right edge lines up with the entries and buttons above it.
+    style.configure("Bare.Switch.TCheckbutton", padding=0)
+    root.update_idletasks()
+    _title_bar(root, dark)
     return style
+
+
+def _title_bar(win, dark: bool):
+    """Dark title bar for a dark window. DWMWA_USE_IMMERSIVE_DARK_MODE is 20 on Windows 11 and on
+    Windows 10 from 20H1; an older build ignores it, which leaves the light bar it already had."""
+    if not dark:
+        return
+    try:
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+        value = ctypes.c_int(1)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(value), ctypes.sizeof(value))
+    except (AttributeError, OSError):
+        pass
+
 
 # subprocess flags that keep a console window from flashing up when this runs without a console
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
-PACKAGED = "__compiled__" in globals()
-
-# Packaged, this is the program folder, the same one clipsync_config resolves; from source it is
-# windows/, one level above app/, where install.ps1 lives. realpath for the reason given there.
-HERE = os.path.dirname(os.path.realpath(__file__))
+PACKAGED = cfgmod.PACKAGED
 
 
 def _own_executable() -> str:
@@ -108,7 +142,6 @@ def _own_executable() -> str:
     buf = ctypes.create_unicode_buffer(32768)
     ctypes.windll.kernel32.GetModuleFileNameW(None, buf, len(buf))
     return os.path.realpath(buf.value)
-STATE_PATH = os.path.join(HERE, "install-state.json")   # written by install.ps1, read by uninstall.ps1
 
 
 # ----------------------------------------------------------------------------- restarting the service
@@ -156,7 +189,7 @@ def _service_command() -> list:
     """
     if PACKAGED:
         return [_own_executable(), cfgmod.SERVICE_FLAG]
-    return [_pythonw(), os.path.join(cfgmod.HERE, "clipsync.py")]
+    return [_pythonw(), os.path.join(cfgmod.CODE_DIR, "clipsync.py")]
 
 
 def _service_pids() -> list:
@@ -182,7 +215,7 @@ def _service_pids() -> list:
                   "Get-CimInstance Win32_Process -Filter \"Name = 'python.exe' OR Name = 'pythonw.exe'\" | "
                   "Where-Object { $_.CommandLine -and $_.CommandLine.ToLower().Contains($s) } | "
                   "ForEach-Object { $_.ProcessId }")
-        variables = {"CLIPSYNC_SCRIPT": os.path.join(cfgmod.HERE, "clipsync.py")}
+        variables = {"CLIPSYNC_SCRIPT": os.path.join(cfgmod.CODE_DIR, "clipsync.py")}
     result = _powershell(script, variables)
     pids = []
     for line in (result.stdout or "").splitlines():
@@ -214,9 +247,10 @@ def _wait_gone(timeout: float = 8.0) -> bool:
     return not _service_pids()
 
 
-def restart_service() -> str:
+def restart_service() -> bool:
     """
-    Restart the running service, and say in one line what was done, which the caller shows.
+    Restart the running service. True when that went through the scheduled task, False when there
+    is no task and the process was restarted directly, which the caller reports differently.
 
     Two paths, because the service may or may not have been installed. `schtasks /End` on a task
     that is not running is not an error worth reporting, so its exit code is ignored; `/Run` is the
@@ -234,13 +268,13 @@ def restart_service() -> str:
         result = _run(["schtasks", "/Run", "/TN", TASK_NAME])
         if result.returncode != 0:
             raise RuntimeError((result.stderr or result.stdout).strip() or "schtasks /Run failed")
-        return "Scheduled task restarted."
+        return True
 
     for pid in _service_pids():
         _run(["taskkill", "/F", "/PID", str(pid)])
     _wait_gone()
-    subprocess.Popen(_service_command(), cwd=cfgmod.HERE, creationflags=_DETACHED, close_fds=True)
-    return "ClipSync restarted (no scheduled task installed; run install.ps1 to start it at logon)."
+    subprocess.Popen(_service_command(), cwd=cfgmod.CODE_DIR, creationflags=_DETACHED, close_fds=True)
+    return False
 
 
 # ----------------------------------------------------------------------------- config.json's ACL
@@ -420,48 +454,136 @@ def _rename_recorded_rules(old_port: int, new_port: int, span: int):
         # it, and the recorded rule names quietly stayed at the old port for ever. utf-8-sig reads
         # the file with or without the mark; the write below stays plain utf-8, which both
         # PowerShell scripts read back happily.
-        with open(STATE_PATH, "r", encoding="utf-8-sig") as f:
+        with open(cfgmod.STATE_PATH, "r", encoding="utf-8-sig") as f:
             state = json.load(f)
         state["rules"] = [renames.get(name, name) for name in state.get("rules") or []]
-        with open(STATE_PATH, "w", encoding="utf-8") as f:
+        with open(cfgmod.STATE_PATH, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)
     except (OSError, ValueError, AttributeError, TypeError):
         pass
 
 
 # ----------------------------------------------------------------------------- small widgets
-class Field:
-    """A labelled entry with an error line under it. The line takes no space until there is
-    something to say: it is gridded normally, then immediately collapsed with grid_remove(), and
-    show() toggles it back with a bare grid() call, which restores the same row/column/sticky it
-    was given here rather than needing them repeated at every call site."""
+class Rows:
+    """
+    One section's settings, laid out the way the Windows Settings app reads: each row has its name,
+    with one line of small print under it, on the left, and its control on the right. Every name then
+    starts on one edge and every control ends on the other, whatever the length of the text; an entry
+    too long for the right side gets the full width on the line below its name.
 
-    def __init__(self, parent, row, label, *, secret=False, width=44, side_widget=None):
-        """`side_widget`, when given, is called with a Frame and is expected to pack a companion
-        widget into it with side="right": the entry is packed into the same frame with
-        fill="x", expand=True, so the two share column 1's stretched width instead of the entry
-        alone claiming all of it, and the companion widget's right edge lands exactly where the
-        entry's would have on its own, the same right edge every other field in the column has."""
+    A thin rule separates rows, so a row's small print is plainly its own and not the next row's.
+    Text wraps to the room the row has left beside its control, which changes with the window, so
+    the wrap width is worked out again whenever the rows are resized.
+    """
+
+    def __init__(self, parent, row):
+        self.frame = ttk.Frame(parent)
+        self.frame.grid(row=row, column=0, sticky="ew")
+        self.frame.columnconfigure(0, weight=1)
+        self.row = 0
+        self.texts = []         # (grid row, labels) for the left side of each row
+        self.controls = {}      # grid row: the control beside those labels
+        self.spans = []         # labels as wide as the rows
+        self.frame.bind("<Configure>", self._wrap)
+
+    def _wrap(self, event):
+        for row, labels in self.texts:
+            control = self.controls.get(row)
+            room = event.width - (control.winfo_reqwidth() + PAD * 4 if control else 0)
+            for label in labels:
+                label.configure(wraplength=max(room, 1))
+        for label in self.spans:
+            label.configure(wraplength=max(event.width, 1))
+
+    def next(self, rows=1) -> int:
+        self.rule = None
+        if self.row:
+            self.rule = ttk.Separator(self.frame)
+            self.rule.grid(row=self.row, column=0, columnspan=2, sticky="ew")
+            self.row += 1
+        row = self.row
+        self.row += rows
+        return row
+
+    def text(self, row, title, help=None, below=False):
+        """The left side of a row: its name, and a note line that holds the help text or a problem.
+        `below` says the row continues on the next grid line, which then owns the bottom padding."""
+        box = ttk.Frame(self.frame)
+        box.grid(row=row, column=0, sticky="w", pady=(PAD * 2, PAD if below else PAD * 2))
+        name = ttk.Label(box, text=title, justify="left")
+        name.pack(anchor="w")
+        note = ttk.Label(box, text="", style="Muted.TLabel", justify="left")
+        self.texts.append((row, (name, note)))
+        if help:
+            note.configure(text=help)
+            note.pack(anchor="w")
+        return name, note
+
+    def control(self, row, widget):
+        # In the same cell as the text rather than a column of its own: a shared column would be as
+        # wide as the widest control on the page, and every row's text would wrap short of it. The
+        # wrap width keeps the text clear of this row's own control instead.
+        widget.grid(row=row, column=0, columnspan=2, sticky="e")
+        self.controls[row] = widget
+        return widget
+
+    def span(self, label):
+        self.spans.append(label)
+        return label
+
+    def wide(self, row, widget, pady=(0, PAD * 2)):
+        widget.grid(row=row, column=0, columnspan=2, sticky="ew", pady=pady)
+        return widget
+
+
+class Field:
+    """
+    A setting typed into an entry. The note under its name is the problem when there is one and the
+    help text otherwise, as on the Android page, so a field never shows two lines of small print.
+
+    Numbers get a short entry at the control edge, right-aligned as numbers are; text gets the full
+    width below the name. `placeholder` is greyed text at the end of an empty entry, for the fields
+    where empty is itself a value (no limit, forever, no delay). `extras` builds controls that sit at
+    the control edge of a full-width field's name row.
+    """
+
+    def __init__(self, rows, title, *, help=None, placeholder=None, numeric=False,
+                 secret=False, extras=None):
         self.var = tk.StringVar()
-        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=PAD, pady=(PAD, 0))
-        if side_widget is None:
-            self.entry = ttk.Entry(parent, textvariable=self.var, width=width,
-                                   show="•" if secret else "")
-            self.entry.grid(row=row, column=1, sticky="ew", padx=PAD, pady=(PAD, 0))
+        self.help = help
+        row = rows.next(1 if numeric else 2)
+        self.label, self.note = rows.text(row, title, help, below=not numeric)
+        self.entry = ttk.Entry(rows.frame, textvariable=self.var, show="•" if secret else "",
+                               width=12 if numeric else 20, justify="right" if numeric else "left")
+        if numeric:
+            rows.control(row, self.entry)
         else:
-            box = ttk.Frame(parent)
-            box.grid(row=row, column=1, sticky="ew", padx=PAD, pady=(PAD, 0))
-            self.entry = ttk.Entry(box, textvariable=self.var, width=width,
-                                   show="•" if secret else "")
-            self.entry.pack(side="left", fill="x", expand=True)
-            side_widget(box)
-        self.error = ttk.Label(parent, text="", style="Error.TLabel", wraplength=460)
-        self.error.grid(row=row + 1, column=1, sticky="w", padx=PAD)
-        self.error.grid_remove()
+            rows.wide(row + 1, self.entry)
+            if extras is not None:
+                rows.control(row, extras(rows.frame))
+        self.placeholder = None
+        if placeholder:
+            # Inside the entry, at its end, and only while it is empty. A click on the greyed text
+            # lands in the entry rather than on a label that would swallow it.
+            self.placeholder = ttk.Label(self.entry, text=placeholder, style="Placeholder.TLabel",
+                                         background=_entry_background(self.entry))
+            self.placeholder.bind("<Button-1>", lambda _e: self.entry.focus_set())
+            self.var.trace_add("write", lambda *_: self._placeholder())
+        self.show(None)
+
+    def _placeholder(self):
+        if self.var.get():
+            self.placeholder.place_forget()
+        else:
+            self.placeholder.place(relx=1.0, rely=0.5, x=-10, anchor="e")
 
     def show(self, problem) -> bool:
-        self.error.configure(text=problem or "")
-        (self.error.grid if problem else self.error.grid_remove)()
+        text = problem or self.help
+        self.note.configure(text=text or "", style="Error.TLabel" if problem else "Muted.TLabel")
+        if text:
+            self.note.pack(anchor="w")
+        else:
+            self.note.pack_forget()
         return problem is None
 
     def get(self) -> str:
@@ -469,6 +591,17 @@ class Field:
 
     def set(self, value):
         self.var.set("" if value is None else str(value))
+        if self.placeholder is not None:
+            self._placeholder()
+
+
+def _entry_background(entry) -> str:
+    """
+    The colour inside an entry, for text laid over it. Sun Valley draws its entries from images, so
+    the style has no field colour to look up; these are the two colours its images are filled with.
+    """
+    dark = ttk.Style(entry).theme_use().endswith("dark")
+    return "#292929" if dark else "#fdfdfd"
 
 
 class AddressRow:
@@ -479,11 +612,12 @@ class AddressRow:
         self.frame = ttk.Frame(parent)
         self.var = tk.StringVar(value=value)
         self.var.trace_add("write", lambda *_: on_change())
-        self.entry = ttk.Entry(self.frame, textvariable=self.var, width=40)
+        self.entry = ttk.Entry(self.frame, textvariable=self.var)
         self.entry.grid(row=0, column=0, sticky="ew")
-        self.button = ttk.Button(self.frame, text="Remove", width=8, command=lambda: on_remove(self))
+        self.button = ttk.Button(self.frame, text=t("peer_remove"), command=lambda: on_remove(self))
         self.button.grid(row=0, column=1, padx=(PAD, 0))
-        self.error = ttk.Label(self.frame, text="", style="Error.TLabel", wraplength=440)
+        self.error = ttk.Label(self.frame, text="", style="Error.TLabel", justify="left")
+        self.frame.bind("<Configure>", lambda e: self.error.configure(wraplength=max(e.width, 1)))
         self.error.grid(row=1, column=0, columnspan=2, sticky="w")
         self.error.grid_remove()
         self.frame.columnconfigure(0, weight=1)
@@ -505,31 +639,25 @@ class AddressList:
     A list of addresses with add, per-row remove and per-row errors: the peer list and the
     own-addresses list, which are the same widget used twice.
 
-    They accept exactly the same things and must not drift into accepting different ones, which is the
-    whole reason `check_addresses` takes its differences as parameters rather than existing twice. The two
-    that reach up here are `allow_empty` (the peer list needs an entry while Direct connections is
-    on; the own list never does) and `enabled` (only the peer list has a switch above it).
-
-    One row always remains even when the list is logically empty. Zero rows is a list that looks
-    broken, and the one row is also where the "this is required" error has to be shown.
+    They accept exactly the same things and must not drift into accepting different ones, which is
+    why the differences are parameters. `keeps_one` is the one that shapes the widget: the peer list
+    always keeps a row, because that row is where "enter an address" has to be said while Direct
+    connection is on; the own list may be emptied completely, the same as on Android.
     """
 
-    def __init__(self, parent, *, allow_empty: bool, on_change):
-        self.allow_empty = allow_empty
+    def __init__(self, parent, *, keeps_one: bool, on_change, button_parent=None):
+        self.keeps_one = keeps_one
         self.on_change = on_change
         self.rows = []
         self.box = ttk.Frame(parent)
         self.box.columnconfigure(0, weight=1)
-        self.add_button = ttk.Button(parent, text="Add address", command=lambda: self.add("", True))
+        self.add_button = ttk.Button(button_parent or parent, text=t("peer_add"),
+                                     command=lambda: self.add("", True))
         self.enabled = True
-
-    def grid(self, box_row, button_row):
-        self.box.grid(row=box_row, column=0, sticky="ew", padx=PAD)
-        self.add_button.grid(row=button_row, column=0, sticky="w", padx=PAD, pady=(0, PAD))
 
     def add(self, value="", focus=False):
         row = AddressRow(self.box, value, self.on_change, self.remove)
-        row.frame.grid(row=len(self.rows), column=0, sticky="ew", pady=(0, 2))
+        row.frame.grid(row=len(self.rows), column=0, sticky="ew", pady=(0, PAD))
         self.rows.append(row)
         if focus:
             row.entry.focus_set()
@@ -537,7 +665,7 @@ class AddressList:
         self.on_change()
 
     def remove(self, row):
-        if len(self.rows) <= 1:              # the button is disabled, but be certain
+        if self.keeps_one and len(self.rows) <= 1:      # the button is disabled, but be certain
             return
         row.destroy()
         self.rows.remove(row)
@@ -549,8 +677,10 @@ class AddressList:
         for row in list(self.rows):
             row.destroy()
         self.rows.clear()
-        for value in list(values) or [""]:
+        values = list(values)
+        for value in values or ([""] if self.keeps_one else []):
             self.add(value)
+        self._refresh()
 
     def values(self):
         """Blank rows dropped: a blank is either an error the user is looking at or a lone row
@@ -586,14 +716,14 @@ class AddressList:
         for row in self.rows:
             value = row.get()
             if not value:
-                problem = None if self.allow_empty else empty_message
+                problem = empty_message
             else:
-                problem = cfgmod.check_peer(value)
+                problem = _problem(cfgmod.check_peer(value))
                 normal = cfgmod.normalise_peer(value)
                 if problem is None and normal in seen:
-                    problem = "Already listed above"
+                    problem = t("peer_duplicate")
                 elif problem is None and normal in own:
-                    problem = "That is this device"
+                    problem = t("peer_is_self")
                 if problem is None:
                     seen.append(normal)
             ok &= row.show(problem)
@@ -604,7 +734,7 @@ class AddressList:
             row.frame.grid_configure(row=i)
 
     def _refresh(self):
-        removable = len(self.rows) > 1
+        removable = len(self.rows) > 1 or not self.keeps_one
         for row in self.rows:
             row.entry.configure(state="normal" if self.enabled else "disabled")
             row.button.configure(state="normal" if self.enabled and removable else "disabled")
@@ -612,6 +742,15 @@ class AddressList:
 
 
 # ----------------------------------------------------------------------------- the window
+# The fields whose empty value means "none": nothing kept forever, no size cap, no delay. The file
+# stores 0 for that, which is what the service reads; the window shows it as an empty field with a
+# greyed word, the same as the Android page. Any number typed has to be at least 1.
+_BLANK_IS_ZERO = {"keep_hours": 8760, "keep_max_mb": 1024 * 1024, "start_delay": 3600}
+
+# Byte counts in the file, KB or MB in the window; the same trade the app makes.
+_UNITS = {"max_bytes": 1024, "max_file_bytes": 1024 * 1024, "max_file_bytes_local": 1024 * 1024}
+
+
 class App:
     """Not a Frame subclass: every widget below is a child of the toplevel, and an unmapped frame in
     the middle would only be one more thing for a dialog to take as its parent."""
@@ -619,33 +758,42 @@ class App:
     def __init__(self, master, style=None):
         self.root = master
         self.style = style or ttk.Style(master)
-        master.title("ClipSync settings")
-        # Wider than tall: every row in this form is a label and a field side by side, so width is
-        # what the content actually wants, and a square window wraps hint text and button rows that
-        # a wider one shows on one line.
-        master.minsize(760, 480)
-        master.geometry("760x560")
+        master.title(t("win_title"))
+        self.saved = None
 
-        # The button bar is packed first, before the scrollable body, so that a window shorter than
-        # the form squeezes the form and not the row holding Apply and Close. The packer hands out
-        # space in declaration order, and the expanding child is the one that should absorb the loss.
+        # The bar is packed first, before the scrollable body, so that a window shorter than the
+        # form squeezes the form and not the bar. The packer hands out space in declaration order,
+        # and the expanding child is the one that should absorb the loss.
+        # The page is as wide as a number of lines of body text, not a share of the screen, so the
+        # gap between a setting's name and its control stays one glance wide whatever the display.
+        # A wider window leaves the page at that width, against the left edge.
+        size = tkfont.nametofont("SunValleyBodyFont", master).cget("size")
+        em = -size if size < 0 else master.winfo_fpixels("%dp" % size)
+        self.page_width = int(em * PAGE_EMS)
         bar = ttk.Frame(master)
         bar.pack(fill="x", side="bottom")
+        ttk.Separator(master).pack(fill="x", side="bottom")
+        inner = ttk.Frame(bar)
+        inner.pack(fill="x")
 
         outer = ttk.Frame(master)
         outer.pack(fill="both", expand=True)
 
         # A canvas, because the form is taller than a small laptop screen and tkinter has no
-        # scrolling container of its own. Its background is read from the active ttk theme rather
-        # than left at tk's own default grey, which is a different shade on every theme and would
-        # otherwise show as a border around the themed body sitting inside it.
-        canvas_bg = self.style.lookup("TFrame", "background") or None
-        canvas = tk.Canvas(outer, highlightthickness=0, background=canvas_bg)
+        # scrolling container of its own. Its background is the theme's, so no border of tk's own
+        # grey shows around the themed body inside it.
+        self.canvas = canvas = tk.Canvas(outer, highlightthickness=0,
+                                         background=self.style.lookup(".", "background"))
         scroll = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
-        body = ttk.Frame(canvas)
+        body = ttk.Frame(canvas, padding=(PAD * 2, PAD, PAD * 2, PAD * 2))
         body.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
         window = canvas.create_window((0, 0), window=body, anchor="nw")
-        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window, width=e.width))
+        canvas.bind("<Configure>",
+                    lambda e: canvas.itemconfigure(window, width=min(e.width, self.page_width)))
+        # The bar's Apply ends where the page's controls end, past neither the page nor the scrollbar.
+        bar.bind("<Configure>", lambda e: inner.pack_configure(
+            padx=(0, e.width - min(e.width - scroll.winfo_width(), self.page_width))))
+        self.scroll = scroll
         canvas.configure(yscrollcommand=scroll.set)
         canvas.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
@@ -657,186 +805,135 @@ class App:
         canvas.bind_all("<MouseWheel>",
                         lambda e: canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
 
-        # The bar's widgets are created before _build, because the lists it builds fire on_change as
-        # soon as they have a row, and revalidate touches apply_button, paths_error and
-        # discovery_error.
-        self.status = ttk.Label(bar, text="")
-        self.status.pack(side="left", padx=PAD, pady=PAD)
-        ttk.Button(bar, text="Close", command=master.destroy).pack(side="right", padx=PAD, pady=PAD)
-        self.apply_button = ttk.Button(bar, text="Apply", command=self.apply)
-        self.apply_button.pack(side="right", pady=PAD)
+        # The bar shows the outcome of the last action until something changes, and from then on
+        # what Android's bar shows: that there are unapplied changes, with Revert and Apply beside
+        # it. Its widgets exist before _build, because the lists fire on_change as soon as they
+        # have a row, and that reaches revalidate.
+        self.status = ttk.Label(inner, text="")
+        self.unapplied = ttk.Frame(inner)
+        ttk.Label(self.unapplied, text=t("settings_unapplied")).pack(side="left")
+        self.apply_button = ttk.Button(self.unapplied, text=t("action_apply"), style="Accent.TButton",
+                                       command=self.apply)
+        self.apply_button.pack(side="right")
+        ttk.Button(self.unapplied, text=t("action_revert"), command=self.revert
+                   ).pack(side="right", padx=(0, PAD))
+        self.status.pack(side="left", fill="x", padx=PAD * 2, pady=PAD * 2)
 
         self._build(body)
         self.load()
 
     # ------------------------------------------------------------------ layout
+    # The page is a column of sections, each a heading over its Rows. Headings, names and the status
+    # bar share the left edge; every control, button and short entry ends on the right edge.
+    def _section(self, body, title) -> Rows:
+        top = PAD * 5 if self._row else 0
+        ttk.Label(body, text=title, style="Section.TLabel").grid(
+            row=self._row, column=0, sticky="w", pady=(top, PAD // 2))
+        rows = Rows(body, self._row + 1)
+        self._row += 2
+        return rows
+
+    def _switch(self, rows, title, variable, command, help=None):
+        """A switch at the control edge, named on the left; the name toggles it too, as a label for a
+        switch does in Windows."""
+        row = rows.next()
+        name, _ = rows.text(row, title, help)
+        switch = rows.control(row, ttk.Checkbutton(rows.frame, variable=variable, command=command,
+                                                   style="Bare.Switch.TCheckbutton"))
+        name.bind("<Button-1>", lambda _e: switch.invoke())
+        return row
+
     def _build(self, body):
         body.columnconfigure(0, weight=1)
-        section_row = 0
+        self._row = 0
 
-        # --- Connection
-        conn = ttk.LabelFrame(body, text="Connection")
-        conn.grid(row=section_row, column=0, sticky="ew", padx=PAD, pady=(PAD, 0))
-        conn.columnconfigure(1, weight=1)
-        self.port = Field(conn, 0, "Port")
-        # Whether the key on screen is readable is a property of the key field itself, so Show goes
-        # beside the entry rather than down with the buttons that act on the key's value. It is
-        # passed in as `side_widget` rather than gridded separately in some column of its own,
-        # because a separately gridded checkbox is exactly what put it at the WRONG right edge the
-        # first time: column 1 stretches to fill the row, so the entry alone had claimed that whole
-        # width already, and a checkbox appended after it in another column landed further right
-        # still, past where Port's own field ends. Sharing one frame, with the entry set to expand
-        # and the checkbox not, gives the two of them together the same right edge Port's field has
-        # on its own.
+        # --- Quick pair: the two ways a key moves between devices, first, as on Android.
+        quick = self._section(body, t("section_quick_pair"))
+        row = quick.next()
+        quick.text(row, t("pair_summary"))
+        buttons = ttk.Frame(quick.frame)
+        ttk.Button(buttons, text=t("first_run_join_existing"), command=self.pair
+                   ).pack(side="left", padx=(0, PAD))
+        ttk.Button(buttons, text=t("pair_button"), style="Accent.TButton", command=self.share
+                   ).pack(side="left")
+        quick.control(row, buttons)
+
+        # --- Sync service
+        sync = self._section(body, t("section_sync_service"))
+        self.port = Field(sync, t("setting_port"), numeric=True)
         self.psk_shown = tk.BooleanVar(value=False)
-        self.psk = Field(conn, 2, "PSK key (64 hex)", secret=True, width=36,
-                         side_widget=lambda box: ttk.Checkbutton(
-                             box, text="Show", variable=self.psk_shown, command=self._toggle_psk
-                         ).pack(side="right", padx=(4, 0)))
 
-        psk_bar = ttk.Frame(conn)
-        psk_bar.grid(row=4, column=1, sticky="w", padx=PAD, pady=(0, PAD))
-        ttk.Button(psk_bar, text="Generate random PSK key", command=self.new_psk).pack(side="left")
-        # Beside Generate, because they are the two ways to end up with a key and the choice between
-        # them is the one the user is making at this field: make one here and hand it out, or take
-        # the one a device already has.  Both directions are supported: a provider has to listen,
-        # and a listening port on Windows is a firewall rule somebody has to create, but that cost is
-        # not a reason to leave out the case where the PC is the device that was set up first.
-        ttk.Button(psk_bar, text="Pair with a device…", command=self.pair).pack(side="left", padx=(PAD, 0))
-        ttk.Button(psk_bar, text="Share this key…", command=self.share).pack(side="left", padx=(PAD, 0))
+        def key_tools(parent):
+            box = ttk.Frame(parent)
+            ttk.Checkbutton(box, text=t("psk_show"), variable=self.psk_shown, command=self._toggle_psk
+                            ).pack(side="left", padx=(0, PAD * 3))
+            ttk.Button(box, text=t("psk_generate"), command=self.new_psk).pack(side="left")
+            return box
 
-        # A single checkbox is the whole of the rotation UI on both platforms, and it controls less
+        self.psk = Field(sync, t("setting_key"), secret=True, extras=key_tools)
+        self.start_delay = Field(sync, t("start_delay"), help=t("start_delay_help"),
+                                 placeholder=t("start_delay_none"), numeric=True)
+        # A single switch is the whole of the rotation UI on both platforms, and it controls less
         # than it looks like: rotation runs regardless once a successor exists, because a key set on
-        # one device can rotate while the other has this unticked. The flag only decides whether
-        # this device *initiates* a new cycle, never whether it finishes one a peer started.
-        self.psk_rotate = tk.BooleanVar(value=False)
-        ttk.Checkbutton(conn, text="Rotate key automatically",
-                        variable=self.psk_rotate, command=self._rotate_toggled
-                        ).grid(row=5, column=1, sticky="w", padx=PAD, pady=(0, 0))
-        section_row += 1
+        # one device can rotate while the other has this off. The flag only decides whether this
+        # device *initiates* a new cycle, never whether it finishes one a peer started.
+        self.psk_rotate = tk.BooleanVar(value=True)
+        self._switch(sync, t("psk_rotate"), self.psk_rotate, self._rotate_toggled)
 
-        # --- This PC's own addresses
-        # Above the two switches, not below: the peer list validates against this one, so it has to
-        # be the thing already on screen when the user starts typing addresses into the list below.
-        # No switch, because an empty list already means "this PC has no name of its own", and turning
-        # such a list off could only cause the mistakes it exists to prevent.
-        own = ttk.LabelFrame(body, text="This PC's own addresses")
-        own.grid(row=section_row, column=0, sticky="ew", padx=PAD, pady=(PAD, 0))
-        own.columnconfigure(0, weight=1)
-        ttk.Label(own, wraplength=460, style="Muted.TLabel",
-                  text="Used to recognise itself and avoid a network loop"
-                  ).grid(row=0, column=0, sticky="w", padx=PAD, pady=(PAD, 0))
-        self.own_list = AddressList(own, allow_empty=True, on_change=self.revalidate)
-        self.own_list.grid(box_row=1, button_row=2)
-        section_row += 1
-
-        # --- Local network discovery
-        lan = ttk.LabelFrame(body, text="Local network discovery")
-        lan.grid(row=section_row, column=0, sticky="ew", padx=PAD, pady=(PAD, 0))
-        lan.columnconfigure(1, weight=1)
+        # --- Connecting devices: the two ways to find another device, and the one problem they share.
+        conn = self._section(body, t("section_connect_devices"))
+        # This PC advertises and does not browse, which is enough: only one of two nodes has to do
+        # the finding, and Android browses. The switch turns the whole of it on or off.
         self.discovery = tk.BooleanVar(value=True)
-        # One direction, and said so: this PC advertises and does not browse. It dials now, using the
-        # listed addresses on its own thread each, but it does not look for peers on the LAN, so
-        # a phone on the same network is found by finding *us*. That is enough for the pair to
-        # connect, since only one of two nodes has to do the finding, and it is the last remaining
-        # asymmetry between the two platforms. The label says advertise because that is what the
-        # switch does here; claiming the symmetric wording would describe a PC that does not exist.
-        ttk.Checkbutton(lan, text="Advertise this PC on the local network (mDNS)",
-                        variable=self.discovery, command=self.revalidate
-                        ).grid(row=0, column=0, columnspan=2, sticky="w", padx=PAD, pady=(PAD, 0))
-        self.mdns_name = Field(lan, 1, "Service name (optional)")
-        # The hostname bare, because that is now the default: Android advertises its device name and
-        # this end advertised "ClipSync on HOSTNAME", so one LAN showed two conventions in one list.
-        ttk.Label(lan, text="Empty means “%s”, this PC's name" % _hostname(), style="Muted.TLabel"
-                  ).grid(row=3, column=1, sticky="w", padx=PAD, pady=(0, PAD))
-        # The same "turn on at least one" problem as paths_error below: it is one condition on two
-        # switches in two different sections, so it is shown next to each switch rather than only
-        # next to one, which is the only placement that reads as a problem with THIS control no
-        # matter which of the two the user is looking at.
-        self.discovery_error = ttk.Label(lan, text="", style="Error.TLabel", wraplength=460)
-        self.discovery_error.grid(row=4, column=0, columnspan=2, sticky="w", padx=PAD, pady=(0, PAD))
-        self.discovery_error.grid_remove()
-        section_row += 1
-
-        # --- Direct connections
-        # No supporting paragraph under the switch, matching the Android page: the switch names what
-        # it does, each address row explains itself when it is wrong (own address, duplicate, empty),
-        # and a static paragraph repeating that in advance is a paragraph nobody reads twice.
-        dire = ttk.LabelFrame(body, text="Direct connections")
-        dire.grid(row=section_row, column=0, sticky="ew", padx=PAD, pady=(PAD, 0))
-        dire.columnconfigure(0, weight=1)
+        self._switch(conn, t("switch_discovery"), self.discovery, self.revalidate)
         self.direct = tk.BooleanVar(value=False)
-        # Not "Reach this PC at the addresses below": the switch does not make the PC reachable, since
-        # DNS and the router do that, and claiming otherwise would have someone ticking it and
-        # waiting for a connection that was never going to arrive. What it actually controls is
-        # whether the list is used at all, so that is what it says.
-        ttk.Checkbutton(dire, text="Use the addresses below",
-                        variable=self.direct, command=self._direct_toggled
-                        ).grid(row=0, column=0, sticky="w", padx=PAD, pady=(PAD, 0))
-        # Everything the switch governs lives in one frame, so turning it off can hide the whole
-        # thing in one call instead of hiding each row separately: the Android page does the same,
-        # collapsing its own equivalent card away entirely rather than merely greying it out.
-        self.direct_body = ttk.Frame(dire)
-        self.direct_body.grid(row=1, column=0, sticky="ew")
-        self.direct_body.columnconfigure(0, weight=1)
-        self.peer_list = AddressList(self.direct_body, allow_empty=False, on_change=self.revalidate)
-        self.peer_list.grid(box_row=0, button_row=1)
-        self.paths_error = ttk.Label(dire, text="", style="Error.TLabel", wraplength=460)
-        self.paths_error.grid(row=2, column=0, sticky="w", padx=PAD, pady=(0, PAD))
+        row = self._switch(conn, t("switch_direct"), self.direct, self._direct_toggled,
+                           help=t("direct_help"))
+        # Everything the switch governs sits below it and folds away with it, the way the Android
+        # page collapses it: the addresses to dial, then this device's own addresses. The peer list
+        # is checked against the own list, which is why the two sit together.
+        conn.row += 1
+        peers = conn.wide(row + 1, ttk.Frame(conn.frame))
+        peers.columnconfigure(0, weight=1)
+        self.peer_list = AddressList(peers, keeps_one=True, on_change=self.revalidate)
+        self.peer_list.box.grid(row=0, column=0, sticky="ew")
+        self.peer_list.add_button.grid(row=1, column=0, sticky="e", pady=(PAD, 0))
+        row = conn.next(2)
+        name, _ = conn.text(row, t("section_own"), t("own_help"), below=True)
+        own = conn.wide(row + 1, ttk.Frame(conn.frame))
+        own.columnconfigure(0, weight=1)
+        self.own_list = AddressList(own, keeps_one=False, on_change=self.revalidate)
+        self.own_list.box.grid(row=0, column=0, sticky="ew")
+        self.own_list.add_button.grid(row=1, column=0, sticky="e")
+        self.direct_widgets = (peers, conn.rule, name.master, own)
+        self.paths_error = conn.span(ttk.Label(conn.frame, text=t("paths_none"),
+                                               style="Error.TLabel", justify="left"))
+        self.paths_error.grid(row=conn.row, column=0, columnspan=2, sticky="w", pady=(0, PAD * 2))
+        conn.row += 1
         self.paths_error.grid_remove()
-        section_row += 1
 
-        # --- Relay: its own section, not folded into Direct connections, because declining a relay
-        # is not about the address list at all. A device found only through LAN discovery can still
-        # be asked to relay for a peer it can see and another peer cannot, so this switch matters
-        # regardless of whether Direct connections is on, and stays visible either way, the same as
-        # on the Android page, where it lives in its own card rather than inside the address list's.
-        relay = ttk.LabelFrame(body, text="Relay")
-        relay.grid(row=section_row, column=0, sticky="ew", padx=PAD, pady=(PAD, 0))
-        relay.columnconfigure(0, weight=1)
-        # The power-saving control, restated for a machine that has no battery. It matters here
-        # anyway, because "the LAN's relay" is not a role anyone is given; it is whichever node the
-        # priority order puts first, and a PC on mains wins that every time. This is how a PC
-        # declines it: the service declares `persistent: false`, which takes it out of everyone
-        # else's election, and refuses any request that arrives regardless.
+        # --- Transfer limits, with declining relay requests, as on Android.
+        lim = self._section(body, t("section_limits"))
+        self.max_bytes = Field(lim, t("setting_text_kb"), numeric=True)
+        self.max_file = Field(lim, t("setting_file_mb"), numeric=True)
+        self.max_file_local = Field(lim, t("setting_file_mb_local"), numeric=True)
+        # The power-saving control, and it matters on a PC too: "the LAN's relay" is whichever node
+        # the priority order puts first, and a PC on mains wins that every time. Declining makes the
+        # service declare `persistent: false` and refuse any request that arrives regardless.
         self.relay_opt_out = tk.BooleanVar(value=False)
-        ttk.Checkbutton(relay, text="Decline relay requests",
-                        variable=self.relay_opt_out, command=self.revalidate
-                        ).grid(row=0, column=0, sticky="w", padx=PAD, pady=PAD)
-        section_row += 1
+        self._switch(lim, t("switch_relay_opt_out"), self.relay_opt_out, self.revalidate,
+                     help=t("relay_opt_out_help"))
 
-        # --- Transfer limits
-        lim = ttk.LabelFrame(body, text="Transfer limits")
-        lim.grid(row=section_row, column=0, sticky="ew", padx=PAD, pady=(PAD, 0))
-        lim.columnconfigure(1, weight=1)
-        self.max_bytes = Field(lim, 0, "Text (KB)")
-        self.max_file = Field(lim, 2, "File over the internet (MB)")
-        self.max_file_local = Field(lim, 4, "File on the LAN (MB)")
-        section_row += 1
-
-        # --- Received files
-        rec = ttk.LabelFrame(body, text="Received files")
-        rec.grid(row=section_row, column=0, sticky="ew", padx=PAD, pady=(PAD, 0))
-        rec.columnconfigure(1, weight=1)
-        self.files_dir = Field(rec, 0, "Folder")
-        resolved = "ClipSync.exe" if PACKAGED else "clipsync.py"
-        ttk.Label(rec, text="Relative paths are resolved next to " + resolved, style="Muted.TLabel"
-                  ).grid(row=2, column=1, sticky="w", padx=PAD)
-        self.keep_hours = Field(rec, 3, "Keep unused for (hours, 0 = forever)")
-        self.keep_max_mb = Field(rec, 5, "Keep at most (MB, 0 = unlimited)")
-        section_row += 1
-
-        # --- Startup
-        start = ttk.LabelFrame(body, text="Startup")
-        start.grid(row=section_row, column=0, sticky="ew", padx=PAD, pady=(PAD, PAD))
-        start.columnconfigure(1, weight=1)
-        self.start_delay = Field(start, 0, "Delay after logon (seconds)")
-        ttk.Label(start, text="0 is right for a single PC, raise it only if several PCs share this "
-                              "config file", style="Muted.TLabel", wraplength=460
-                  ).grid(row=2, column=1, sticky="w", padx=PAD, pady=(0, PAD))
+        # --- Receiving files
+        rec = self._section(body, t("section_files"))
+        self.files_dir = Field(rec, t("setting_path"), help=t("path_help"))
+        self.keep_hours = Field(rec, t("setting_keep_hours"), help=t("setting_keep_hours_help"),
+                                placeholder=t("keep_hours_none"), numeric=True)
+        self.keep_max_mb = Field(rec, t("setting_keep_mb"), help=t("setting_keep_mb_help"),
+                                 placeholder=t("keep_mb_none"), numeric=True)
 
         self.fields = {
-            "port": self.port, "psk": self.psk, "mdns_name": self.mdns_name,
+            "port": self.port, "psk": self.psk,
             "max_bytes": self.max_bytes, "max_file_bytes": self.max_file,
             "max_file_bytes_local": self.max_file_local, "files_dir": self.files_dir,
             "keep_hours": self.keep_hours, "keep_max_mb": self.keep_max_mb,
@@ -848,21 +945,17 @@ class App:
     def _toggle_psk(self):
         self.psk.entry.configure(show="" if self.psk_shown.get() else "•")
 
-    _ROTATE_HELP = (
-        "Every 48 hours this device makes a new key and passes it to the others, "
-        "so a key that leaks is only useful for a few days. Devices that were "
-        "switched off still connect, because the last few keys keep working for about "
-        "a week. A device left off longer than that has to be paired again."
-    )
-
     def _rotate_toggled(self):
         if self.psk_rotate.get():
-            messagebox.showinfo("Rotate key automatically", self._ROTATE_HELP)
+            messagebox.showinfo(t("psk_rotate_title"), t("settings_psk_rotate_body"), parent=self.root)
+        self.revalidate()
 
     def _direct_toggled(self):
         on = self.direct.get()
         self.peer_list.set_enabled(on)
-        (self.direct_body.grid if on else self.direct_body.grid_remove)()
+        self.own_list.set_enabled(on)
+        for widget in self.direct_widgets:
+            (widget.grid if on else widget.grid_remove)()
         self.revalidate()
 
     # ------------------------------------------------------------------ load / collect / validate
@@ -871,322 +964,395 @@ class App:
         try:
             raw = cfgmod.read_config()
         except (ValueError, OSError) as e:
-            messagebox.showerror(
-                "Could not read the configuration",
-                "{}\n\n{}\n\nThe window has opened on the defaults. Pressing Apply will overwrite "
-                "the file with them.".format(os.path.basename(cfgmod.CONFIG_PATH), e),
-                parent=self.root)
+            messagebox.showerror(t("read_failed_title"),
+                                 t("read_failed_body", os.path.basename(cfgmod.CONFIG_PATH), e),
+                                 parent=self.root)
             raw = dict(cfgmod.DEFAULTS)
 
         self.port.set(raw["port"])
         self.psk.set(raw["psk"])
-        self.psk_rotate.set(cfgmod.as_bool(raw.get("psk_rotate", False)))
-        self.mdns_name.set(raw["mdns_name"])
+        self.psk_rotate.set(cfgmod.as_bool(raw.get("psk_rotate", True)))
         self.discovery.set(cfgmod.as_bool(raw["discovery"]))
         self.direct.set(cfgmod.as_bool(raw["direct"]))
-        # Bytes in the file, friendlier units in the window; the same trade the app makes.
-        self.max_bytes.set(_to_unit(raw["max_bytes"], 1024))
-        self.max_file.set(_to_unit(raw["max_file_bytes"], 1024 * 1024))
-        self.max_file_local.set(_to_unit(raw["max_file_bytes_local"], 1024 * 1024))
+        for key, unit in _UNITS.items():
+            self.fields[key].set(_to_unit(raw[key], unit))
         self.files_dir.set(raw["files_dir"])
-        self.keep_hours.set(raw["keep_hours"])
-        self.keep_max_mb.set(raw["keep_max_mb"])
-        self.start_delay.set(raw["start_delay"])
+        for key in _BLANK_IS_ZERO:
+            self.fields[key].set("" if str(raw[key]).strip() == "0" else raw[key])
         self.relay_opt_out.set(cfgmod.as_bool(raw.get("relay_opt_out", False)))
-
         self.own_list.set_values(cfgmod.as_list(raw["own_addresses"]))
         self.peer_list.set_values(cfgmod.as_list(raw["peers"]))
-        # Sets the body's visibility to match the switch just loaded, the same call the checkbox
-        # itself uses, so a config file loaded with direct off opens with the list already collapsed
-        # rather than needing a click to discover that it can be.
+        # The same call the checkbox makes, so a file loaded with direct off opens with the list
+        # already collapsed.
         self._direct_toggled()
-        if fresh:
-            # Nothing is committed to the repository and nothing ships in the zip: this window is
-            # where config.json comes from. Saying so is the difference between "the defaults are
-            # loaded" and "there is no file yet and Apply is what creates it".
-            self.status.configure(text="No configuration yet; Apply will create %s."
-                                       % os.path.basename(cfgmod.CONFIG_PATH))
+        self.saved = self._form()
+        self._show_status(t("no_config_yet") if fresh else "")
+        self.revalidate()
+
+    def _form(self) -> dict:
+        """What is on screen, as typed, for telling an edited form from the saved one."""
+        return {
+            **{key: field.get() for key, field in self.fields.items()},
+            "psk_rotate": bool(self.psk_rotate.get()), "discovery": bool(self.discovery.get()),
+            "direct": bool(self.direct.get()), "relay_opt_out": bool(self.relay_opt_out.get()),
+            "peers": tuple(self.peer_list.values()), "own_addresses": tuple(self.own_list.values()),
+        }
 
     def collect(self) -> dict:
         """
         The values in the types config.json stores them as. Numbers that do not parse are left as the
-        string the user typed rather than coerced or dropped: check_all is what reports them, in its
-        own words, and a field cannot be fixed if Apply has already silently replaced it with 0.
+        string the user typed rather than coerced or dropped, so that validation reports them, and a
+        field cannot be fixed if Apply has already silently replaced it with 0.
         """
         d = {
             "port": _int(self.port.get()),
             "psk": self.psk.get().lower(),
             "psk_rotate": bool(self.psk_rotate.get()),
-            "max_bytes": _int(_from_unit(self.max_bytes.get(), 1024)),
-            "max_file_bytes": _int(_from_unit(self.max_file.get(), 1024 * 1024)),
-            "max_file_bytes_local": _int(_from_unit(self.max_file_local.get(), 1024 * 1024)),
             "files_dir": self.files_dir.get(),
-            "keep_hours": _int(self.keep_hours.get()),
-            "keep_max_mb": _int(self.keep_max_mb.get()),
             "discovery": bool(self.discovery.get()),
-            "mdns_name": self.mdns_name.get(),
             "direct": bool(self.direct.get()),
             "peers": self.peer_list.values(),
             "own_addresses": self.own_list.values(),
-            "start_delay": _int(self.start_delay.get()),
             "relay_opt_out": bool(self.relay_opt_out.get()),
         }
-        # A key typed or generated here is a NEW key, so its clock starts now. Without this,
-        # Apply would write a fresh key over an old activation time, and rotation would
-        # pre-retire it within minutes. Only when the key actually changed.
-        try:
-            old_raw = cfgmod.read_config()
-            old_psk = str(old_raw.get("psk", "")).strip().lower()
-        except (ValueError, OSError):
-            old_psk = ""
-        if d["psk"] != old_psk:
-            d["psk_since"] = int(time.time() * 1000)
-            d["psk_next"] = ""
-            d["psk_old"] = []
-            d["psk_retire"] = 0
-            d["psk_agreed"] = 0
+        for key, unit in _UNITS.items():
+            d[key] = _int(_from_unit(self.fields[key].get(), unit))
+        for key in _BLANK_IS_ZERO:
+            d[key] = _int(self.fields[key].get() or "0")
+        d.update(_new_key_clock(d["psk"]))
         return d
 
     def revalidate(self, *_):
+        if self.saved is None:              # still building: the lists fire this as rows appear
+            return True
         raw = self.collect()
         problems = cfgmod.check_all(raw, discovery=self.discovery.get(), direct=self.direct.get())
+        for key, high in _BLANK_IS_ZERO.items():
+            text = self.fields[key].get()
+            problems[key] = None if not text else cfgmod.check_range(text, 1, high)
+        # The LAN limit is at least the internet one, as on Android: a device on the LAN is never the
+        # one a copy is too large for while one on the internet can take it, which is what the
+        # share sheet's "Copy on LAN" choice relies on.
+        internet, lan = raw.get("max_file_bytes"), raw.get("max_file_bytes_local")
+        if (not problems.get("max_file_bytes") and not problems.get("max_file_bytes_local")
+                and isinstance(internet, int) and isinstance(lan, int) and lan < internet):
+            problems["max_file_bytes_local"] = t("problem_lan_below_internet",
+                                                 "%d MB" % (internet // (1024 * 1024)))
 
         ok = True
         for key, field in self.fields.items():
-            # The size fields are entered in KB/MB, so a byte-range message would name numbers the
-            # user cannot see. Their own unit is substituted back in.
-            ok &= field.show(_in_unit(problems.get(key), key))
+            ok &= field.show(_problem(problems.get(key), _UNITS.get(key, 1)))
 
         # The own list first: the peer list is checked against it, so it has to be current.
         own = {cfgmod.normalise_peer(v) for v in self.own_list.values()}
         ok &= self.own_list.validate()
         ok &= self.peer_list.validate(
             own=own,
-            empty_message="Enter a host name or IP address, or turn off Direct connections"
-            if len(self.peer_list.rows) == 1 else
-            "Enter a host name or IP address, or remove this row")
+            empty_message=t("peer_empty_last", t("switch_direct")) if len(self.peer_list.rows) == 1
+            else t("peer_empty"))
 
-        if not self.discovery.get() and not self.direct.get():
-            message = ("Turn on at least one of these. With both off there is no way to reach "
-                       "another device.")
-            self._set_error(self.discovery_error, message)
-            self._set_error(self.paths_error, message)
-            ok = False
-        else:
-            self._set_error(self.discovery_error, "")
-            self._set_error(self.paths_error, "")
+        none = not self.discovery.get() and not self.direct.get()
+        (self.paths_error.grid if none else self.paths_error.grid_remove)()
+        ok &= not none
 
         self.apply_button.configure(state="normal" if ok else "disabled")
+        self._show_unapplied(self._form() != self.saved)
         return ok
 
-    @staticmethod
-    def _set_error(label, text):
-        """Set a top-level error label's text and, like Field/AddressRow, collapse it to no height
-        at all when there is nothing to say rather than leaving a blank line in its place."""
-        label.configure(text=text)
-        (label.grid if text else label.grid_remove)()
+    def _show_unapplied(self, dirty: bool):
+        if dirty and not self.unapplied.winfo_ismapped():
+            self.status.pack_forget()
+            self.unapplied.pack(side="left", fill="x", expand=True, padx=PAD * 2, pady=PAD * 2)
+        elif not dirty and self.unapplied.winfo_ismapped():
+            self.unapplied.pack_forget()
+            self.status.pack(side="left", fill="x", padx=PAD * 2, pady=PAD * 2)
 
+    def _show_status(self, text):
+        self.status.configure(text=text)
 
     # ------------------------------------------------------------------ actions
+    def revert(self):
+        self.load()
+
     def new_psk(self):
         """A fresh key. Asked about first when one is already there: it invalidates every other
         device at once, and a mis-click that costs re-pairing the household is not something to
         discover afterwards."""
-        if cfgmod.check_psk(self.psk.get()) is None:
-            if not messagebox.askokcancel(
-                    "Replace the key?",
-                    "Every other device is using the current key and will stop connecting until you "
-                    "set the new one there too.", icon="warning", parent=self.root):
-                return
+        if cfgmod.check_psk(self.psk.get()) is None and not self._confirm(
+                self.root, t("psk_replace_title"), t("settings_psk_replace_body"),
+                t("psk_replace_ok"), t("pair_cancel")):
+            return
         self.psk.set(os.urandom(32).hex())
         self.psk_shown.set(True)
         self._toggle_psk()
+
+    def apply(self):
+        if not self.revalidate():
+            return
+        if self._save(self.collect()):
+            self.saved = self._form()
+            self.revalidate()
+
+    def _save(self, values: dict, done_text=None) -> bool:
+        """
+        Write `values` over the file, move the firewall rules if the port changed, restart the
+        service, and report it in the bar. `done_text` replaces the usual "saved and applied".
+        False when nothing was written.
+        """
+        # Read before the write, because after it there is nothing left to compare against: the
+        # firewall rules name the OLD port and that name is the only handle on them.
+        old_port = self._saved_port()
+        try:
+            # write_config merges its argument over the file rather than replacing it, so the key
+            # rotation state this form cannot show is preserved by the function itself.
+            cfgmod.write_config(values)
+        except (OSError, ValueError) as e:
+            # ValueError as well as OSError: write_config reads the existing file first, so a
+            # config.json that is not valid JSON stops the save rather than being silently replaced.
+            messagebox.showerror(t("win_title"), t("snack_save_failed", e), parent=self.root)
+            return False
+        acl = protect_config()
+
+        new_port = values.get("port", old_port)
+        if old_port is not None and isinstance(new_port, int) and new_port != old_port:
+            problem = move_firewall(old_port, new_port)
+            if problem:
+                messagebox.showwarning(t("firewall_title"), t("firewall_body", old_port, new_port, problem),
+                                       parent=self.root)
+        try:
+            had_task = restart_service()
+        except Exception as e:                      # noqa: BLE001 - the save already succeeded
+            messagebox.showwarning(t("restart_failed_title"), t("restart_failed_body", e), parent=self.root)
+            self._show_status(t("restart_failed_title"))
+            return True
+        text = done_text or t("snack_applied" if had_task else "applied_no_task")
+        # The ACL is reported in the bar and not in a dialog: it is worth a line, and not worth an OK
+        # button in front of a save that worked.
+        self._show_status(text + ("" if not acl else "\n" + t("acl_failed", acl)))
+        return True
+
+    def _saved_key(self) -> bool:
+        """Whether the file on disk holds a valid key."""
+        try:
+            return cfgmod.check_psk(str(cfgmod.read_config().get("psk", "")).strip()) is None
+        except (ValueError, OSError):
+            return False
+
+    def _saved_port(self):
+        """The port in the file on disk, or None if it cannot be read, which is not an error here:
+        a first Apply has no old port, and nothing that follows from one applies."""
+        try:
+            value = cfgmod.read_config().get("port")
+            return int(str(value).strip())
+        except (ValueError, TypeError, OSError, AttributeError):
+            return None
 
     def _busy(self, note):
         """
         Say what this window is about to block on, and get that onto the screen before it does.
 
-        The update() is the whole point and is not a formality: tk repaints from its event loop, and
-        the next thing the caller does is stop returning to it for several seconds.  Without a flush
-        the label would be set and drawn afterwards, which is to say drawn once the wait it was
-        describing had finished.
-
-        Restores rather than clears, because the bar is also where apply() leaves its result, and a
-        pairing that ran afterwards should not silently erase "Saved."
+        The update() is the whole point: tk repaints from its event loop, and the next thing the
+        caller does is stop returning to it for several seconds. Without a flush the note would be
+        drawn once the wait it describes had finished. None puts back what the bar said before.
         """
         if note is None:
-            self.status.configure(text=getattr(self, "_status_was", ""))
+            self._show_status(getattr(self, "_status_was", ""))
             self.root.config(cursor="")
             return
         self._status_was = self.status.cget("text")
-        self.status.configure(text=note)
+        self._show_status(note)
         self.root.config(cursor="watch")
         self.root.update()
 
     def pair(self):
         """
-        Take the key from a device that already has it.
+        Take the key from a device that offers it, and put it to use at once, as Android does.
 
-        Three things here block, tkinter has one thread, and they are not the same length, so each
-        one says what it is before it starts, in the status bar, with an explicit update() to get
-        that repaint out before the thread stops answering.  A progress bar would need a second
-        thread to drive it and would still be indeterminate; naming the step is worth more.
-
-        The browse is a fixed four seconds.  The key derivation is well under a second here, native
-        scrypt on both ends (see clipsync_pair.channel_key), but that is still too long to spend
-        without saying so, which is why this end announces it rather than relying on the wait being
-        short; Android runs it on a worker for the same reason.  The third is the one
-        that is easy to miss: after PAIR_ASK, `join` waits up to ASK_TIMEOUT + CONNECT_TIMEOUT for a
-        person at the *other* device to approve this PC, which is twenty-five seconds of a window
-        that cannot repaint.  Unattended it will run the whole way.  That is why it is announced
-        rather than hidden behind a watch cursor: a frozen window with no explanation is the one
-        outcome where the user's reasonable next move is to kill the process mid-pairing.
+        Three things here block, and tkinter has one thread, so each says what it is in the bar
+        before it starts: the four-second browse, the key derivation, and the wait while somebody at
+        the other device decides whether to send the key, which can take ASK_TIMEOUT. A frozen
+        window with no explanation is the one outcome where the user's reasonable next move is to
+        kill the process mid-pairing.
         """
-        if cfgmod.check_psk(self.psk.get()) is None and not messagebox.askokcancel(
-                "Replace the key?",
-                "This PC already has a key. Pairing replaces it, and this PC will stop connecting "
-                "to anything still using the old one.", icon="warning", parent=self.root):
+        if cfgmod.check_psk(self.psk.get()) is None and not self._confirm(
+                self.root, t("replace_pc_key_title"), t("replace_pc_key_body"),
+                t("psk_replace_ok"), t("pair_cancel")):
             return
         try:
             import clipsync_pair
         except (ImportError, OSError) as e:         # pragma: no cover - a broken install
-            messagebox.showerror("Cannot pair", str(e), parent=self.root)
+            messagebox.showerror(t("pair_join_title"), t("pair_cannot_open", e), parent=self.root)
             return
 
-        self._busy("Looking for devices offering to pair…")
-        try:
-            found = clipsync_pair.find()
-        except RuntimeError as e:
-            messagebox.showerror("Cannot pair", str(e), parent=self.root)
-            return
-        finally:
-            self._busy(None)
+        while True:
+            self._busy(t("pair_searching"))
+            try:
+                found = clipsync_pair.find()
+            except RuntimeError as e:
+                messagebox.showerror(t("pair_join_title"), t("pair_cannot_open", e), parent=self.root)
+                return
+            finally:
+                self._busy(None)
+            if found:
+                break
+            if not messagebox.askretrycancel(t("pair_join_title"), t("pair_none_found"), parent=self.root):
+                return
 
-        if not found:
-            # Two causes, both named. `find` hides devices whose advertised protocol version this
-            # build cannot speak, so "nothing is offering" is not the only way to get here, and a
-            # message that only mentions the window would send someone to re-open a window that was
-            # open all along.
-            messagebox.showinfo(
-                "Nothing found",
-                "No device is offering to pair on this network.\n\nOn the other device open "
-                "Settings and tap “Pair new devices”, then try again while its code is showing.\n\n"
-                "If it is showing a code already, the two are probably running different versions "
-                "of ClipSync, so update both and try again.",
-                parent=self.root)
+        picked = self._join_dialog(found, clipsync_pair.CODE_DIGITS)
+        if picked is None:
             return
+        name, addrs, salt, code = picked
 
-        name, addrs, salt = found[0] if len(found) == 1 else self._choose(found)
-        if name is None:
-            return
-        code = self._ask_code(name)
-        if not code:
-            return
-
-        # Named for the part of this that takes the time, which is not the cryptography: the
-        # derivation is sub-second on a PC, and then this thread sits on a socket for as long as
-        # ASK_TIMEOUT allows while somebody at the other device decides. The user of *this* window
-        # should be looking at that device, not at this one.
-        self._busy("Waiting for %s to allow it…" % name)
+        self._busy(t("pair_checking"))
         try:
             answer = clipsync_pair.join(addrs, salt, code, socket.gethostname().split(".")[0])
         except Exception as e:                      # noqa: BLE001 - every failure is the user's to read
-            messagebox.showerror("Pairing failed", str(e), parent=self.root)
+            messagebox.showerror(t("pair_join_title"), _pair_failure(e), parent=self.root)
             return
         finally:
             self._busy(None)
 
         bad = cfgmod.check_psk(answer.get("psk", ""))
         if bad is not None:
-            messagebox.showerror("Pairing failed", "The key it sent is not usable: %s" % bad, parent=self.root)
+            messagebox.showerror(t("pair_join_title"), _problem(bad) or bad, parent=self.root)
             return
-        # Into the fields, not straight to disk: Apply is what writes, everywhere else in this
-        # window, and pairing is a configuration change like any other.  It also leaves the user one
-        # visible step from undoing it.
-        #
-        # NOT revealed, unlike `new_psk`: a generated key has to be shown because the user is about
-        # to copy it onto another device by hand, and a paired one arrived over the wire with nobody
-        # needing to read it.  Putting a key on screen that nobody asked to see is a shoulder and a
-        # screen recording away from giving it away, in a window that may well be shared while
-        # somebody is being talked through setting this up.
-        self.psk.set(answer["psk"])
-        self.discovery.set(True)
+        # Saved straight away, like Android.
+        patch = {"psk": answer["psk"].strip().lower()}
         # The port comes with the key, and is taken only if it is one: a provider that sends nonsense
-        # must not be able to point this PC at a port nothing is listening on, and leaving the
-        # current value alone is the failure that is easy to see and easy to fix.
+        # must not be able to point this PC at a port nothing is listening on.
         shared = str(answer.get("port", "")).strip()
         if shared and cfgmod.check_port(shared) is None:
-            self.port.set(shared)
+            patch["port"] = int(shared)
+        self._adopt_key(patch, t("pair_join_done", answer.get("device", name)))
+
+    def _adopt_key(self, patch: dict, done_text) -> bool:
+        """
+        Save a key that pairing brought in or made, with discovery on and a fresh rotation clock,
+        and show it on the form as saved. Only the fields pairing owns are written: any other edit
+        on the form stays unapplied, for the user to apply or revert.
+
+        The key is NOT revealed: nobody needs to read it, and a key on screen is a shoulder and a
+        screen recording away from being given away.
+        """
+        patch = {**patch, "discovery": True, **_new_key_clock(patch["psk"])}
+        if not self._save(patch, done_text):
+            return False
+        self.psk.set(patch["psk"])
+        self.discovery.set(True)
+        if "port" in patch:
+            self.port.set(patch["port"])
+        for key in ("psk", "discovery", "port"):
+            self.saved[key] = self._form()[key]
         self.revalidate()
-        messagebox.showinfo(
-            "Paired",
-            "Got the key from {}.\n\nPress Apply to save it and restart the service.".format(
-                answer.get("device", name)),
-            parent=self.root)
+        return True
+
+    def _join_dialog(self, found, digits):
+        """
+        Which device, when more than one offers, and the code it shows, in one window as on Android.
+        Returns (name, addresses, salt, code), or None if cancelled.
+
+        The count of digits has to be exact before anything is sent: the code is the whole
+        authentication, and a field that accepted one digit short would spend one of the provider's
+        five attempts on a typo this can catch. The other device shows the code grouped, as
+        "123 456 789", so every space is taken back out before counting; nothing downstream ever sees
+        the grouping, because a key derived from the spaced string would fail as a wrong code.
+        """
+        win = self._dialog(t("pair_join_title"))
+        out = {"value": None}
+        row = 0
+        box = None
+        if len(found) > 1:
+            ttk.Label(win, text=t("pair_pick")).grid(row=row, column=0, sticky="w", padx=PAD * 2,
+                                                     pady=(PAD * 2, 0))
+            # ttk has no listbox; a Treeview showing only its tree column is one, drawn in the
+            # theme's own selection colour.
+            box = ttk.Treeview(win, columns=(), show="tree", height=min(6, len(found)), selectmode="browse",
+                               style=_flat_tree_style(win))
+            box.column("#0", width=340, stretch=True)
+            for i, (name, _, _) in enumerate(found):
+                box.insert("", "end", iid=str(i), text=name)
+            box.selection_set("0")
+            box.grid(row=row + 1, column=0, sticky="ew", padx=PAD * 2, pady=(PAD, 0))
+            row += 2
+        prompt = ttk.Label(win, wraplength=360)
+        prompt.grid(row=row, column=0, sticky="w", padx=PAD * 2, pady=(PAD * 2, 0))
+        var = tk.StringVar()
+        entry = ttk.Entry(win, textvariable=var, font=("Consolas", 16), width=digits + 6)
+        entry.grid(row=row + 1, column=0, sticky="w", padx=PAD * 2, pady=(PAD, 0))
+        hint = ttk.Label(win, text=t("pair_code_hint"), style="Muted.TLabel")
+        hint.grid(row=row + 2, column=0, sticky="w", padx=PAD * 2)
+
+        def chosen():
+            return found[int(box.selection()[0])] if box is not None and box.selection() else found[0]
+
+        def update_prompt(*_):
+            prompt.configure(text=t("pair_enter_code", chosen()[0]))
+
+        if box is not None:
+            box.bind("<<TreeviewSelect>>", update_prompt)
+        update_prompt()
+
+        def ok():
+            # All whitespace, not just U+0020: a code pasted from a chat message can carry a newline
+            # or a non-breaking space.
+            code = re.sub(r"\s+", "", var.get())
+            if not re.fullmatch(r"\d{%d}" % digits, code):
+                hint.configure(text=t("pair_code_length"), style="Error.TLabel")
+                return
+            name, addrs, salt = chosen()
+            out["value"] = (name, addrs, salt, code)
+            win.destroy()
+
+        self._buttons(win, row + 3, (t("pair_cancel"), win.destroy), (t("pair_connect"), ok))
+        win.bind("<Return>", lambda _e: ok())
+        self._show_modal(win, entry)
+        return out["value"]
 
     def share(self):
         """
-        Offer this PC's key to a device that does not have one.
+        Offer this PC's key to devices that do not have one, as Android's "Pair new devices" does.
+        With no key anywhere yet, one is made and saved first.
 
-        The other half of `pair`, and the reason the original "Windows only ever joins" did not
-        survive contact: the PC is perfectly capable of being the device that was set up first, and
-        the only thing standing in the way was a firewall rule, which install.ps1 now makes.
+        Each device that enters the right code is shown by name, and the key is sent only after the
+        person here agrees; an unanswered question is a refusal, so a caller cannot hold the key
+        hostage while nobody is at the PC.
         """
-        psk = self.psk.get().strip()
-        if cfgmod.check_psk(psk) is not None:
-            messagebox.showinfo(
-                "No key yet",
-                "Generate a key first, or pair with a device that already has one; there is "
-                "nothing to share until then.", parent=self.root)
+        psk = self.psk.get().strip().lower()
+        if not psk and not self._saved_key():
+            # The first device, as Android's "Create a new key": make a key, save it and restart the
+            # service on it, then offer it like any other device would. Only when the file holds no
+            # key either; a key merely cleared from the field is still the one every device uses.
+            psk = os.urandom(32).hex()
+            if not self._adopt_key({"psk": psk}, None):
+                return
+        elif cfgmod.check_psk(psk) is not None:
+            messagebox.showinfo(t("pair_offer_title"), t("pair_no_key"), parent=self.root)
             return
         try:
             import clipsync_pair
         except (ImportError, OSError) as e:         # pragma: no cover - a broken install
-            messagebox.showerror("Cannot share", str(e), parent=self.root)
+            messagebox.showerror(t("pair_offer_title"), t("pair_cannot_open", e), parent=self.root)
             return
 
-        win = tk.Toplevel(self.root)
-        win.title("Share this key")
-        win.transient(self.root)
-        state = {"provider": None, "tick": None, "over": False}
-
-        ttk.Label(win, wraplength=380, text="On each new device, choose “I have another ClipSync "
-                                           "device”, pick this PC, and enter this code").grid(
-            row=0, column=0, sticky="w", padx=PAD, pady=(PAD, 0))
+        win = self._dialog(t("pair_offer_title"))
+        state = {"provider": None, "tick": None, "over": False, "given": []}
+        ttk.Label(win, wraplength=400, justify="left", text=t("pair_offer_hint")).grid(
+            row=0, column=0, sticky="w", padx=PAD * 2, pady=(PAD * 2, 0))
         # Big, monospaced and grouped three-and-three: it is read across a room and typed on a phone
-        # in the other hand, and nine digits that run together are nine digits typed wrong.  The two
-        # spaces are put in by clipsync_pair.format_code and go no further than this label: what
-        # the provider derived its channel key from, and what the phone must end up with, is the
-        # nine digits.
-        #
-        # Greyed DIGITS to start, not dashes: the same length in the same font, so the window does
-        # not resize when the real code arrives. (The key derivation is a deliberately slow scrypt
-        # and cannot have finished by now.) Digits, because a dash and a digit do not draw to
-        # the same height.  Grouped here too, for the same reason the count matches: eleven
-        # characters against nine is a fifth of the line.
-        # The same placeholder digits as the Android sheet (strings.xml, pair_code_placeholder), so
-        # that a screenshot of either end is recognisable as the same state rather than looking like
-        # two different bugs.  Sliced to CODE_DIGITS rather than written out, so it stays the right
-        # length even if that constant moves again, which it has, three times.
-        code_label = ttk.Label(win, text=clipsync_pair.format_code(PLACEHOLDER_CODE[:_code_digits()]),
-                               font=("Consolas", 28), style="Placeholder.TLabel")
-        code_label.grid(row=1, column=0, padx=PAD, pady=(PAD, 0))
-        status = ttk.Label(win, text="Starting", style="Muted.TLabel")
-        status.grid(row=2, column=0, sticky="w", padx=PAD, pady=(0, PAD))
-        # One line per device, appended under the status while the window stays open.
+        # in the other hand. Greyed placeholder digits until the real code exists, the same length
+        # in the same font so the window does not resize, and the same digits the Android sheet
+        # shows in that state.
+        code_label = ttk.Label(win, text=t("pair_code_placeholder"), font=("Consolas", 28),
+                               style="Placeholder.TLabel")
+        code_label.grid(row=1, column=0, padx=PAD * 2, pady=(PAD * 2, 0))
+        status = ttk.Label(win, text=t("pair_opening"), style="Muted.TLabel")
+        status.grid(row=2, column=0, padx=PAD * 2, pady=(0, PAD))
+        # One line per device, kept while the window stays open for the next one.
         given = ttk.Label(win, text="", style="Success.TLabel", justify="left")
-        given.grid(row=3, column=0, sticky="w", padx=PAD, pady=(0, PAD))
-        state["given"] = []
-        # Why the last caller did not get the key. Its own line, because the one above it is
-        # rewritten every second by the countdown, and because "a device with a different version
-        # tried" and "somebody is guessing codes" are two different pieces of news that deserve to
-        # be told apart rather than surfaced only once, silently, when the fifth failure closes the
-        # window.
-        trouble = ttk.Label(win, text="", style="Warning.TLabel", wraplength=380, justify="left")
-        trouble.grid(row=4, column=0, sticky="w", padx=PAD, pady=(0, PAD))
+        given.grid(row=3, column=0, sticky="w", padx=PAD * 2)
 
-        def finish(message, over=True):
-            state["over"] = over
+        def finish(message):
+            state["over"] = True
             if state["tick"] is not None:
                 win.after_cancel(state["tick"])
                 state["tick"] = None
@@ -1200,45 +1366,32 @@ class App:
                 win.after_cancel(state["tick"])
             win.destroy()
 
-        bar = ttk.Frame(win)
-        bar.grid(row=5, column=0, sticky="e", padx=PAD, pady=(0, PAD))
-        ttk.Button(bar, text="Close", command=close).pack(side="left")
+        self._buttons(win, 4, (t("pair_close"), close))
         win.protocol("WM_DELETE_WINDOW", close)
         self._centre(win)
         win.update()
 
-        # Callbacks arrive on the provider's own thread; `after(0, ...)` is what hands them to tk,
-        # which has exactly one and does not forgive being touched from another.
+        # Callbacks arrive on the provider's own thread; `after(0, ...)` hands them to tk, which has
+        # exactly one and does not forgive being touched from another.
         def gave(device):
-            # Appended, not replacing: the code is still valid and still on screen, so the window
-            # goes on serving whoever else walks up to it.
             state["given"].append(device)
-            given.config(text="\n".join("%s has the key" % d for d in state["given"]))
+            given.config(text="\n".join(t("pair_offer_gave", d) for d in state["given"]))
 
         def paired(device, _type):
             win.after(0, lambda: gave(device))
 
         def ask(device, kind):
-            """
-            The confirmation the key is held back for. Runs on the provider's thread; the dialog it
-            needs can only run on tk's, so it is posted there and this waits for the answer.
-
-            Knowing the code is not the same as being invited: a caller that guessed it, or the
-            neighbour's phone that happened to be pointed at this PC, gets as far as a device name
-            on screen. That is the whole change to the threat model, because the code stops being an
-            authorisation and goes back to being a channel key.
-            """
+            """Runs on the provider's thread; the question needs tk's, so it is posted there and
+            this waits for the answer, which is a refusal if nobody gives one in time."""
             answer = {"ok": False}
             done = threading.Event()
 
             def prompt():
                 try:
-                    answer["ok"] = messagebox.askokcancel(
-                        "Give the key to this device?",
-                        "“{}” ({}) has entered the code and is asking for this PC's key.\n\n"
-                        "If that is not a device you are setting up right now, choose Cancel: "
-                        "the key is everything, and anyone holding it can read what you copy."
-                        .format(device, kind), icon="warning", parent=win)
+                    answer["ok"] = self._confirm(win, t("pair_ask_give_title", device),
+                                                 t("pair_ask_detail", device, kind),
+                                                 t("pair_ask_yes"), t("pair_ask_refuse"),
+                                                 timeout=clipsync_pair.ASK_TIMEOUT)
                 finally:
                     done.set()
 
@@ -1246,274 +1399,186 @@ class App:
                 win.after(0, prompt)
             except tk.TclError:
                 return False            # the window has been closed: there is nobody to approve
-            # A caller must not be able to hold the key hostage while nobody is at the PC, so an
-            # unanswered prompt is a refusal. The dialog itself stays up, since tkinter has no way to
-            # take back a modal box, and an answer that arrives after this returns simply lands
-            # nowhere, by which time the socket is closed and the line below has said so.
-            if not done.wait(clipsync_pair.ASK_TIMEOUT):
+            if not done.wait(clipsync_pair.ASK_TIMEOUT + 1):
                 return False
             return answer["ok"]
 
-        # Keyed by clipsync_pair's ATTEMPT_* outcomes. Each one is a different thing to do next,
-        # which is the reason they are told apart at all.
-        trouble_text = {
-            clipsync_pair.ATTEMPT_CODE:
-                "Somebody entered a wrong code. After %d this window closes." % clipsync_pair.MAX_TRIES,
-            clipsync_pair.ATTEMPT_VERSION:
-                "A device with a different ClipSync version tried to pair; its code was right. "
-                "Update both ends to the same release.",
-            clipsync_pair.ATTEMPT_NETWORK:
-                "A device started pairing and its connection dropped. It can simply try again; "
-                "this did not count against the code.",
-            clipsync_pair.ATTEMPT_PROTOCOL:
-                "Something connected that did not speak ClipSync pairing.",
-            clipsync_pair.ATTEMPT_DECLINED:
-                "You refused a device. The key was not sent.",
-        }
-
-        def attempted(outcome, detail):
-            text = trouble_text.get(outcome, detail)
-            win.after(0, lambda: trouble.config(text=text))
+        def attempted(_outcome, _detail):
+            """Failed attempts are not reported one by one: the code stays valid for the next try,
+            and too many of them end the window, which `closed` does say."""
 
         def closed(burned):
             win.after(0, lambda: finish(
-                "Too many wrong codes, so the window was closed. Try again for a new code." if burned
-                else "Finished. Every device that took the key is connecting now."
-                if state["given"] else "Nobody joined before the code expired."))
+                t("pair_burned") if burned else t("pair_offer_over") if state["given"] else t("pair_expired")))
 
         # The field, if it holds a valid port, rather than the saved file: the user may be mid-edit,
         # and the range install.ps1 opened is keyed to whatever port they are about to apply.
         typed = self.port.get()
-        base = int(typed) if cfgmod.check_port(typed) is None else 47521
+        base = int(typed) if cfgmod.check_port(typed) is None else cfgmod.DEFAULTS["port"]
         try:
             p = clipsync_pair.Provider(psk, base, socket.gethostname().split(".")[0],
                                        ask, paired, closed, attempted)
         except Exception as e:                      # noqa: BLE001 - the message is the user's to read
-            finish("Could not open a pairing window: %s" % e)
+            finish(t("pair_cannot_open", e))
             return
         state["provider"] = p
-        # Real now, and no longer greyed.  format_code and not p.code: p.code is the nine digits the
-        # channel key was derived from, and the spaces are added here, for this label, only.
-        code_label.config(text=clipsync_pair.format_code(p.code), style="CodeReal.TLabel")
+        # format_code and not p.code: the spaces are for this label only; the channel key was
+        # derived from the bare digits.
+        code_label.config(text=clipsync_pair.format_code(p.code), style="TLabel")
 
         def tick():
             left = max(0.0, p.closes_at - time.monotonic())
             # Rounded UP and scheduled to the boundary: a truncating countdown skips a second on its
-            # very first tick (0.99 s of the window has gone, so it shows one fewer than the number
-            # the user just read), and a flat one-second interval drifts against the real deadline,
-            # so the last few seconds stop agreeing with the device at the other end of the code.
+            # first tick, and a flat one-second interval drifts against the real deadline.
             secs = int(left) + (1 if left % 1 else 0)
-            status.config(text="Waiting, %d s left" % secs)
+            status.config(text=t("pair_waiting_for", secs))
             if secs <= 0 or state["over"]:
                 return
             state["tick"] = win.after(int((left - (secs - 1)) * 1000), tick)
 
         tick()
 
-    def _centre(self, win):
-        """
-        Put a child window over the middle of this one.
+    # ------------------------------------------------------------------ dialogs
+    def _dialog(self, title):
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.transient(self.root)
+        win.resizable(False, False)
+        win.columnconfigure(0, weight=1)
+        _title_bar(win, _dark_mode())
+        return win
 
-        `transient` alone does not place it: it only ties the two together for stacking and the
-        taskbar, so a Toplevel lands wherever the window manager feels like, which on Windows is
-        the top-left of the desktop.  Which is nowhere near the window the user is looking at.
+    @staticmethod
+    def _buttons(win, row, *buttons):
+        """The dialog's buttons at its bottom right, the last one the accented default."""
+        bar = ttk.Frame(win)
+        bar.grid(row=row, column=0, sticky="e", padx=PAD * 2, pady=PAD * 2)
+        for i, (text, command) in enumerate(buttons):
+            last = i == len(buttons) - 1
+            ttk.Button(bar, text=text, command=command, style="Accent.TButton" if last else "TButton"
+                       ).pack(side="left", padx=(PAD if i else 0, 0))
 
-        update_idletasks first, because a window that has not been laid out reports 1x1 and would be
-        centred as though it were a point.
+    def _confirm(self, parent, title, body, yes, no, timeout=None) -> bool:
         """
+        A question with the two answers named for what they do, as Android's dialogs name them,
+        rather than OK and Cancel. `timeout`, in seconds, closes it unanswered, which is a no.
+        """
+        win = tk.Toplevel(parent)
+        win.title(title)
+        win.transient(parent)
+        win.resizable(False, False)
+        _title_bar(win, _dark_mode())
+        out = {"yes": False}
+
+        def answer(value):
+            out["yes"] = value
+            win.destroy()
+
+        ttk.Label(win, text=body, wraplength=380, justify="left").grid(
+            row=0, column=0, sticky="w", padx=PAD * 2, pady=(PAD * 2, 0))
+        self._buttons(win, 1, (no, lambda: answer(False)), (yes, lambda: answer(True)))
+        if timeout:
+            win.after(int(timeout * 1000), lambda: win.winfo_exists() and win.destroy())
+        self._show_modal(win, None, parent)
+        return out["yes"]
+
+    def _show_modal(self, win, focus, parent=None):
+        # Placed, then made modal, then waited on, in that order: grab_set() before the window has
+        # been laid out takes the pointer to wherever it currently is, which with no placement is
+        # the corner of the desktop.
+        self._centre(win, parent)
+        win.grab_set()
+        if focus is not None:
+            focus.focus_set()
+        self.root.wait_window(win)
+
+    def _centre(self, win, parent=None):
+        """
+        Put a child window over the middle of its parent. `transient` alone does not place it, and
+        Windows would put it at the top-left of the desktop. update_idletasks first, because a window
+        that has not been laid out reports 1x1 and would be centred as though it were a point.
+        """
+        parent = parent or self.root
         win.update_idletasks()
         w, h = win.winfo_width(), win.winfo_height()
-        x = self.root.winfo_rootx() + (self.root.winfo_width() - w) // 2
-        y = self.root.winfo_rooty() + (self.root.winfo_height() - h) // 3   # a third: above centre reads better
+        x = parent.winfo_rootx() + (parent.winfo_width() - w) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - h) // 3   # a third: above centre reads better
         win.geometry("+%d+%d" % (max(0, x), max(0, y)))
 
-    def _choose(self, found):
-        """Which device, when more than one is offering. Returns (None, None, None) if cancelled."""
-        win = tk.Toplevel(self.root)
-        win.title("Pair with which device?")
-        win.transient(self.root)
-        picked = {"i": None}
-        ttk.Label(win, text="Found these. Pick the one showing a code.").grid(
-            row=0, column=0, sticky="w", padx=PAD, pady=(PAD, 0))
-        # ttk has no listbox. A single-column Treeview with the tree column as the only column
-        # ("show='tree'") serves the same purpose: one row per device, one selectable at a time,
-        # drawn in the theme's own selection colour.
-        box = ttk.Treeview(win, columns=(), show="tree", height=min(6, len(found)),
-                           selectmode="browse")
-        box.column("#0", width=320, stretch=True)
-        for i, (name, _, _) in enumerate(found):
-            box.insert("", "end", iid=str(i), text=name)
-        if found:
-            box.selection_set("0")
-            box.focus("0")
-        box.grid(row=1, column=0, sticky="ew", padx=PAD, pady=PAD)
 
-        def ok():
-            sel = box.selection()
-            picked["i"] = int(sel[0]) if sel else None
-            win.destroy()
+def _flat_tree_style(widget) -> str:
+    """A Treeview style for a flat list: the theme's item layout without the expand indicator, which
+    Sun Valley draws on every row whether or not it has children."""
+    style = ttk.Style(widget)
 
-        bar = ttk.Frame(win)
-        bar.grid(row=2, column=0, sticky="e", padx=PAD, pady=(0, PAD))
-        ttk.Button(bar, text="Cancel", command=win.destroy).pack(side="left")
-        ttk.Button(bar, text="Continue", command=ok).pack(side="left", padx=(PAD, 0))
-        win.columnconfigure(0, weight=1)
-        # Placed, then made modal, then waited on, in that order.  grab_set() before the window has
-        # been laid out takes the pointer to wherever it currently is, which with no placement is the
-        # corner of the desktop.
-        self._centre(win)
-        win.grab_set()
-        box.focus_set()
-        self.root.wait_window(win)
-        return found[picked["i"]] if picked["i"] is not None else (None, None, None)
+    def strip(layout):
+        return [(name, {**opts, "children": strip(opts["children"])} if "children" in opts else opts)
+                for name, opts in layout if "indicator" not in name]
 
-    def _ask_code(self, name):
-        """
-        The digits, typed here.
-
-        Its own window rather than simpledialog, for one reason: the count has to be exact. The code
-        is the whole authentication, and a field that accepts one digit short and fails at the
-        handshake would spend one of the provider's five attempts on a typo this could have caught.
-
-        The length comes from clipsync_pair rather than being written out here, because it is a
-        protocol constant shared with Pairing.java: a window that asks for eight digits while the
-        provider generates nine is a pairing that cannot succeed and says "wrong code" about it.
-        (That is not hypothetical; the count has been six, then nine, then eight, and is nine
-        again.)
-
-        The count is of DIGITS.  The other device shows the code grouped, as "123 456 789", so what
-        gets typed in here usually has two spaces in it, and `ok` takes every space back out before
-        it counts or returns anything.  Nothing downstream of this window ever sees the grouping:
-        clipsync_pair.join refuses a code that is not exactly nine ASCII digits, on purpose.
-        """
-        digits = _code_digits()
-        win = tk.Toplevel(self.root)
-        win.title("Enter the code")
-        win.transient(self.root)
-        out = {"code": None}
-        ttk.Label(win, wraplength=360,
-                  text="Enter the %d-digit code shown on %s" % (digits, name)).grid(
-            row=0, column=0, columnspan=2, sticky="w", padx=PAD, pady=(PAD, 0))
-        var = tk.StringVar()
-        # Wide enough for the grouped form the user is looking at (digits + 2 spaces) and then some,
-        # not for the bare digits: a field that visibly runs out halfway through reads as a field
-        # that is refusing the thing being typed into it.
-        entry = ttk.Entry(win, textvariable=var, width=digits + 6, font=("Consolas", 16))
-        entry.grid(row=1, column=0, columnspan=2, sticky="w", padx=PAD, pady=PAD)
-        entry.focus_set()
-        note = ttk.Label(win, style="Error.TLabel", text="")
-        note.grid(row=2, column=0, columnspan=2, sticky="w", padx=PAD)
-
-        def ok():
-            # Every space dropped rather than refused: the other device SHOWS the code as
-            # "123 456 789", so the grouped form is the form the user is copying, and refusing it
-            # would be refusing what we told them to type.  All
-            # whitespace, not just U+0020, because a code pasted out of a chat message can arrive with
-            # a newline or a non-breaking space on it.
-            #
-            # What leaves this function is the nine digits.  The grouping never goes any further:
-            # clipsync_pair.channel_key would derive a different key from the spaced string and the
-            # only symptom would be "wrong code" for a code that was right.
-            code = re.sub(r"\s+", "", var.get())
-            if not re.fullmatch(r"\d{%d}" % digits, code):
-                note.config(text="%d digits" % digits)
-                return
-            out["code"] = code
-            win.destroy()
-
-        bar = ttk.Frame(win)
-        bar.grid(row=3, column=0, columnspan=2, sticky="e", padx=PAD, pady=PAD)
-        ttk.Button(bar, text="Cancel", command=win.destroy).pack(side="left")
-        ttk.Button(bar, text="Pair", command=ok).pack(side="left", padx=(PAD, 0))
-        win.bind("<Return>", lambda _e: ok())
-        self._centre(win)
-        win.grab_set()
-        entry.focus_set()
-        self.root.wait_window(win)
-        return out["code"]
-
-    def apply(self):
-        if not self.revalidate():
-            return
-        # Read before the write, because after it there is nothing left to compare against: the
-        # firewall rules name the OLD port and that name is the only handle on them.
-        old_port = self._saved_port()
-        try:
-            # collect() returns only the fields this window owns, which is exactly what
-            # write_config expects: it merges its argument over the file rather than replacing it,
-            # so the key rotation state this form cannot show is preserved by the function itself,
-            # not by this call site remembering to carry it along.
-            cfgmod.write_config(self.collect())
-        except (OSError, ValueError) as e:
-            # ValueError as well as OSError: write_config reads the existing file before writing, so
-            # a config.json that is not valid JSON stops the save rather than being silently replaced
-            # by whatever this window happens to be showing. That is the right way round, since the
-            # file holds a PSK and a rotation state this form cannot reconstruct, but it has to arrive
-            # as a dialog rather than as a traceback nobody sees under pythonw.
-            messagebox.showerror("Could not save", str(e), parent=self.root)
-            return
-        acl = protect_config()
-
-        new_port = _int(self.port.get())
-        if old_port is not None and isinstance(new_port, int) and new_port != old_port:
-            problem = move_firewall(old_port, new_port)
-            if problem:
-                messagebox.showwarning(
-                    "The firewall still allows the old port",
-                    "The port was changed from {} to {}, but the inbound rules could not be "
-                    "moved:\n\n{}\n\nDevices on this LAN and on the internet will not reach this PC "
-                    "until they are. Run install.ps1, which asks for administrator rights and "
-                    "rebuilds the rules from config.json.".format(old_port, new_port, problem),
-                    parent=self.root)
-        try:
-            note = restart_service()
-        except Exception as e:                      # noqa: BLE001 - the save already succeeded
-            messagebox.showwarning(
-                "Saved, but not restarted",
-                "config.json was written. Restarting the service failed:\n\n{}\n\nIt will pick the "
-                "new settings up at the next logon.".format(e), parent=self.root)
-            self.status.configure(text="Saved. Restart failed.")
-            return
-        # The ACL is reported here and not in a dialog: it is the difference between a key only this
-        # account can read and one every account can, which is worth a line and is not worth an OK
-        # button in front of a save that worked.
-        self.status.configure(text="Saved. " + note + ("" if not acl else " Key file not locked down: " + acl))
-
-    def _saved_port(self):
-        """The port in the file on disk, or None if it cannot be read, which is not an error here:
-        a first Apply has no old port, and nothing that follows from one applies."""
-        try:
-            value = cfgmod.read_config().get("port")
-            return int(str(value).strip())
-        except (ValueError, TypeError, OSError, AttributeError):
-            return None
+    style.layout("Flat.Treeview.Item", strip(style.layout("Treeview.Item")))
+    # The theme fixes its row height from the body font as the theme loads, before _apply_theme
+    # scales that font for the display, so the rows are measured again here.
+    font = tkfont.nametofont("SunValleyBodyFont", widget)
+    style.configure("Flat.Treeview", rowheight=font.metrics("linespace") + PAD * 2)
+    return "Flat.Treeview"
 
 
-# The greyed digits shown where a pairing code will appear, sliced to CODE_DIGITS at the point of
-# use. Kept in step with pair_code_placeholder in the Android strings.xml, because it is the same
-# screen in the same state, and two different placeholders would read as two different states.
-# Digits and not dashes for the reason given at the label itself: a dash and a digit do not draw to
-# the same height.
-PLACEHOLDER_CODE = "1145141919810"
-
-
-def _code_digits() -> int:
+def _new_key_clock(psk: str) -> dict:
     """
-    How many digits a pairing code has, from the module that also generates and derives from them.
-
-    No fallback value: every caller is inside a pairing flow that already imported clipsync_pair, so
-    the import cannot fail here, and a hardcoded default is exactly the second copy of a protocol
-    constant that this window exists to avoid having.
+    The rotation fields to write alongside `psk`. A key typed, generated or paired here is a NEW key,
+    so its clock starts now; without this, a fresh key written over an old activation time would be
+    pre-retired within minutes. Empty when the key is the one already saved.
     """
-    from clipsync_pair import CODE_DIGITS
-    return CODE_DIGITS
-
-
-def _hostname() -> str:
     try:
-        return socket.gethostname()
-    except OSError:
-        return "this PC"
+        old = str(cfgmod.read_config().get("psk", "")).strip().lower()
+    except (ValueError, OSError):
+        old = ""
+    if psk == old:
+        return {}
+    return {"psk_since": int(time.time() * 1000), "psk_next": "", "psk_old": [], "psk_retire": 0,
+            "psk_agreed": 0}
+
+
+def _pair_failure(error) -> str:
+    """clipsync_pair's failures in the words the Android app uses for the same outcomes."""
+    text = str(error)
+    if text.startswith("wrong code"):
+        return t("pair_wrong_code")
+    if text.startswith("could not reach"):
+        return t("pair_unreachable")
+    return t("pair_cannot_open", text)
+
+
+# clipsync_config's checks speak the service's log language. These turn each into the sentence the
+# Android app shows for the same problem; anything not listed passes through unchanged.
+_PROBLEMS = [
+    (r"required", lambda m, u: t("problem_required")),
+    (r"must be a whole number", lambda m, u: t("problem_whole_number")),
+    (r"must be between (\d+) and (\d+)\b.*",
+     lambda m, u: t("problem_range", int(m.group(1)) // u, int(m.group(2)) // u)),
+    (r"must be 64 hex characters \((\d+) given\)",
+     lambda m, u: t("problem_psk_length", m.group(1)) if m.group(1) != "64" else t("problem_psk_hex")),
+    (r"just the host or address, without http://", lambda m, u: t("problem_scheme")),
+    (r"an interface name means nothing on another device", lambda m, u: t("problem_interface")),
+    (r"the port has its own field", lambda m, u: t("problem_port_in_address")),
+    (r"too long for a host name", lambda m, u: t("problem_host_too_long")),
+    (r"not a valid host name", lambda m, u: t("problem_bad_host")),
+    (r"cannot contain (.+)", lambda m, u: t("problem_path_chars", m.group(1))),
+    (r"not a valid path", lambda m, u: t("problem_path_invalid")),
+]
+
+
+def _problem(problem, unit: int = 1):
+    """`problem` from clipsync_config in the window's words, with a byte range re-expressed in the
+    unit its field is typed in, since a byte count under a box labelled MB names numbers the user
+    cannot see."""
+    if problem is None:
+        return None
+    for pattern, render in _PROBLEMS:
+        match = re.fullmatch(pattern, problem)
+        if match:
+            return render(match, unit)
+    return problem
 
 
 def _int(value):
@@ -1543,7 +1608,7 @@ def _to_unit(value: str, unit: int) -> str:
 
 def _from_unit(value: str, unit: int) -> str:
     """Back to bytes. Anything unparseable is passed through untouched so that check_range is the
-    one that reports it, in its own words."""
+    one that reports it."""
     s = str(value).strip()
     try:
         return str(int(round(float(s) * unit)))
@@ -1551,28 +1616,65 @@ def _from_unit(value: str, unit: int) -> str:
         return s
 
 
-def _in_unit(problem, key):
-    """Re-express a byte range in the unit its field is typed in, so "must be 1048576-4294967296
-    bytes" under a box labelled MB becomes "must be 1-4096 MB"."""
-    units = {"max_bytes": (1024, "KB"), "max_file_bytes": (1024 * 1024, "MB"),
-             "max_file_bytes_local": (1024 * 1024, "MB")}
-    if problem is None or key not in units:
-        return problem
-    unit, name = units[key]
-    match = re.fullmatch(r"must be (\d+)-(\d+) bytes", problem)
-    if not match:
-        return problem
-    return "must be {}-{} {}".format(int(match.group(1)) // unit, int(match.group(2)) // unit, name)
+def _place(root, page_width, scrollbar):
+    """
+    Size the window to fit the page beside its scrollbar, and centre it in the work area of the monitor the
+    pointer is on, which is the screen the user just double-clicked on. Left to itself, Windows
+    puts a new window wherever its cascade happens to be.
+    """
+    scale = root.winfo_fpixels("1i") / 96
+    area = wt.RECT(0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
+    try:
+        user32 = ctypes.windll.user32
+        point = wt.POINT()
+        user32.GetCursorPos(ctypes.byref(point))
+        user32.MonitorFromPoint.restype = ctypes.c_void_p
+        monitor = user32.MonitorFromPoint(point, 2)                 # MONITOR_DEFAULTTONEAREST
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT),
+                        ("dwFlags", wt.DWORD)]
+
+        info = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+        if user32.GetMonitorInfoW(ctypes.c_void_p(monitor), ctypes.byref(info)):
+            area = info.rcWork
+    except (AttributeError, OSError):
+        pass
+    width, height = area.right - area.left, area.bottom - area.top
+    # Tall enough for most of the form, and never taller than the screen once the title bar and
+    # the taskbar are accounted for.
+    root.update_idletasks()
+    w = min(page_width + scrollbar, width)
+    h = min(int(760 * scale), int(height * 0.9))
+    root.minsize(min(int(page_width * 0.7) + scrollbar, w), min(int(420 * scale), h))
+    root.geometry("%dx%d+%d+%d" % (w, h, area.left + (width - w) // 2, area.top + (height - h) // 2))
 
 
 def main():
+    # DPI-aware, so text is drawn at the display's resolution rather than stretched from 96 DPI and
+    # blurred; Tk then reports the real pixels per inch, which the scaling and _place both use.
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)              # PROCESS_SYSTEM_DPI_AWARE
+    except (AttributeError, OSError):
+        pass
     root = tk.Tk()
+    # Hidden until placed, so it never flashes up at the default position first.
+    root.withdraw()
     try:
         root.tk.call("tk", "scaling", root.winfo_fpixels("1i") / 72.0)
     except tk.TclError:
         pass
+    # default= puts the icon on every window created after this one too, so each dialog and the
+    # pairing window carry it. Beside this file both from source and in the package, where
+    # build.py copies it into app/.
+    try:
+        root.iconbitmap(default=os.path.join(os.path.dirname(os.path.realpath(__file__)), "clipsync.ico"))
+    except tk.TclError:
+        pass
     style = _apply_theme(root)
-    App(root, style)
+    app = App(root, style)
+    _place(root, app.page_width, app.scroll.winfo_reqwidth())
+    root.deiconify()
     root.mainloop()
 
 

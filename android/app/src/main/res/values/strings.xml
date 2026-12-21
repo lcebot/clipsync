@@ -103,6 +103,7 @@
     <string name="problem_required">Required</string>
     <string name="problem_whole_number">Enter a whole number</string>
     <string name="problem_range">Enter a number from %1$d to %2$d</string>
+    <string name="problem_lan_below_internet">Can\'t be less than the File limit (%1$s)</string>
     <string name="problem_psk_length">Enter 64 hex digits (%1$d entered)</string>
     <string name="problem_psk_hex">Use only 0-9 and a-f</string>
     <string name="problem_scheme">Enter just the host name or address, without http://</string>
@@ -297,6 +298,7 @@
     <string name="welcome_title" translatable="false">ClipSync</string>
     <string name="welcome_next">Get started</string>
     <string name="welcome_choose_title">Set up the key</string>
+    <string name="welcome_rotate_default">Key rotation is on by default; you can turn it off in Settings.</string>
     <string name="welcome_choose_body">Devices authenticate each other with a key. Pair with a device that has one to get its key, or create a new key and give it to other devices.</string>
     <!-- The escape hatch, and a neutral button rather than a peer of the other two: typing 64 hex
          characters is what pairing exists to avoid. -->
@@ -337,4 +339,38 @@
     <string name="pair_ask_give_title">Send the key to %1$s?</string>
     <string name="pair_ask_detail">%1$s (%2$s) entered the right code. If this device is unfamiliar, decline.</string>
     <string name="pair_ask_refuse">Decline</string>
+
+    <!-- The share sheet: "Copy to ClipSync" in the system's share and open-with lists. -->
+    <string name="share_label">Copy to ClipSync</string>
+    <plurals name="share_files">
+        <item quantity="one">%d file</item>
+        <item quantity="other">%d files</item>
+    </plurals>
+    <plurals name="share_copying_to">
+        <item quantity="one">copying to %d device</item>
+        <item quantity="other">copying to %d devices</item>
+    </plurals>
+    <!-- Two parts of one line, such as the file count and what is happening to the files. -->
+    <string name="share_line">%1$s, %2$s</string>
+    <string name="share_background">Copy in background</string>
+    <string name="share_cancel">Cancel</string>
+    <string name="share_close">Close</string>
+    <string name="share_over_title">Over the file size limit</string>
+    <string name="share_over_body">%1$s in total, and the limit in Settings is %2$s. You can lift the limit for this copy.</string>
+    <string name="share_anyway">Copy anyway</string>
+    <string name="share_some_title">Some devices are over the file size limit</string>
+    <string name="share_total">%1$s in total</string>
+    <string name="share_lan">LAN</string>
+    <string name="share_internet">Internet</string>
+    <string name="share_limit">Limit %1$s</string>
+    <string name="share_lan_only">Copy on LAN</string>
+    <string name="share_all">Copy to all devices</string>
+    <plurals name="share_copied">
+        <item quantity="one">Copied to %d device</item>
+        <item quantity="other">Copied to %d devices</item>
+    </plurals>
+    <string name="share_local_title">Added to this device\'s clipboard</string>
+    <string name="share_local_after">synced when other devices connect</string>
+    <string name="share_unreadable_title">Can\'t read a file</string>
+    <string name="share_unreadable_body">%1$s can\'t be read, so no files were copied</string>
 </resources>

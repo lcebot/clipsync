@@ -14,22 +14,37 @@ build
 local.properties
 *.apk
 
-# Python bytecode from running the Windows client in place.
+# Python bytecode and virtual environments from running the Windows client in place.
 __pycache__/
 *.pyc
+.venv/
+venv/
+
+# Windows build output. windows/build.py writes everything under windows/build/, which the build
+# pattern above covers; these catch a compiler or Nuitka run by hand from another folder.
+nuitka-crash-report.xml
+*.dist/
+*.onefile-build/
+windows/*.obj
+windows/*.res
+windows/*.exe
 
 # windows/app/config.json holds the PSK and is never committed, and no template is carried either:
 # the settings window opens on the defaults when the file is absent and writes a complete one on
 # Apply, so a committed copy could only leak a key.
 #
-# Run from source, clipsync_config.py resolves config.json, clipsync.log and a relative files_dir from
-# its own folder, app/. The packaged build keeps them beside ClipSync.exe instead, outside the repository.
+# Run from source, clipsync_config.py keeps config.json, clipsync.log and install-state.json in its
+# own folder, app/, and resolves a relative files_dir from there too. The packaged build keeps them in
+# data/ and received files at its top, outside the repository.
 windows/app/config.json
 windows/app/config.json.tmp
 windows/app/clipsync.log
 windows/app/clipsync.log.old
-windows/install-state.json
+windows/app/install-state.json
 windows/app/received/
 # Older installs may still keep received files one level up. They are clipboard history in the
 # clear, so they stay out of the repository too.
 windows/received/
+
+# Working notes and plans, kept locally and never committed.
+docs/

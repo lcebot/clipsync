@@ -98,7 +98,7 @@ class Config private constructor(p: Properties) {
         // constructor takes a Properties and a future caller could skip that. A null key would not
         // fail here; it would fail later, inside a handshake, as an obscure NPE on a worker thread.
         psk = Crypto.fromHex(pskHex) ?: throw IllegalArgumentException("psk: must be 64 hex characters")
-        rotate = bool(p.getProperty("psk_rotate", "false"))
+        rotate = bool(p.getProperty("psk_rotate", "true"))
         relayOptOut = bool(p.getProperty("relay_opt_out", "false"))
         keys = schedule(p)
         maxBytes = jtrim(p.getProperty("max_bytes")).toInt()
@@ -326,9 +326,10 @@ class Config private constructor(p: Properties) {
             p.setProperty("discovery", "true")    // works with no configuration at all
             p.setProperty("port", "47521")
             p.setProperty("psk", "")
-            // Key rotation. Off by default: it silently changes the one setting every device has to
-            // agree on, and a user who has not asked for that should not get it.
-            p.setProperty("psk_rotate", "false")
+            // Key rotation. On by default, so a key that leaks stops working within days without
+            // anyone having to remember to change it. Every Apply writes the switch, so a device
+            // whose settings were saved before keeps whatever it saved.
+            p.setProperty("psk_rotate", "true")
             p.setProperty("relay_opt_out", "false")
             // When the current key became active. Absent means "unknown", and unknown is read as NOW
             // rather than as the epoch, which is the conservative direction, because the alternative is

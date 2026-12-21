@@ -1,5 +1,5 @@
 # Reverts exactly what install.ps1 did, as recorded in install-state.json: the scheduled task and
-# the firewall rules it created, plus any ClipSync.exe from this folder still running.
+# the firewall rules it created, plus any app\ClipSync.exe from this folder still running.
 #
 # Config and log are left alone, and so is the folder itself: deleting it is all that is left to do.
 #
@@ -33,7 +33,8 @@ if (-not $isAdmin) {
 }
 
 $here      = $PSScriptRoot
-$stateFile = Join-Path $here 'install-state.json'
+$data      = Join-Path $here 'data'
+$stateFile = Join-Path $data 'install-state.json'
 
 if (-not (Test-Path $stateFile)) {
     # No record, so the names install.ps1 uses are reconstructed instead, from config.json, which
@@ -45,7 +46,7 @@ if (-not (Test-Path $stateFile)) {
     # A fallback path is the wrong place to be generous, because it runs precisely when there is no
     # record of what this installation owns.
     $port = 47521
-    $conf = Join-Path $here 'config.json'
+    $conf = Join-Path $data 'config.json'
     if (Test-Path $conf) {
         try {
             $p = (Get-Content $conf -Raw -Encoding UTF8 | ConvertFrom-Json).port
@@ -75,13 +76,13 @@ if ($state.task) {
     }
 }
 
-# --- any ClipSync.exe still running (started by hand, or a task whose stop did not take) -------
+# --- any app\ClipSync.exe still running (started by hand, or a task whose stop did not take) -------
 # Scoped to this folder by the full image path, so a second copy of ClipSync elsewhere on the PC is
 # not touched. The settings window goes too: it is the same executable, and it would only restart a
 # service this script has just removed. -eq rather than -like, because a folder name may hold
 # characters ([ ] ? *) that -like would read as a pattern; lowercased on both sides because Windows
 # paths are case-insensitive and the two need not agree on casing.
-$exe = (Join-Path $here 'ClipSync.exe').ToLower()
+$exe = (Join-Path $here 'app\ClipSync.exe').ToLower()
 $procs = Get-CimInstance Win32_Process |
          Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLower() -eq $exe }
 foreach ($p in $procs) {

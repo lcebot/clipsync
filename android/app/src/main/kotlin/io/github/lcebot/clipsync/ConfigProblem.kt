@@ -73,6 +73,15 @@ sealed interface ConfigProblem {
     data object NotDownloadOrDocuments : ConfigProblem {
         override fun toString() = "must be under Download/ or Documents/"
     }
+
+    /**
+     * The LAN limit is below the internet one. A device on the LAN is never the one a copy is too
+     * large for while a device over the internet takes it, and the share sheet's "Copy on LAN"
+     * relies on that.
+     */
+    data class BelowFileLimit(val mb: Long) : ConfigProblem {
+        override fun toString() = "can't be less than the File limit ($mb MB)"
+    }
 }
 
 /**

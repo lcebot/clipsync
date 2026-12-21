@@ -215,7 +215,10 @@ T_PEERS = 20
 # 5: this end declares `data_out=true` and opens data connections of its own.  A version-4 peer
 # would read the declaration correctly, so this alone would not need a bump; the sha rule above is
 # why the version moves, and the two ship together.
-PROTOCOL_VERSION = 5
+# 6: a clip may be a group of files. Each member is offered with `bundle`, `index`, `count` and
+# `total`, and any offer may carry `limit_waived`. A version-5 peer would take every member for a
+# clip of its own, so each would replace the one before on its clipboard; refusing it is better.
+PROTOCOL_VERSION = 6
 READ_TIMEOUT = 90          # seconds without any frame before the client is dropped
 # Until a peer has authenticated one frame, everything it says is an unauthenticated stranger's
 # claim, including the length prefix.  A HELLO is a dozen short JSON fields, so this is several

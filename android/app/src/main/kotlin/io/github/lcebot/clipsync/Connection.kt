@@ -142,8 +142,13 @@ class Connection : AutoCloseable {
          * clip containing a Windows line ending would be dropped as corrupt, silently from the user's
          * side. The two ends ship together, so a refused handshake with a plain message is the cheapest
          * way for a mismatched pair to say so.
+         *
+         * 6: a clip may be a group of files. Each member is offered with `bundle`, `index`,
+         * `count` and `total`, and any offer may carry `limit_waived`. A version-5 peer would take
+         * every member for a clip of its own, so each would replace the one before on its clipboard;
+         * refusing it is better.
          */
-        const val PROTOCOL_VERSION = 5
+        const val PROTOCOL_VERSION = 6
 
         /** Chunk size (CHUNK frames carry u32 index ‖ bytes); also the largest frame anyone buffers. */
         const val CHUNK = 512 * 1024

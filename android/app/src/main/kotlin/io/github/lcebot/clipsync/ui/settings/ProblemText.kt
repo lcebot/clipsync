@@ -29,4 +29,5 @@ fun problemText(problem: ConfigProblem): String = when (problem) {
     is ConfigProblem.NotInternalStorage -> stringResource(R.string.problem_internal_storage, problem.root)
     ConfigProblem.NotAFolder -> stringResource(R.string.problem_not_folder)
     ConfigProblem.NotDownloadOrDocuments -> stringResource(R.string.problem_download_documents)
+    is ConfigProblem.BelowFileLimit -> stringResource(R.string.problem_lan_below_internet, "${problem.mb} MB")
 }

@@ -47,6 +47,7 @@
     <string name="problem_required">必填</string>
     <string name="problem_whole_number">请输入整数</string>
     <string name="problem_range">请输入 %1$d 至 %2$d 之间的数</string>
+    <string name="problem_lan_below_internet">不能小于文件上限（%1$s）</string>
     <string name="problem_psk_length">请输入 64 位十六进制数（已输入 %1$d 位）</string>
     <string name="problem_psk_hex">只能包含 0-9 和 a-f</string>
     <string name="problem_scheme">只需输入主机名或地址，不带 http://</string>
@@ -109,9 +110,9 @@
     <string name="pair_other_version">不兼容另一设备上的 ClipSync 版本</string>
     <string name="pair_not_offering">另一设备未开放配对</string>
     <string name="pair_join_title">与已有设备配对</string>
-    <string name="pair_join_body">在另一台设备上点击“配对新设备”</string>
+    <string name="pair_join_body">在另一个设备上点击“配对新设备”</string>
     <string name="pair_searching">正在查找配对服务</string>
-    <string name="pair_none_found">未发现配对服务。请检查另一设备是否成功发起了配对，并确保两台设备连接到同一 Wi-Fi。</string>
+    <string name="pair_none_found">未发现配对服务。请检查另一设备是否成功发起了配对，并确保两个设备连接到同一 Wi-Fi。</string>
     <string name="pair_search_again">重新查找</string>
     <string name="pair_pick">选择目标设备</string>
     <string name="pair_enter_code">输入 %1$s 上显示的配对码</string>
@@ -127,6 +128,7 @@
     <string name="pair_ask_yes">发送</string>
     <string name="welcome_next">开始</string>
     <string name="welcome_choose_title">设置密钥</string>
+    <string name="welcome_rotate_default">密钥默认自动轮换，可在设置中关闭</string>
     <string name="welcome_choose_body">设备间通过密钥互相认证。可以与已有设备配对并获取对方的密钥，也可以生成新密钥后提供给其他设备。</string>
     <string name="first_run_manual">手动设置</string>
     <string name="pair_cannot_generate">无法保存新密钥</string>
@@ -142,11 +144,41 @@
     <string name="settings_lan_blocked">授予“附近设备”权限后，才能连接局域网内的设备</string>
     <string name="settings_psk_replace_body">其他设备仍在使用旧密钥，换上新密钥前将无法连接</string>
     <string name="settings_psk_rotate_body">每隔 48 小时，设备会自动生成一个新密钥并发送给其他设备，从而降低密钥泄露带来的风险。开启后，旧密钥在约一周内仍然有效，断线超过一周的设备则需要重新配对。</string>
-    <string name="welcome_summary">在一台设备上复制文本、图片或文件，即可在其他设备上粘贴</string>
+    <string name="welcome_summary">在一个设备上复制文本、图片或文件，即可在其他设备上粘贴</string>
     <string name="first_run_join_existing">配对并获取已有密钥</string>
     <string name="first_run_first_device">生成新密钥</string>
-    <string name="pair_offer_hint">在各台新设备的设置向导中选择“配对并获取已有密钥”，然后输入下方的配对码</string>
+    <string name="pair_offer_hint">在各个新设备的设置向导中选择“配对并获取已有密钥”，然后输入下方的配对码</string>
     <string name="pair_ask_give_title">向 %1$s 发送密钥？</string>
     <string name="pair_ask_detail">%1$s（%2$s）输入了正确的配对码。如果不认识此设备，请拒绝。</string>
     <string name="pair_ask_refuse">拒绝</string>
+
+    <!-- 分享面板：系统分享与打开方式列表中的“复制到 ClipSync”。 -->
+    <string name="share_label">复制到 ClipSync</string>
+    <plurals name="share_files">
+        <item quantity="other">共 %d 个文件</item>
+    </plurals>
+    <plurals name="share_copying_to">
+        <item quantity="other">正在复制到 %d 个设备</item>
+    </plurals>
+    <string name="share_line">%1$s，%2$s</string>
+    <string name="share_background">后台复制</string>
+    <string name="share_cancel">取消</string>
+    <string name="share_close">关闭</string>
+    <string name="share_over_title">超过文件传输大小上限</string>
+    <string name="share_over_body">共 %1$s，设置的传输上限为 %2$s。可选择本次临时解除传输上限。</string>
+    <string name="share_anyway">仍然复制</string>
+    <string name="share_some_title">部分设备超过文件传输大小上限</string>
+    <string name="share_total">共 %1$s</string>
+    <string name="share_lan">局域网</string>
+    <string name="share_internet">互联网</string>
+    <string name="share_limit">上限 %1$s</string>
+    <string name="share_lan_only">局域网内复制</string>
+    <string name="share_all">全部设备复制</string>
+    <plurals name="share_copied">
+        <item quantity="other">已复制到 %d 个设备</item>
+    </plurals>
+    <string name="share_local_title">已加入本地剪贴板</string>
+    <string name="share_local_after">其他设备连接后将自动同步</string>
+    <string name="share_unreadable_title">无法读取文件</string>
+    <string name="share_unreadable_body">%1$s 无法读取，所有文件均未复制</string>
 </resources>

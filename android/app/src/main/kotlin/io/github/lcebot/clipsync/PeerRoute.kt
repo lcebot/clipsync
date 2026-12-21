@@ -11,10 +11,10 @@ import org.json.JSONObject
  * any business doing; every one of those would be one careless line away. This type narrows the
  * surface to exactly the two things a transfer is allowed to do.
  *
- * **Three methods, and no fields of its own.** The two callers that need to know a peer's
+ * **Four methods, and no fields of its own.** The two callers that need to know a peer's
  * label, address, or how the link came up (`FileExchange`, `SyncService`) hold the
  * control connection already and ask it directly; a transfer itself only ever needs to open a
- * stream, say one thing out of band, and be recognised. Keeping no snapshot of the peer's state
+ * stream, say one thing out of band, be recognised, and name its peer. Keeping no snapshot of the peer's state
  * here avoids a second copy of it that could drift from the connection's own.
  *
  * **What it is not.** It is not a value type, and the one thing stopping it is
@@ -38,6 +38,11 @@ internal class PeerRoute private constructor(c: Connection) {
      */
     internal fun carriedBy(c: Connection): Boolean {
         return control === c
+    }
+
+    /** The peer's node id, for counting what it has been sent. */
+    internal fun peerId(): String? {
+        return control.peerId
     }
 
     /** One data connection to this peer, for one stripe of one file. */

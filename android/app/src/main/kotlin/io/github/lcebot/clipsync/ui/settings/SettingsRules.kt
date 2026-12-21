@@ -89,7 +89,7 @@ object SettingsRules {
             ownAddresses = Config.peerList(p.getProperty("own_addresses", "")),
             port = p.getProperty("port", DEFAULT_PORT),
             psk = p.getProperty("psk", ""),
-            pskRotate = bool(p.getProperty("psk_rotate", "false")),
+            pskRotate = bool(p.getProperty("psk_rotate", "true")),
             relayOptOut = bool(p.getProperty("relay_opt_out", "false")),
             textKb = (longOf(p, "max_bytes", 1_048_576) / 1024).toString(),
             fileMb = (longOf(p, "max_file_bytes", 10_485_760) / MIB).toString(),
@@ -149,7 +149,7 @@ object SettingsRules {
             psk = Config.checkPsk(v.psk),
             textKb = Config.checkRange(v.textKb, 1, 65_536, "KB"),
             fileMb = Config.checkRange(v.fileMb, 1, 4096, "MB"),
-            fileMbLocal = Config.checkRange(v.fileMbLocal, 1, 4096, "MB"),
+            fileMbLocal = Config.checkRange(v.fileMbLocal, 1, 4096, "MB") ?: lanBelowInternet(v),
             path = Config.checkPath(v.path),
             keepHours = checkOptionalLimit(v.keepHours, 8760, "h"),
             keepMb = checkOptionalLimit(v.keepMb, 1024L * 1024L, "MB"),
@@ -157,6 +157,14 @@ object SettingsRules {
             ownAddresses = own,
             noPath = !v.discovery && !v.direct,
         )
+    }
+
+    /** The LAN limit under the internet one, once both are numbers in range. */
+    private fun lanBelowInternet(v: SettingsValues): ConfigProblem? {
+        if (Config.checkRange(v.fileMb, 1, 4096, "MB") != null) return null
+        val internet = v.fileMb.trim { it <= ' ' }.toLong()
+        val lan = v.fileMbLocal.trim { it <= ' ' }.toLong()
+        return if (lan < internet) ConfigProblem.BelowFileLimit(internet) else null
     }
 
     /**

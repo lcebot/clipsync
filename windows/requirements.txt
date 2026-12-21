@@ -1,5 +1,5 @@
-# What build.py needs: Nuitka, and the packages the program carries inside it. Nuitka is taken at
-# its latest release, since it follows new Python versions closely; zeroconf is pinned, so a release
-# build carries the version that was tested.
+# What build.py needs: Nuitka, and the packages the program carries inside it. All at their latest
+# release, for local builds and CI alike.
 nuitka
-zeroconf==0.154.1
+zeroconf
+sv-ttk

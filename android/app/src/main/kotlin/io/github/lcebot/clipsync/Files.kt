@@ -86,7 +86,12 @@ object Files {
         }
     }
 
-    /** A file we can send: where it is, what it is called, and its size + SHA-256. */
+    /**
+     * A file we can send: where it is, what it is called, and its size + SHA-256.
+     *
+     * [limitWaived] is the user lifting the size limits for this one clip, from the share sheet. It
+     * goes out in the OFFER, so the receiver takes the file past its own limit too.
+     */
     class Ref internal constructor(
         val uri: Uri,
         val name: String,
@@ -94,9 +99,111 @@ object Files {
         val size: Long,
         val sha256: String,
     ) {
+        @Volatile var limitWaived: Boolean = false
+
         override fun toString(): String {
             return "$mime $name $size bytes"
         }
+    }
+
+    /**
+     * Two or more files copied together: one clip. Each member still moves as a file of its own,
+     * by its own hash, and the group goes onto a clipboard only once every member is there.
+     *
+     * [sha256] is [groupId] over the members, the clip's identity wherever a clip hash is used.
+     */
+    class Group internal constructor(val members: List<Ref>, val limitWaived: Boolean) {
+        val sha256: String = groupId(members.map { it.sha256 })
+        val size: Long = members.sumOf { it.size }
+        val name: String get() = members[0].name
+
+        override fun toString(): String {
+            return members.size.toString() + " files, " + name + " first, " + size + " bytes"
+        }
+    }
+
+    /**
+     * The identity of a group: SHA-256 over the members' own SHA-256 hex digests, in order, joined
+     * by newlines. Content only, never names, because a receiver may save a member under another
+     * name and must still recognise the group when it reads its own clipboard back. The PC's
+     * `group_id` computes exactly the same.
+     */
+    fun groupId(shas: List<String>): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        return hex(md.digest(shas.joinToString("\n").toByteArray(StandardCharsets.US_ASCII)))
+    }
+
+    /**
+     * Copy a shared file into `relativePath` as a file of our own, hashing it on the way.
+     *
+     * A share grants read access to the activity that received it, and only for as long as that
+     * activity lives, while a transfer may be resumed hours later from the service. So the bytes are
+     * copied first, under the same folder received files go to, and everything after reads the copy.
+     *
+     * @param onBytes called with each block copied, for the share sheet's progress
+     */
+    @Throws(Exception::class)
+    fun importShared(ctx: Context, relativePath: String, src: Uri, name: String, mime: String,
+                     onBytes: (Int) -> Unit): Ref {
+        val v = ContentValues()
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+        v.put(MediaStore.MediaColumns.MIME_TYPE, mime)
+        v.put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+        v.put(MediaStore.MediaColumns.IS_PENDING, 1)
+        val coll = if (relativePath.startsWith("Download"))
+            MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        else MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val r = ctx.contentResolver
+        val dst = r.insert(coll, v) ?: throw IOException("MediaStore insert failed")
+        try {
+            val md = MessageDigest.getInstance("SHA-256")
+            var total = 0L
+            open(ctx, src).use { inp ->
+                (r.openOutputStream(dst) ?: throw IOException("cannot open $dst")).use { out ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        md.update(buf, 0, n)
+                        total += n
+                        onBytes(n)
+                    }
+                }
+            }
+            val done = ContentValues()
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            r.update(dst, done, null, null)
+            return Ref(dst, name, mime, total, hex(md.digest()))
+        } catch (e: Exception) {
+            try { r.delete(dst, null, null) } catch (ignored: Exception) {}
+            throw e
+        }
+    }
+
+    /** The name and declared size of a shared URI, without reading it. Size -1 when unknown. */
+    fun describe(ctx: Context, uri: Uri): Pair<String, Long> {
+        var name: String? = null
+        var size = -1L
+        try {
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                .use { c ->
+                    if (c != null && c.moveToFirst()) {
+                        val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val si = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni)
+                        if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
+                    }
+                }
+        } catch (ignored: Exception) {
+        }
+        val n = name
+        return Pair(File(if (n.isNullOrEmpty()) (uri.lastPathSegment ?: "clip") else n).name, size)
+    }
+
+    /** The MIME type to record for a shared file. */
+    fun mimeOf(ctx: Context, uri: Uri, name: String): String {
+        return mimeFor(try { ctx.contentResolver.getType(uri) } catch (e: Exception) { null }, name)
     }
 
     /** Describe and hash a clip URI. Null (and a log line) if unreadable or over `maxBytes`. */

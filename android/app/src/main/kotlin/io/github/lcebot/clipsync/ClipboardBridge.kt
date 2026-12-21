@@ -52,6 +52,17 @@ internal class ClipboardBridge internal constructor(
     private val host: Host,
 ) {
 
+    /**
+     * Files the share sheet has just put on the clipboard, already copied and hashed, and whether
+     * the user lifted the size limits for them.
+     *
+     * @param clip the clip as the clipboard holds it, read back so it carries the system's stamp
+     */
+    internal class Shared(val refs: List<Files.Ref>, val waived: Boolean, val clip: ClipData) {
+        /** Taken by the first of the clip's deliveries to reach [handleClip]. */
+        val taken = java.util.concurrent.atomic.AtomicBoolean(false)
+    }
+
     /** What the clipboard needs from the device. Everything shared stays on the far side of this. */
     internal interface Host {
         fun config(): Config
@@ -62,20 +73,26 @@ internal class ClipboardBridge internal constructor(
         /** Direct ∪ indirect peer ids: the `to` set a CLIP frame carries. */
         fun knownPeerIds(): Set<String>
 
-        /** Put one clip on one link: text as a CLIP frame, a file as an OFFER. */
+        /** Put one clip on one link: text as a CLIP frame, a file or a group as OFFERs. */
         fun sendClip(l: Link, clip: Any)
 
         /**
          * A newer clip has just been captured: stop any transfer it supersedes and withdraw the
-         * offers that are now about stale content. `except` is the new clip's own hash.
+         * offers that are now about stale content. `except` is the new clip's own file hashes.
          */
-        fun supersede(except: String)
+        fun supersede(except: Set<String>)
 
         /** Notify the dialler gate and hand the new clip to every live link. */
         fun wake()
 
         /** The file-size limit in force on one link, for the diagnosis in [reportStalePending]. */
         fun limitOn(c: Connection): Long
+
+        /**
+         * Files the share sheet copied into the received files folder: kept and aged out like
+         * received files, and servable from there once their offer is gone.
+         */
+        fun keepShared(refs: List<Files.Ref>)
     }
 
     // ------------------------------------------------------------------ echo suppression
@@ -127,6 +144,13 @@ internal class ClipboardBridge internal constructor(
         }
     }
 
+    /** Is this content what the device holds now, or our own coming back? */
+    internal fun holds(sha: String): Boolean {
+        synchronized(lock) {
+            return sha == clipSha || wasSentByUs(sha) || sha == lastRemoteHash
+        }
+    }
+
     /**
      * A file a peer offered turned out to be one we already hold. Record where it is, so the next
      * OFFER of it is recognised as an echo without touching the cache.
@@ -168,6 +192,15 @@ internal class ClipboardBridge internal constructor(
      */
     @Volatile private var clipText: String? = null
     @Volatile private var clipFile: Files.Ref? = null
+    @Volatile private var clipGroup: Files.Group? = null
+
+    /** The file hashes of the current clip, which retention must not delete. */
+    internal fun currentShas(): Set<String> {
+        val g = clipGroup
+        if (g != null) return g.members.mapTo(HashSet()) { it.sha256 }
+        val f = clipFile ?: return emptySet()
+        return setOf(f.sha256)
+    }
 
     internal fun clipTs(): Long {
         return clipTs
@@ -279,7 +312,11 @@ internal class ClipboardBridge internal constructor(
         handleClip(cd, "listener")
     }
 
-    /** Common path for the in-app listener and for clips pushed by the system_server hook. */
+    /**
+     * Common path for the in-app listener, for clips pushed by the system_server hook, and for the
+     * share sheet. A clip the share sheet put on the clipboard is recognised by its files whichever
+     * of the three delivers it first, and keeps the user's answer about the limits.
+     */
     internal fun handleClip(cd: ClipData, source: String) {
         val cfg = host.config()
         try {
@@ -297,23 +334,44 @@ internal class ClipboardBridge internal constructor(
                     return
                 }
             }
-            // A clip can carry several items and each item text and/or a URI. Prefer the first
-            // item that is a readable file (image copied from gallery/browser, file from a file
-            // manager); otherwise the first non-empty text. A URI we cannot read is not sent as
-            // its "content://..." string, because that is useless on the PC.
+            // A clip can carry several items and each item text and/or a URI. Every item that is a
+            // readable file goes (images copied from a gallery, files from a file manager, files
+            // shared to us), as one clip; otherwise the first non-empty text. A URI we cannot read
+            // is not sent as its "content://..." string, because that is useless on the PC.
             var out: Any? = null
-            var i = 0
-            while (i < cd.itemCount && out == null) {
-                val uri: Uri? = cd.getItemAt(i).uri
-                i++
-                if (uri == null) continue
-                if (uri.toString() == lastRemoteUri) return       // our own clip, nothing to do
-                // hashed now with the widest limit; the link-specific limit is checked at OFFER time
-                val ref = Files.stat(ctx, uri, cfg.maxFileAny())
-                if (ref != null) out = ref
+            val uris = ArrayList<Uri>()
+            for (k in 0 until cd.itemCount) cd.getItemAt(k).uri?.let { uris.add(it) }
+            if (uris.any { it.toString() == lastRemoteUri }) return       // our own clip, nothing to do
+            val sh = shared
+            val isShare = sh != null && sh.refs.map { it.uri } == uris
+            if (isShare) {
+                // The listener, the hook and the sheet's own hand-off all deliver this clip, and
+                // the first is the one that counts; the clip the sheet holds may lack the system's
+                // stamp, so the stamp check above cannot be relied on to stop the others.
+                if (!sh!!.taken.compareAndSet(false, true)) {
+                    Logger.i("clip ($source): shared clip already handled, skipped")
+                    return
+                }
+                host.keepShared(sh.refs)
+            }
+            // All or nothing: over the larger limit no peer could take the whole clip, and a part of
+            // it is not what the user copied. Unless the user lifted the limits, which only the share
+            // sheet asks about, and whose files are already copied and hashed.
+            val waived = isShare && sh!!.waived
+            val refs: List<Files.Ref> = if (isShare) sh!!.refs else readFiles(uris, cfg.maxFileAny(), source)
+            if (refs.isNotEmpty()) {
+                // A share goes as a group even when it is one file. A group is fetched by every
+                // receiver straight from this device, never through a relay, so every byte the
+                // share sheet is waiting for passes through here and can be counted.
+                if (refs.size == 1 && !isShare) {
+                    refs[0].limitWaived = waived
+                    out = refs[0]
+                } else {
+                    out = Files.Group(refs, waived)
+                }
             }
             if (out == null) {
-                i = 0
+                var i = 0
                 while (i < cd.itemCount && out == null) {
                     val item = cd.getItemAt(i)
                     i++
@@ -337,7 +395,9 @@ internal class ClipboardBridge internal constructor(
             val h = hashOf(found)
             synchronized(lock) {
                 lastClipStamp = stamp
-                if (h == lastRemoteHash || wasSentByUs(h)) return   // echo / duplicate
+                // A share is asked for in so many words, so it goes out again even when it is
+                // content this device has already sent: a peer that still holds it answers HAVE.
+                if (!isShare && (h == lastRemoteHash || wasSentByUs(h))) return   // echo / duplicate
                 pendingLocal = found
                 // Unconditionally, even for content that was in the slot before: the user copying
                 // something is a deliberate new attempt and deserves the full window. Only the
@@ -352,12 +412,21 @@ internal class ClipboardBridge internal constructor(
                 clipSha = h
                 clipText = if (found is String) found else null
                 clipFile = if (found is Files.Ref) found else null
+                clipGroup = if (found is Files.Group) found else null
             }
-            Logger.i("clip ($source): " +
-                    (if (found is Files.Ref) found.toString() else "text " + (found as String).length + " chars"))
+            Logger.i("clip ($source): " + (if (found is String) "text " + found.length + " chars" else found.toString()))
             // copying something new while a file is still moving: stop that transfer first, and
             // withdraw the offers that are now about content nobody wants
-            host.supersede(h)
+            host.supersede(filesOf(found).mapTo(HashSet()) { it.sha256 })
+            CopyProgress.superseded(h)
+            if (isShare) {
+                CopyProgress.deliver(h, filesOf(found), recipients(found))
+                // A device this clip already went to is not sent it again, so it counts as there.
+                for (l in host.links()) {
+                    if (l.sentHash() != h) continue
+                    for (m in filesOf(found)) CopyProgress.settled(l.peerId(), m.sha256)
+                }
+            }
             host.wake()                                // send now (reconnect if needed)
         } catch (t: Throwable) {
             Logger.w("read clipboard failed", t)
@@ -506,6 +575,7 @@ internal class ClipboardBridge internal constructor(
             clipSha = p.sha256
             clipText = null
             clipFile = ref
+            clipGroup = null
         }
         clipboard.setPrimaryClip(ClipData.newUri(ctx.contentResolver, p.name, uri))
         Logger.i("saved remote file locally (" + p.mime + " " + p.name + " " + p.size + " bytes) as " + uri)
@@ -513,23 +583,92 @@ internal class ClipboardBridge internal constructor(
     }
 
     /**
-     * A file whose transfer died with the offer unanswered goes back into the pending slot.
+     * Every member of a group arrived: adopt the group as what this device now holds, and put all
+     * of it on the clipboard, first file first. An app that pastes several items takes them all;
+     * one that pastes a single item takes the first, and the rest are in the received files folder.
+     *
+     * @return false when the group turned out to be our own echo, in which case nothing was written
+     */
+    internal fun adoptGroup(from: Link?, group: Files.Group, seq: Long, fromId: String): Boolean {
+        val first = group.members[0]
+        synchronized(lock) {
+            if (wasSentByUs(group.sha256) || group.sha256 == lastRemoteHash) return false
+            lastRemoteHash = group.sha256
+            lastRemoteUri = first.uri.toString()
+            if (seq > 0) {
+                clipTs = seq
+                clipFrom = fromId.ifEmpty { from?.peerId() ?: "" }
+            }
+            clipSha = group.sha256
+            clipText = null
+            clipFile = null
+            clipGroup = group
+        }
+        val cd = ClipData.newUri(ctx.contentResolver, first.name, first.uri)
+        for (m in group.members.drop(1)) cd.addItem(ctx.contentResolver, ClipData.Item(m.uri))
+        clipboard.setPrimaryClip(cd)
+        Logger.i("saved remote files locally ($group)")
+        return true
+    }
+
+    /**
+     * A clip whose transfer died with the offer unanswered goes back into the pending slot.
      *
      * Only if nothing newer has taken it: a clip the user copied while the transfer was dying is
      * the one that should win.
      */
-    internal fun requeue(unanswered: Files.Ref) {
+    internal fun requeue(unanswered: Any) {
+        val h = hashOf(unanswered)
         synchronized(lock) {
             if (pendingLocal != null) return
             pendingLocal = unanswered
             // The stamp is preserved when this is the same content coming back, which is the
             // normal case here: a large file whose transfer keeps dying re-enters the slot every
             // few minutes, and a fresh stamp each time would make PENDING_WAKE_MS unreachable.
-            if (unanswered.sha256 != pendingHash) {
-                pendingHash = unanswered.sha256
+            if (h != pendingHash) {
+                pendingHash = h
                 pendingSince = System.currentTimeMillis()
             }
         }
+    }
+
+    /**
+     * Describe and hash the files of a clip, or none of them when together they are over `limit`.
+     *
+     * Sized from the provider before anything is read, so a copy too large to go anywhere costs a
+     * query rather than a full read; then sized again from the hashed bytes, which are the truth.
+     */
+    private fun readFiles(uris: List<Uri>, limit: Long, source: String): List<Files.Ref> {
+        if (uris.isEmpty()) return emptyList()
+        val guess = uris.sumOf { Math.max(0L, Files.describe(ctx, it).second) }
+        if (guess > limit) {
+            Logger.i("clip ($source): " + uris.size + " file(s), " + guess + " bytes, over every limit, skipped")
+            return emptyList()
+        }
+        val refs = ArrayList<Files.Ref>()
+        for (u in uris) Files.stat(ctx, u, limit)?.let { refs.add(it) }
+        val total = refs.sumOf { it.size }
+        if (total > limit) {
+            Logger.i("clip ($source): " + refs.size + " file(s), " + total + " bytes, over every limit, skipped")
+            return emptyList()
+        }
+        return refs
+    }
+
+    /**
+     * The devices a clip is going to now: every connected one whose limit it fits, or every one when
+     * the user lifted the limits. What the share sheet counts its progress over.
+     */
+    private fun recipients(clip: Any): Set<String> {
+        val size = filesOf(clip).sumOf { it.size }
+        val waived = (clip is Files.Group && clip.limitWaived) || (clip is Files.Ref && clip.limitWaived)
+        val out = HashSet<String>()
+        for (l in host.links()) {
+            val id = l.peerId() ?: continue
+            if (!l.isOpen()) continue
+            if (waived || size <= host.limitOn(l.connection())) out.add(id)
+        }
+        return out
     }
 
     /**
@@ -599,13 +738,14 @@ internal class ClipboardBridge internal constructor(
     internal fun catchUp(l: Link, peerTs: Long, peerSha: String?) {
         var text: String? = null
         var file: Files.Ref? = null
+        var group: Files.Group? = null
         var ts: Long = 0
         var from: String? = null
         var sha: String? = null
         synchronized(lock) {
-            text = clipText; file = clipFile; ts = clipTs; from = clipFrom; sha = clipSha
+            text = clipText; file = clipFile; group = clipGroup; ts = clipTs; from = clipFrom; sha = clipSha
         }
-        val clip: Any = text ?: file ?: return
+        val clip: Any = text ?: file ?: group ?: return
         if (peerSha != null && !peerSha.isEmpty() && peerSha == sha) return
         val pending = pendingLocal
         if (pending != null && hashOf(pending) == sha) return
@@ -651,10 +791,13 @@ internal class ClipboardBridge internal constructor(
         staleReported = h
 
         val mins = Math.max(1L, age / 60_000)
-        val isFile = p is Files.Ref
+        val isFile = p !is String
         // Bytes, not MB: a small file would read as "0 MB", and the size is the point of the line.
-        val what = if (p is Files.Ref) p.name + " (" + p.size + " bytes)"
-        else (p as String).length.toString() + " characters of text"
+        val what = when (p) {
+            is Files.Ref -> p.name + " (" + p.size + " bytes)"
+            is Files.Group -> p.members.size.toString() + " files (" + p.size + " bytes)"
+            else -> (p as String).length.toString() + " characters of text"
+        }
         var live = 0
         var owing = 0
         var limit = Long.MAX_VALUE
@@ -704,10 +847,32 @@ internal class ClipboardBridge internal constructor(
          */
         private const val PENDING_WAKE_MS: Long = 5 * 60_000L
 
-        /** The content hash of a clip, whichever of the two kinds it is. */
+        /** Where [handleClip] is told the clip came from the share sheet. */
+        internal const val SOURCE_SHARE = "share"
+
+        /**
+         * Process-wide, because the sheet is an activity and the clipboard code lives in the service,
+         * which may not be running yet: the service takes it from here when it starts. The sheet runs
+         * in the service's process so that both see this one value.
+         */
+        @Volatile internal var shared: Shared? = null
+
+        /** The content hash of a clip, whichever kind it is. */
         internal fun hashOf(o: Any): String {
-            return if (o is Files.Ref) o.sha256
-            else Crypto.sha256Hex(normalise(o as String) ?: throw NullPointerException("normalise"))
+            return when (o) {
+                is Files.Ref -> o.sha256
+                is Files.Group -> o.sha256
+                else -> Crypto.sha256Hex(normalise(o as String) ?: throw NullPointerException("normalise"))
+            }
+        }
+
+        /** The files a clip consists of: a group's members, the file itself, or none for text. */
+        internal fun filesOf(o: Any): List<Files.Ref> {
+            return when (o) {
+                is Files.Group -> o.members
+                is Files.Ref -> listOf(o)
+                else -> emptyList()
+            }
         }
 
         /**

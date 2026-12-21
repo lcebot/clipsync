@@ -157,6 +157,9 @@ private fun ChoosePage(onJoin: () -> Unit, onGenerate: () -> Unit, onManual: () 
     WelcomePage(
         title = stringResource(R.string.welcome_choose_title),
         body = stringResource(R.string.welcome_choose_body),
+        // What happens to the key from here on, under how to get one: rotation is on unless the
+        // user turns it off, so they hear of it before it first happens.
+        notes = listOf(stringResource(R.string.settings_psk_rotate_body), stringResource(R.string.welcome_rotate_default)),
         illustration = { modifier -> Art(modifier) },
     ) {
         // Filled, then tonal, then text: the emphasis ladder IS the recommendation. Taking the key
@@ -188,14 +191,17 @@ private fun ChoosePage(onJoin: () -> Unit, onGenerate: () -> Unit, onManual: () 
  * The text scrolls between the two when a short or landscape window cannot fit it, rather than
  * pushing the buttons off screen, since the buttons are the only way forward.
  *
+ * [notes] follow the body in smaller type, as what to know rather than what to do.
+ *
  * [entrance] gives each part its share of the staggered entrance, in reading order: the
- * illustration (0), the title (1), the body (2) and the buttons (3). The illustration applies its
+ * illustration (0), the title (1), the body and its notes (2) and the buttons (3). The illustration applies its
  * modifier to its own drawing, so anything that scales does so about itself.
  */
 @Composable
 private fun WelcomePage(
     title: String,
     body: String,
+    notes: List<String> = emptyList(),
     illustration: @Composable (Modifier) -> Unit,
     entrance: (Int) -> Modifier = { Modifier },
     buttons: @Composable ColumnScope.() -> Unit,
@@ -226,6 +232,14 @@ private fun WelcomePage(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = SECTION_GAP).fillMaxWidth().then(entrance(2)),
                 )
+                for (note in notes) {
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = SECTION_GAP).fillMaxWidth().then(entrance(2)),
+                    )
+                }
             }
         }
         Column(Modifier.padding(top = SECTION_TOP).fillMaxWidth().then(entrance(3)), content = buttons)

@@ -235,13 +235,7 @@ internal class Link private constructor(
         // Through the same normalisation the rest of the device uses: this hash is compared against
         // the one the pending slot is keyed by, so computing it the other way here would make every
         // clip containing a CRLF look undelivered forever.
-        val h = if (clip is Files.Ref) {
-            clip.sha256
-        } else {
-            Crypto.sha256Hex(
-                ClipboardBridge.normalise(clip as String) ?: throw NullPointerException("normalise returned null"),
-            )
-        }
+        val h = ClipboardBridge.hashOf(clip)
         if (h == sentHash) return
         // Marked after the send, not before: marking first would let a link claim delivery it never
         // made if the send throws, skipping `delivered` and leaving the clip stuck pending. The cost

@@ -7,4 +7,13 @@
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowBackground">@color/page_background</item>
     </style>
+
+    <!-- The share sheet opens over the app it was shared from, which stays in view under the
+         sheet's scrim, so its window has no page of its own. -->
+    <style name="Theme.ClipSync.Share">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>

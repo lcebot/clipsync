@@ -1,0 +1,274 @@
+package io.github.lcebot.clipsync.ui.share
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import io.github.lcebot.clipsync.ClipboardBridge
+import io.github.lcebot.clipsync.Config
+import io.github.lcebot.clipsync.CopyProgress
+import io.github.lcebot.clipsync.Files
+import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.Status
+import io.github.lcebot.clipsync.SyncService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * One copy from the share sheet, from the question about the limits to the last byte reaching the
+ * last device.
+ *
+ * Process-wide rather than tied to the sheet, because the user may send the sheet to the background
+ * and the copy has to carry on without it; the sheet only shows [state] and passes on the user's
+ * answers. A newer share replaces the copy in progress.
+ */
+internal object ShareJob {
+
+    /** What the sheet shows. */
+    sealed interface Ui {
+        /** The files are being sized, which takes a moment and asks nothing yet. */
+        data class Reading(val files: Int) : Ui
+
+        /** Over the limit of every device it could go to, or of the one limit they all share. */
+        data class OverLimit(val total: Long, val limit: Long) : Ui
+
+        /** Over the limit of some devices only; with none connected, the devices are left out. */
+        data class SomeOver(val total: Long, val devices: List<Device>) : Ui
+
+        /**
+         * Copying into this device's folder and on to the devices, as one run from 0 to [total].
+         * [devices] is how many it is going to, 0 when none is connected.
+         */
+        data class Copying(val files: Int, val devices: Int, val done: Long, val total: Long, val current: String?) : Ui
+
+        data class Copied(val devices: Int, val files: Int) : Ui
+
+        /** On this device's clipboard, with no device connected to take it now. */
+        data class Local(val files: Int) : Ui
+
+        data class Unreadable(val name: String) : Ui
+    }
+
+    data class Device(val name: String, val lan: Boolean, val limit: Long, val over: Boolean)
+
+    /** The answers to the limit question. */
+    enum class Choice { CANCEL, LAN_ONLY, ALL }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ui = MutableStateFlow<Ui?>(null)
+    val state: StateFlow<Ui?> = ui
+
+    /** Which share the state is about, so a sheet left over from an earlier one can close. */
+    @Volatile var id = 0L
+        private set
+
+    /** The user sent the sheet away, so the outcome is told in a toast. */
+    @Volatile var background = false
+
+    private var job: Job? = null
+    private var asked: Request? = null
+
+    private class Request(
+        val ctx: Context,
+        val uris: List<Uri>,
+        val names: List<String>,
+        val total: Long,
+        val peers: List<Status.Peer>,
+        val alive: Boolean,
+        val lan: Long,
+        val internet: Long,
+        val folder: String,
+    )
+
+    @Synchronized
+    fun start(ctx: Context, uris: List<Uri>): Long {
+        job?.cancel()
+        asked = null
+        background = false
+        CopyProgress.clear()
+        ui.value = Ui.Reading(uris.size)
+        val mine = ++id
+        job = scope.launch { size(ctx.applicationContext, uris) }
+        return mine
+    }
+
+    /** The user closed the sheet before anything was copied. */
+    @Synchronized
+    fun cancel() {
+        job?.cancel()
+        asked = null
+        ui.value = null
+    }
+
+    @Synchronized
+    fun answer(choice: Choice) {
+        val r = asked ?: return
+        asked = null
+        if (choice == Choice.CANCEL) {
+            ui.value = null
+            return
+        }
+        job = scope.launch { copy(r, waived = choice == Choice.ALL) }
+    }
+
+    /**
+     * Size the files and decide whether to ask. With devices connected only their limits count; with
+     * none, both do, since either kind may connect later and a device must never be dropped without
+     * the user having chosen it.
+     */
+    private suspend fun size(ctx: Context, uris: List<Uri>) {
+        val described = uris.map { Files.describe(ctx, it) }
+        val total = described.sumOf { Math.max(0L, it.second) }
+        val p = Config.raw(ctx)
+        val internet = p.getProperty("max_file_bytes")?.trim()?.toLongOrNull() ?: DEFAULT_INTERNET
+        val lan = p.getProperty("max_file_bytes_local")?.trim()?.toLongOrNull() ?: DEFAULT_LAN
+        val folder = try {
+            Config.relativePathOf(p.getProperty("files_dir", Config.DEFAULT_FILES_DIR).trim())
+        } catch (e: Exception) {
+            Config.relativePathOf(Config.DEFAULT_FILES_DIR)
+        }
+        val status = Status.read(ctx)
+        val alive = status.alive()
+        val peers = if (alive) status.peers else emptyList()
+        val r = Request(ctx, uris, described.map { it.first }, total, peers, alive, lan, internet, folder)
+
+        val question: Ui? = if (peers.isNotEmpty()) {
+            val limits = peers.map { if (it.lan) lan else internet }
+            val over = limits.count { total > it }
+            when {
+                over == 0 -> null
+                over == peers.size || limits.distinct().size == 1 -> Ui.OverLimit(total, limits.max())
+                else -> Ui.SomeOver(total, peers.zip(limits) { d, l -> Device(d.name ?: "?", d.lan, l, total > l) })
+            }
+        } else when {
+            total <= internet -> null
+            total <= lan -> Ui.SomeOver(total, emptyList())
+            else -> Ui.OverLimit(total, Math.max(lan, internet))
+        }
+        currentCoroutineContext().ensureActive()
+        if (question == null) {
+            copy(r, waived = false)
+            return
+        }
+        synchronized(this) {
+            asked = r
+            ui.value = question
+        }
+    }
+
+    /** Copy the files into this device's folder, put them on the clipboard, and follow them out. */
+    private suspend fun copy(r: Request, waived: Boolean) {
+        val ctx = r.ctx
+        val going = r.peers.count { waived || r.total <= (if (it.lan) r.lan else r.internet) }
+        // While the files are copied here and while they go out are one run, so the bar fills once:
+        // the two halves of it, when there is anywhere for them to go.
+        val halves = if (going > 0) 2 else 1
+        val refs = ArrayList<Files.Ref>()
+        var done = 0L
+        var shown = 0L
+        val job = currentCoroutineContext()[Job]
+        for ((i, uri) in r.uris.withIndex()) {
+            val name = r.names[i]
+            ui.value = Ui.Copying(r.uris.size, going, done / halves, r.total, name)
+            try {
+                refs.add(Files.importShared(ctx, r.folder, uri, name, Files.mimeOf(ctx, uri, name)) { n ->
+                    if (job?.isActive == false) throw CancellationException()
+                    done += n
+                    val now = System.nanoTime()
+                    if (now - shown > FRAME_NS) {
+                        shown = now
+                        ui.value = Ui.Copying(r.uris.size, going, done / halves, Math.max(r.total, done), name)
+                    }
+                })
+            } catch (e: Exception) {
+                for (f in refs) try { ctx.contentResolver.delete(f.uri, null, null) } catch (ignored: Exception) {}
+                if (e is CancellationException) throw e
+                Logger.w("share: cannot read $name: $e")
+                end(ctx, Ui.Unreadable(name))
+                return
+            }
+        }
+        val total = refs.sumOf { it.size }
+
+        // First file first: an app that pastes a single item takes that one.
+        val cd = ClipData.newUri(ctx.contentResolver, refs[0].name, refs[0].uri)
+        for (f in refs.drop(1)) cd.addItem(ctx.contentResolver, ClipData.Item(f.uri))
+        val clipboard = ctx.getSystemService(ClipboardManager::class.java)
+        withContext(Dispatchers.Main) { clipboard?.setPrimaryClip(cd) }
+        // Read back for the system's stamp, which lets the clipboard code tell this delivery from the
+        // listener's; only an app in front may read, so a sheet already sent away keeps its own.
+        val held = try { clipboard?.primaryClip } catch (e: Exception) { null }
+        ClipboardBridge.shared = ClipboardBridge.Shared(refs, waived, held ?: cd)
+        val sha = Files.groupId(refs.map { it.sha256 })
+
+        if (!r.alive) {
+            end(ctx, Ui.Local(refs.size))
+            return
+        }
+        try {
+            ctx.startService(Intent(ctx, SyncService::class.java)
+                    .setAction(SyncService.ACTION_CLIP).putExtra(SyncService.EXTRA_SHARE, true))
+        } catch (e: Exception) {
+            // The service's own clipboard listener still sees the clip; this only makes it prompt.
+            Logger.i("share: could not hand the clip to the service: $e")
+        }
+        val start = withTimeoutOrNull(HANDOFF_MS) { CopyProgress.state.filterNotNull().first { it.sha == sha } }
+        if (start == null) {
+            end(ctx, Ui.Local(refs.size))
+            return
+        }
+        var last = start
+        CopyProgress.state.takeWhile { it?.sha == sha }.filterNotNull().firstOrNull { s ->
+            last = s
+            if (!s.finished) {
+                val sent = if (halves == 2) (total + s.done) / 2 else s.done
+                ui.value = Ui.Copying(refs.size, s.devices, sent, total, s.current)
+            }
+            s.finished
+        }
+        end(ctx, if (last.devices == 0) Ui.Local(refs.size) else Ui.Copied(last.devices, refs.size))
+    }
+
+    private suspend fun end(ctx: Context, outcome: Ui) {
+        ui.value = outcome
+        if (!background) return
+        val text = when (outcome) {
+            is Ui.Copied -> ctx.getString(R.string.share_line,
+                    ctx.resources.getQuantityString(R.plurals.share_copied, outcome.devices, outcome.devices),
+                    ctx.resources.getQuantityString(R.plurals.share_files, outcome.files, outcome.files))
+            is Ui.Local -> ctx.getString(R.string.share_local_title)
+            is Ui.Unreadable -> ctx.getString(R.string.share_unreadable_body, outcome.name)
+            else -> return
+        }
+        withContext(Dispatchers.Main) { Toast.makeText(ctx, text, Toast.LENGTH_SHORT).show() }
+    }
+
+    /** How often the bar moves while copying here: about a frame, so a fast copy is not a flood. */
+    private const val FRAME_NS = 16_000_000L
+
+    /**
+     * How long the service may take to pick the clip up before the sheet stops waiting for it and
+     * says it is on this device. Normally a moment; the clip still goes out whenever it is taken.
+     */
+    private const val HANDOFF_MS = 10_000L
+
+    private const val DEFAULT_INTERNET = 10L * 1024 * 1024
+    private const val DEFAULT_LAN = 100L * 1024 * 1024
+}

@@ -1,6 +1,6 @@
-# Installs ClipSync: firewall rules, and a logon-time scheduled task running `ClipSync.exe --service`
-# (no window). It lives beside ClipSync.exe in the packaged build, which carries its own Python, so
-# nothing else has to be installed first.
+# Installs ClipSync: firewall rules, and a logon-time scheduled task running
+# `app\ClipSync.exe --service` (no window). It lives at the top of the packaged build, which carries
+# its own Python, so nothing else has to be installed first.
 #
 # Run it however you like: double-click, plain PowerShell, or elevated PowerShell. It needs
 # administrator rights and asks for them itself; being unelevated is not a failure, it is just the
@@ -54,8 +54,11 @@ if (-not $isAdmin) {
 }
 
 $here  = $PSScriptRoot
-$exe   = Join-Path $here 'ClipSync.exe'
-$stateFile = Join-Path $here 'install-state.json'
+$app   = Join-Path $here 'app'
+$exe   = Join-Path $app 'ClipSync.exe'
+# The files the program writes for itself, the same folder clipsync_config.DATA_DIR names.
+$data  = Join-Path $here 'data'
+$stateFile = Join-Path $data 'install-state.json'
 $state = @{ rules = @(); task = $null }
 
 # Read now rather than at the end, because the firewall section has to know which rules an earlier
@@ -72,15 +75,16 @@ $old = if (Test-Path $stateFile) { Get-Content $stateFile -Raw -Encoding UTF8 | 
 $firstInstall = ($null -eq $old)
 
 if (-not (Test-Path $exe)) {
-    throw "ClipSync.exe not found. Run this from the folder that contains ClipSync.exe."
+    throw "app\ClipSync.exe not found. Run this from the folder that contains app\ and ClipSync.exe."
 }
+New-Item -ItemType Directory -Force -Path $data | Out-Null
 
 # --- firewall --------------------------------------------------------------------------------
 # IPv6 temporary (privacy) addresses are deliberately left as they are: a dynamic DNS client
 # registers the temporary address on purpose. When it rotates and the record lags, the phone reaches
 # the PC over mDNS on the LAN instead, and the server keeps advertising regardless.
 $port = 47521
-$conf = Join-Path $here 'config.json'
+$conf = Join-Path $data 'config.json'
 if (Test-Path $conf) {
     try {
         $p = (Get-Content $conf -Raw -Encoding UTF8 | ConvertFrom-Json).port
@@ -177,7 +181,7 @@ if (Test-Path $conf) {
 # --- scheduled task --------------------------------------------------------------------------
 $taskName = "ClipSync"
 # --service is clipsync_config.SERVICE_FLAG: the same executable opens the settings window without it.
-$action   = New-ScheduledTaskAction -Execute $exe -Argument '--service' -WorkingDirectory $here
+$action   = New-ScheduledTaskAction -Execute $exe -Argument '--service' -WorkingDirectory $app
 # $ForUser is DOMAIN\user, and WindowsIdentity.Name "gets the user's Windows logon name", documented
 # as being "in the form DOMAIN\USERNAME"
 # (https://learn.microsoft.com/en-us/dotnet/api/system.security.principal.windowsidentity.name), and
@@ -227,5 +231,5 @@ Write-Host "ClipSync is installed and running. Changes are recorded in install-s
 # window that opens itself on every run is a window that gets closed without being read.
 if ($firstInstall) {
     Write-Host "Opening the settings window so you can set a key..."
-    Start-Process -FilePath $exe -WorkingDirectory $here
+    Start-Process -FilePath $exe -WorkingDirectory $app
 }

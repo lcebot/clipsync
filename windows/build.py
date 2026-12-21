@@ -3,16 +3,19 @@ ClipSync - builds the packaged Windows program with Nuitka.
 
     python build.py [--version X.Y.Z] [--jobs N]
 
-The result is build/ClipSync/: ClipSync.exe, the runtime it needs, install.ps1 and uninstall.ps1, the
-folder the release zip holds. CI runs this same script, so a local build is the release build.
+The result is build/ClipSync/, the folder the release zip holds: ClipSync.exe, install.ps1 and
+uninstall.ps1, and app/ with the program and the runtime it needs. The ClipSync.exe at the top is
+starter.c, which starts app/ClipSync.exe; see there for why. CI runs this same script, so a local
+build is the release build.
 
 Standalone, not onefile. The service runs from logon to shutdown, and a onefile binary unpacks
 itself into %TEMP% on every start, which is slower, draws more antivirus attention, and would put
 config.json in the throwaway folder, since clipsync_config resolves it from its own __file__.
 
-Needs Nuitka and the runtime packages in the Python that runs it:
+Needs Nuitka and the runtime packages in the Python that runs it, and MSVC's cl on PATH for the
+starter (a Developer Command Prompt, or ilammy/msvc-dev-cmd in CI):
 
-    python -m pip install -r requirements.txt
+    python -m pip install -U -r requirements.txt
 """
 import argparse
 import os
@@ -48,6 +51,12 @@ def main():
         "--standalone",
         "--windows-console-mode=disable",
         "--enable-plugin=tk-inter",
+        # The Sun Valley theme is Tcl and images, read at run time; Nuitka copies only code unless told.
+        "--include-package-data=sv_ttk",
+        # The icon twice: in the executable for Explorer and the taskbar, and as a file the settings
+        # window sets on itself and its dialogs. clipsync.ico is made by gen_icon.py.
+        "--windows-icon-from-ico={}".format(os.path.join(HERE, "clipsync.ico")),
+        "--include-data-files={}=clipsync.ico".format(os.path.join(HERE, "clipsync.ico")),
         "--lto=yes",
         # -OO drops asserts and docstrings; nothing here reads either at run time.
         "--python-flag=-OO",
@@ -70,7 +79,20 @@ def main():
     subprocess.run(nuitka, env=env, check=True)
 
     shutil.rmtree(DIST, ignore_errors=True)
-    os.replace(os.path.join(OUT, "launcher.dist"), DIST)
+    os.makedirs(DIST)
+    os.replace(os.path.join(OUT, "launcher.dist"), os.path.join(DIST, "app"))
+
+    # The starter, with no C runtime: start() is its entry point, see starter.c. Its icon comes from
+    # starter.rc, compiled by rc in this folder so the relative icon path resolves.
+    objects = os.path.join(OUT, "starter")
+    os.makedirs(objects, exist_ok=True)
+    resource = os.path.join(objects, "starter.res")
+    subprocess.run(["rc", "/nologo", "/fo", resource, "starter.rc"], cwd=HERE, check=True)
+    subprocess.run(["cl", "/nologo", "/O1", "/GS-", "/W4", "/WX", "/Fo" + objects + os.sep,
+                    os.path.join(HERE, "starter.c"), resource, "/link", "/SUBSYSTEM:WINDOWS",
+                    "/ENTRY:start", "/NODEFAULTLIB", "kernel32.lib", "user32.lib",
+                    "/OUT:" + os.path.join(DIST, EXE)],
+                   check=True)
 
     for name in ("install.ps1", "uninstall.ps1"):
         shutil.copy2(os.path.join(HERE, name), DIST)

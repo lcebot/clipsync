@@ -1,0 +1,121 @@
+package io.github.lcebot.clipsync
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * How far a clip copied from the share sheet has got on its way to the other devices, for the
+ * sheet to show.
+ *
+ * Process-wide, because the two ends of it live in different places: the sheet is an activity
+ * that may be gone by the time the copy finishes, and the bytes are counted by the service's
+ * transfer code, which knows nothing about the sheet. The sheet's activity runs in the service's
+ * process for exactly this. Only one copy is watched at a time; a newer one replaces it.
+ *
+ * The clip goes to the devices that were connected and within its limit when it was captured
+ * ([deliver]), and every byte a peer is sent, or every file it already had, counts for that peer.
+ * The copy is done for the sheet when every one of those devices has every file. A device that
+ * goes away does not hold it open: it gets the clip when it reconnects, like any other device.
+ */
+internal object CopyProgress {
+
+    /**
+     * @param sha     the clip's hash, so the sheet knows the progress is about its own copy
+     * @param done    the average over the devices of what each has received, so it runs from 0 to
+     *                [total] once, not once per device
+     * @param current the file moving right now
+     * @param devices how many devices the clip is going to
+     */
+    data class State(
+        val sha: String,
+        val finished: Boolean,
+        val files: Int,
+        val total: Long,
+        val done: Long,
+        val current: String?,
+        val devices: Int,
+    )
+
+    private val flow = MutableStateFlow<State?>(null)
+    val state: StateFlow<State?> = flow
+
+    private class Watch(
+        val sha: String,
+        val members: Map<String, Pair<String, Long>>,   // member sha: (name, size)
+        val total: Long,
+        val peers: Set<String>,
+    ) {
+        /** Bytes each peer has been sent of each member, capped at the member's size. */
+        val got = HashMap<String, Long>()
+    }
+
+    @Volatile private var watch: Watch? = null
+
+    /**
+     * The clip is on this device's clipboard and starts going out to `peers`, the ids of the devices
+     * it is going to. With none, it is done for the sheet at once: it goes out as devices connect.
+     */
+    @Synchronized
+    fun deliver(sha: String, members: List<Files.Ref>, peers: Set<String>) {
+        val total = members.sumOf { it.size }
+        if (peers.isEmpty() || total == 0L) {
+            // Empty files move no bytes to count, so they are as good as there.
+            watch = null
+            flow.value = State(sha, true, members.size, total, total, null, peers.size)
+            return
+        }
+        watch = Watch(sha, members.associate { it.sha256 to Pair(it.name, it.size) }, total, peers)
+        flow.value = State(sha, false, members.size, total, 0, members[0].name, peers.size)
+    }
+
+    /** `n` more bytes of member `sha` went to `peer`. */
+    fun sent(peer: String?, sha: String, n: Long) {
+        val w = watch ?: return
+        if (peer == null || peer !in w.peers) return
+        val m = w.members[sha] ?: return
+        synchronized(this) {
+            if (watch !== w) return
+            val key = "$peer:$sha"
+            w.got[key] = Math.min(m.second, (w.got[key] ?: 0L) + n)
+            publish(w, m.first)
+        }
+    }
+
+    /** `peer` will not need member `sha` sent: it had it already, turned it down, or has it all. */
+    fun settled(peer: String?, sha: String) {
+        val w = watch ?: return
+        if (peer == null || peer !in w.peers) return
+        val m = w.members[sha] ?: return
+        synchronized(this) {
+            if (watch !== w) return
+            w.got["$peer:$sha"] = m.second
+            publish(w, null)
+        }
+    }
+
+    /** A newer clip replaced the one being watched: the sheet has nothing more to follow. */
+    @Synchronized
+    fun superseded(sha: String) {
+        val w = watch ?: return
+        if (w.sha == sha) return
+        watch = null
+        val s = flow.value
+        if (s != null && !s.finished) flow.value = s.copy(finished = true, done = s.total)
+    }
+
+    @Synchronized
+    fun clear() {
+        watch = null
+        flow.value = null
+    }
+
+    private fun publish(w: Watch, current: String?) {
+        val sum = w.got.values.sum()
+        val complete = sum >= w.total * w.peers.size
+        flow.value = State(
+            w.sha, complete, w.members.size, w.total, Math.min(sum / w.peers.size, w.total),
+            current ?: flow.value?.current, w.peers.size,
+        )
+        if (complete) watch = null
+    }
+}

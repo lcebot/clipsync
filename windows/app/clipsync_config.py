@@ -30,17 +30,29 @@ import os
 import re
 import time
 
-# The folder that holds config.json and the log. From source that is app/; in the packaged build
-# Nuitka gives every compiled module a __file__ inside the program folder, so it is the folder
-# ClipSync.exe sits in, with nothing to detect. realpath rather than abspath, because a packaged
-# program sees its folder in 8.3 form (D:\Apps\#BACKG~1\...), and the long form is the one the log
-# should show and the one Windows reports for running processes.
-HERE = os.path.dirname(os.path.realpath(__file__))
+# Where the program and its files live.
+#
+# Packaged, the folder the user sees holds only the launcher, install.ps1, uninstall.ps1 and the
+# received files. The runtime sits in app/, and the files the program writes for itself (config,
+# log, install record) sit in data/, out of the way of anyone looking for the program. Nuitka gives
+# every compiled module a __file__ inside app/, so the layout follows from that one fact, and
+# `__compiled__` is how Nuitka marks a compiled module. From source, everything stays in app/,
+# beside this file.
+#
+# realpath rather than abspath, because a packaged program sees its folder in 8.3 form
+# (D:\Apps\#BACKG~1\...), and the long form is the one the log should show and the one Windows
+# reports for running processes.
+PACKAGED = "__compiled__" in globals()
+CODE_DIR = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(CODE_DIR) if PACKAGED else CODE_DIR
+DATA_DIR = os.path.join(ROOT, "data") if PACKAGED else CODE_DIR
 # What the packaged ClipSync.exe is started with to run the service rather than the settings window.
 # Here because the launcher, the settings window and nothing else need it, and both import this module.
 SERVICE_FLAG = "--service"
-CONFIG_PATH = os.path.join(HERE, "config.json")
-LOG_PATH = os.path.join(HERE, "clipsync.log")
+CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
+LOG_PATH = os.path.join(DATA_DIR, "clipsync.log")
+# Written by install.ps1 and read by uninstall.ps1; the settings window renames firewall rules in it.
+STATE_PATH = os.path.join(DATA_DIR, "install-state.json")
 
 # Chunk size for file transfer. It lives here because Cfg.max_frame is derived from it; clipsync.py
 # imports it back rather than keeping a second copy that could drift.
@@ -59,7 +71,7 @@ DEFAULTS = {
     # successor. Read whether or not rotate is on, because the ring still applies: a device that
     # rotated and then had rotation turned off must go on accepting the keys it has already
     # superseded.
-    "psk_rotate": False,
+    "psk_rotate": True,
     "psk_since": 0,
     "psk_next": "",
     "psk_old": [],
@@ -72,7 +84,6 @@ DEFAULTS = {
     "keep_hours": 2,
     "keep_max_mb": 256,
     "discovery": True,
-    "mdns_name": "",
     "direct": False,
     "peers": [],
     # The names and literals that point at THIS machine, typically a domain a dynamic DNS client
@@ -375,6 +386,7 @@ def write_config(values: dict, path: str = CONFIG_PATH) -> None:
     values = merged
     ordered = {k: values[k] for k in KEY_ORDER if k in values}
     ordered.update({k: v for k, v in values.items() if k not in ordered})   # nothing silently lost
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(ordered, f, indent=2, ensure_ascii=False)
@@ -511,20 +523,6 @@ def check_files_dir(s: str):
     return None
 
 
-def check_mdns_name(s: str):
-    """Empty means this machine's name, the same string it declares as `device`, which is also what
-    Android advertises. A service instance name is otherwise free text; DNS-SD caps its length at
-    63 bytes of UTF-8, and a dot would split it into labels."""
-    s = str(s).strip()
-    if not s:
-        return None
-    if len(s.encode("utf-8")) > 63:
-        return "at most 63 characters"
-    if "." in s:
-        return "no dots"
-    return None
-
-
 def own_set(raw: dict) -> set:
     """This device's own addresses, normalised, as a set. The one place that spelling is decided, so
     that validation, dialling and the mDNS filter all agree on what counts as the same name."""
@@ -566,7 +564,6 @@ def check_all(raw: dict, *, discovery: bool = None, direct: bool = None) -> dict
         "keep_hours": check_range(raw.get("keep_hours", ""), 0, 8760, "h"),
         "keep_max_mb": check_range(raw.get("keep_max_mb", ""), 0, 1024 * 1024, "MB"),
         "start_delay": check_range(raw.get("start_delay", ""), 0, 3600, "s"),
-        "mdns_name": check_mdns_name(raw.get("mdns_name", "")),
         "own_addresses": check_addresses(raw.get("own_addresses", []), allow_empty=True),
         # Checked against the own list, so pasting this machine's own name into the peer list is
         # refused in the field rather than dialled, connected, handshaken and discarded. This is the
@@ -614,7 +611,7 @@ class Cfg:
 
         self.psk = bytes.fromhex(str(raw["psk"]).strip())
         self.psk_hex = str(raw["psk"]).strip().lower()
-        self.rotate = as_bool(raw.get("psk_rotate", False))
+        self.rotate = as_bool(raw.get("psk_rotate", True))
         self.keys = schedule_from_raw(raw)
         self.port = int(raw["port"])
         self.max_bytes = int(raw["max_bytes"])
@@ -623,11 +620,10 @@ class Cfg:
         self.files_dir = str(raw["files_dir"]).strip() or "received"
         self.files_dir = os.path.expandvars(os.path.expanduser(self.files_dir))
         if not os.path.isabs(self.files_dir):
-            self.files_dir = os.path.join(HERE, self.files_dir)
+            self.files_dir = os.path.join(ROOT, self.files_dir)
         self.keep_hours = float(raw["keep_hours"])                            # 0 = keep forever
         self.keep_max_bytes = int(float(raw["keep_max_mb"]) * 1024 * 1024)    # 0 = unlimited
         self.discovery = as_bool(raw["discovery"])
-        self.mdns_name = str(raw["mdns_name"]).strip()
         self.direct = as_bool(raw["direct"])
         # Host names or literal addresses of peers to reach directly: this is what this PC dials,
         # and nothing else uses this list.

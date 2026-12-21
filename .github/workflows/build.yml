@@ -158,13 +158,15 @@ jobs:
           cache: pip
           cache-dependency-path: windows/requirements.txt
 
-      # Nuitka tracks new Python releases and package quirks closely, so the build takes its latest
-      # release rather than a pinned one; the runtime packages stay pinned in requirements.txt.
+      # Every package at its latest release; -U so a cached older wheel does not win.
       - name: install build packages
         run: |
-          python -m pip install --disable-pip-version-check -r requirements.txt
-          python -m pip install --disable-pip-version-check -U nuitka
+          python -m pip install --disable-pip-version-check -U -r requirements.txt
           python -m nuitka --version | head -n1
+
+      # cl for starter.c, the small ClipSync.exe at the top of the package. Nuitka finds MSVC on its
+      # own; a plain cl call needs the developer environment.
+      - uses: ilammy/msvc-dev-cmd@v1
 
       # Four jobs for the four cores of the runner; the LTO link is the step that needs the memory.
       - name: build

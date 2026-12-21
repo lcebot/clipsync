@@ -43,6 +43,35 @@
             android:exported="false"
             android:parentActivityName=".ui.main.MainActivity" />
 
+        <!-- "Copy to ClipSync" in the share sheet and in open-with, for any file. Exported, as a share
+             target has to be; what it does with an intent is put the shared files on this device's
+             clipboard, which is no more than the sharing app could do itself, and it asks before a
+             copy goes past the size limits. In the sync process, so that it and the service see the
+             same clip being handed over and the same count of its progress. Its own task, kept out
+             of recents, so it never brings the main window along and can stay behind the app it was
+             shared from while a copy finishes. -->
+        <activity
+            android:name=".ui.share.ShareActivity"
+            android:exported="true"
+            android:process=":sync"
+            android:label="@string/share_label"
+            android:theme="@style/Theme.ClipSync.Share"
+            android:taskAffinity=""
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
         <!-- specialUse: no 6h/24h cap (unlike dataSync on Android 15).
              Own process (":sync"): swiping the UI task away or a ROM killing the main process
              does not touch the sync; stopWithTask=false for the same reason.

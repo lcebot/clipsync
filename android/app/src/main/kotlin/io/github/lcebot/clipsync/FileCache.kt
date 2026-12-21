@@ -165,8 +165,8 @@ class FileCache(ctx: Context) {
      * Delete files unused for keepHours, then the least recently used until the total is under
      * keepMaxBytes. `keep` (the URI on the clipboard right now) is never removed.
      *
-     * @param inFlight hashes currently being received or served, which [prunePartials] must
-     *                 leave alone. Prune runs on the completion of *some other* file, so
+     * @param inFlight hashes currently being received or served, or on the clipboard as part of a
+     *                 group of files, which neither the cache nor [prunePartials] may remove. Prune runs on the completion of *some other* file, so
      *                 "old enough to delete" is a statement about the chunk map's mtime and says
      *                 nothing about whether a transfer is live; a large file arriving slowly has an
      *                 old map and an open stream, and deleting its pending row mid-transfer would
@@ -185,6 +185,7 @@ class FileCache(ctx: Context) {
         for (me in rows) {
             val e = me.value
             if (keep != null && keep.toString() == e.uri) continue
+            if (inFlight != null && me.key in inFlight) continue     // on the clipboard, or still in use
             val tooOld = keepHours > 0 && now - e.used > keepHours * 3600_000L
             val tooBig = keepMaxBytes > 0 && total > keepMaxBytes
             if (!(tooOld || tooBig)) continue

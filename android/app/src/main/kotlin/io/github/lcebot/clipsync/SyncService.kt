@@ -140,6 +140,10 @@ class SyncService : Service() {
 
         /** Clips pushed by the system_server hook (xposed.Entry): the ClipData rides in the intent. */
         const val ACTION_CLIP = "io.github.lcebot.clipsync.CLIP"
+
+        /** On ACTION_CLIP: the clip is the one [ClipboardBridge.shared] holds, from the share sheet. */
+        const val EXTRA_SHARE = "share"
+
         /** Re-read files/clipsync.conf and reconnect, in place (no service restart, no process churn). */
         const val ACTION_RELOAD = "io.github.lcebot.clipsync.RELOAD"
 
@@ -550,6 +554,8 @@ class SyncService : Service() {
         files = FileExchange(this, cache, clip, fileHost)
 
         clipboard.addPrimaryClipChangedListener(clipListener)
+        // A share that came in while the service was not running yet: it is the newest clip.
+        takeShared()
 
         val f = IntentFilter()
         f.addAction(Intent.ACTION_SCREEN_ON)
@@ -622,7 +628,8 @@ class SyncService : Service() {
         if (started && intent != null && ACTION_CLIP == intent.action) {
             val cd: ClipData? = intent.clipData
             try {
-                if (cd != null) clipWorker.execute { clip.handleClip(cd, "push") }
+                if (intent.getBooleanExtra(EXTRA_SHARE, false)) takeShared()
+                else if (cd != null) clipWorker.execute { clip.handleClip(cd, "push") }
                 else if (intent.getBooleanExtra("fetch", false)) {
                     clipWorker.execute(clip::readLocalClip)   // clip too big for binder
                 }
@@ -630,6 +637,16 @@ class SyncService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    /** Hand the clip the share sheet put on the clipboard to the clipboard code, if there is one. */
+    private fun takeShared() {
+        val sh = ClipboardBridge.shared ?: return
+        if (sh.taken.get()) return
+        try {
+            clipWorker.execute { clip.handleClip(sh.clip, ClipboardBridge.SOURCE_SHARE) }
+        } catch (ignored: java.util.concurrent.RejectedExecutionException) {
+        }
     }
 
     private fun reload() {
@@ -836,11 +853,15 @@ class SyncService : Service() {
 
         override fun sendClip(l: Link, clip: Any) { this@SyncService.sendClip(l, clip) }
 
-        override fun supersede(except: String) { files.supersede(except) }
+        override fun supersede(except: Set<String>) { files.supersede(except) }
 
         override fun wake() { this@SyncService.wake() }
 
         override fun limitOn(c: Connection): Long { return FileExchange.limitFor(cfg, c) }
+
+        override fun keepShared(refs: List<Files.Ref>) {
+            for (r in refs) cache.put(r.sha256, r.uri, r.name, r.mime, r.size)
+        }
     }
 
     /** What [FileExchange] may ask of the device. */
@@ -859,12 +880,16 @@ class SyncService : Service() {
      *
      * Two kinds, two paths, and they diverge here rather than sharing a method that would have to
      * branch on the type twice over: text goes out whole in a CLIP frame and is compared by version,
-     * a file is announced by hash in an OFFER and its bytes only move if the peer answers WANT.
+     * a file, or each file of a group, is announced by hash in an OFFER and its bytes only move if
+     * the peer answers WANT.
      * Nothing else in the app has to know which kind a clip is.
      */
     private fun sendClip(link: Link, o: Any) {
-        if (o is Files.Ref) files.offer(link, o)
-        else clip.sendText(link, o as String)
+        when (o) {
+            is Files.Ref -> files.offer(link, o)
+            is Files.Group -> files.offerGroup(link, o)
+            else -> clip.sendText(link, o as String)
+        }
     }
 
     // ------------------------------------------------------------------ control frames
@@ -887,8 +912,8 @@ class SyncService : Service() {
             Connection.T_CLIP -> clip.onRemoteClip(l, Frames.json(f))
             Connection.T_OFFER -> files.onOffer(l, Frames.json(f))
             Connection.T_WANT -> files.onWant(c, Frames.json(f))
-            Connection.T_HAVE -> files.onHave(Frames.json(f))
-            Connection.T_SKIP -> files.onSkip(Frames.json(f))
+            Connection.T_HAVE -> files.onHave(c, Frames.json(f))
+            Connection.T_SKIP -> files.onSkip(c, Frames.json(f))
             Connection.T_ABORT -> files.onAbort(Frames.json(f))
             Connection.T_KEYS -> onKeys(l, Frames.json(f))
             Connection.T_PING -> Frames.pong(c, Frames.json(f))
@@ -1803,7 +1828,7 @@ class SyncService : Service() {
      */
     private fun teardown(l: Link) {
         val c = l.connection()
-        val unanswered: Files.Ref? = files.stopTransfersOn(l)
+        val unanswered: Any? = files.stopTransfersOn(l)
         // Drop what this peer told us about its peers, and tell remaining peers it is gone.
         val pid = c.peerId
         if (pid != null) {

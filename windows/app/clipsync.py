@@ -16,7 +16,8 @@ Protocol (must match the Android side, see Connection.java / SyncService.java):
   frame     : u32 BE len || ChaCha20-Poly1305(type(1B) || payload)
   types     : 1 HELLO   2 BYE {reason}   3 PING {t1}   4 PONG {t1,t2,t3}   5 KEYS {psk,since,next}
               6 CLIP {ts,from,to,forwarded,mime,sha256,data}
-              7 OFFER {seq,name,mime,size,sha256,from,to,forwarded}  8 WANT {sha256,ranges}
+              7 OFFER {seq,name,mime,size,sha256,from,to,forwarded,
+                       [bundle,index,count,total], [limit_waived]}  8 WANT {sha256,ranges}
               9 HAVE {sha256}  10 SKIP {sha256,reason}
              11 CHUNK u32 index||bytes  12 PULL {sha256,ranges}
              13 END {sha256}          14 ABORT {sha256,reason}
@@ -41,7 +42,11 @@ the transfer cache (a file still there is never transferred again), and put on t
 a file (CF_HDROP: Ctrl+V in Explorer or any app that accepts dropped files); images additionally
 as "PNG" and CF_DIB (converted through WIC, see clipsync_image) so image editors and chat apps
 paste them as pictures.
-Locally, a copied file (Explorer) or image (screenshot, browser) is offered; text goes as CLIP.
+Locally, copied files (Explorer) or an image (screenshot, browser) are offered; text goes as CLIP.
+Several files copied together are one clip, a group: each member is offered with the group's id,
+its place in it and the group's total, the receiver fetches the members one at a time and puts them
+all on the clipboard once the last is in. The limits apply to the group's total, and a group or a
+file whose originator lifted them (`limit_waived`) is taken whatever its size. Folders are skipped.
 
 Discovery has two independent halves, named for how a peer is found rather than for the route
 taken to it.  `peers` is a list of host names or literal addresses that devices connect to
@@ -253,6 +258,7 @@ class RotatingLog(logging.FileHandler):
             self.stream = self._open()   # reopened either way: a failed rename must not stop logging
 
 
+os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)    # data/ does not exist before the first run
 _handlers = [RotatingLog(LOG_PATH)]
 # The check is not defensive programming, it is the documented state this service normally runs in:
 # "Under some conditions stdin, stdout and stderr as well as the original values __stdin__,
@@ -329,9 +335,10 @@ class Partial:
         self.origin_id = str(hdr.get("from", ""))
         self.to = [str(x) for x in (hdr.get("to") or [])]
         self.forwarded = bool(hdr.get("forwarded", False))
+        self.limit_waived = bool(hdr.get("limit_waived", False))
         self.hdr = {"seq": self.seq, "name": self.name, "mime": self.mime, "size": self.size,
                     "sha256": self.sha, "from": self.origin_id, "to": self.to,
-                    "forwarded": self.forwarded}
+                    "forwarded": self.forwarded, "limit_waived": self.limit_waived}
         self.n = nchunks(self.size)
         if part is None:
             self.part = unique_path(folder, self.name) + ".part"
@@ -573,18 +580,40 @@ class Item:
     """
     One clipboard content.  kind 'text': text.  kind 'file': name, mime, size, sha256, path;
     files always live on disk (a screenshot is written to files_dir first), never in memory.
+    kind 'files': a group of two or more files copied together, in `members` (each a 'file'),
+    with `size` their total and `name` the first one's, for the log.
+
+    `limit_waived` is the originator lifting the size limits for this one clip, which Android's
+    share sheet can ask for. It travels with the clip, so a device that connects later, or one a
+    clip is forwarded to, is treated the same way.
     """
 
-    def __init__(self, kind, text=None, name=None, mime=None, path=None, size=0, sha256=None):
+    def __init__(self, kind, text=None, name=None, mime=None, path=None, size=0, sha256=None,
+                 members=None, limit_waived=False):
         self.kind, self.text, self.name, self.mime, self.path, self.size = kind, text, name, mime, path, size
+        self.members = members or []
+        self.limit_waived = limit_waived
         self._sha = sha256
 
     @property
     def sha256(self) -> str:
         if self._sha is None:
-            self._sha = (hashlib.sha256(self.text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
-                         if self.kind == "text" else sha256_file(self.path))
+            if self.kind == "text":
+                self._sha = hashlib.sha256(self.text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+            elif self.kind == "files":
+                self._sha = group_id([m.sha256 for m in self.members])
+            else:
+                self._sha = sha256_file(self.path)
         return self._sha
+
+    @staticmethod
+    def group(members: list, limit_waived=False):
+        return Item("files", name=members[0].name, mime=members[0].mime,
+                    size=sum(m.size for m in members), members=list(members), limit_waived=limit_waived)
+
+    def files(self) -> list:
+        """The files this clip consists of: the members of a group, or the file itself."""
+        return self.members if self.kind == "files" else [self] if self.kind == "file" else []
 
     @staticmethod
     def from_path(path: str, mime=None, sha=None):
@@ -592,7 +621,21 @@ class Item:
                     size=os.path.getsize(path), sha256=sha)
 
     def __str__(self):
-        return f"text {len(self.text)} chars" if self.kind == "text" else f"{self.mime} {self.name} {self.size} bytes"
+        if self.kind == "text":
+            return f"text {len(self.text)} chars"
+        if self.kind == "files":
+            return f"{len(self.members)} files, {self.name} first, {self.size} bytes"
+        return f"{self.mime} {self.name} {self.size} bytes"
+
+
+def group_id(shas) -> str:
+    """
+    The identity of a group of files: SHA-256 over the members' own SHA-256 hex digests, in order,
+    joined by newlines. Content only, never names, because a receiver may save a member under a
+    different name (`photo (1).jpg`) and must still recognise the group as the one it received when
+    it reads its own clipboard back. Android's Files.groupId computes exactly the same.
+    """
+    return hashlib.sha256("\n".join(shas).encode("ascii")).hexdigest()
 
 
 def dib_to_bmp(dib: bytes) -> bytes:
@@ -620,24 +663,31 @@ def clipboard_read(cfg: Cfg):
     if not _open_clipboard():
         return None
     try:
-        # 1. a file copied in Explorer (or any app that offers CF_HDROP)
+        # 1. files copied in Explorer (or any app that offers CF_HDROP). Every file of the copy
+        # goes, as one clip. A folder is skipped with everything in it: walking a tree, whatever
+        # its depth and however many entries it holds, is not something a clipboard copy should
+        # set off.
         if user32.IsClipboardFormatAvailable(CF_HDROP):
             h = user32.GetClipboardData(CF_HDROP)
             if h:
                 n = shell32.DragQueryFileW(h, 0xFFFFFFFF, None, 0)
+                files = []
                 for i in range(n):
                     buf = ctypes.create_unicode_buffer(32768)
                     shell32.DragQueryFileW(h, i, buf, 32768)
                     path = buf.value
-                    if not os.path.isfile(path):
-                        continue
-                    size = os.path.getsize(path)
-                    if size > cfg.max_file_any:
-                        log.info("skip %s: %d bytes > every limit", path, size)
-                        continue
-                    if n > 1:
-                        log.info("%d files on clipboard, sending the first usable one", n)
-                    return Item.from_path(path)
+                    if os.path.isfile(path):
+                        files.append(Item.from_path(path))
+                    else:
+                        log.info("skip %s: not a file", path)
+                if files:
+                    # All or nothing: over the larger limit, no peer could take the whole copy, and
+                    # a part of it is not what the user copied.
+                    total = sum(f.size for f in files)
+                    if total > cfg.max_file_any:
+                        log.info("skip a copy of %d file(s): %d bytes > every limit", len(files), total)
+                        return None
+                    return files[0] if len(files) == 1 else Item.group(files)
         # 2. an image (screenshot tool, browser "copy image", ...)
         png = None
         if user32.IsClipboardFormatAvailable(CF_PNG):
@@ -719,16 +769,19 @@ def clipboard_set_text(text: str) -> int:
     return _clipboard_write((CF_UNICODETEXT, (data + "\0").encode("utf-16-le")))
 
 
-def clipboard_set_file(path: str, mime: str) -> int:
+def clipboard_set_files(paths: list, mime: str) -> int:
     """
-    Put a saved file on the clipboard.  Always CF_HDROP (pastes as a file in Explorer and in
-    apps that accept dropped files).  For images also "PNG" and CF_DIB so image-aware apps
-    paste the picture itself.  Returns the write's sequence number, or 0 (see _clipboard_write).
+    Put saved files on the clipboard.  Always CF_HDROP with every path (pastes as files in
+    Explorer and in apps that accept dropped files).  For a single image also "PNG" and CF_DIB so
+    image-aware apps paste the picture itself; a group has no one picture to paste, and an app that
+    takes only one file takes the first from CF_HDROP.  `mime` is the first file's.  Returns the
+    write's sequence number, or 0 (see _clipboard_write).
     """
-    # DROPFILES { pFiles=20, pt=(0,0), fNC=0, fWide=1 } + UTF-16 path + \0 + \0
-    drop = struct.pack("<IiiII", 20, 0, 0, 0, 1) + (path + "\0\0").encode("utf-16-le")
+    # DROPFILES { pFiles=20, pt=(0,0), fNC=0, fWide=1 } + UTF-16 paths, each ending in \0, + \0
+    drop = struct.pack("<IiiII", 20, 0, 0, 0, 1) + ("".join(p + "\0" for p in paths) + "\0").encode("utf-16-le")
     images = []
-    if mime.startswith("image/"):
+    path = paths[0]
+    if len(paths) == 1 and mime.startswith("image/"):
         with open(path, "rb") as f:
             data = f.read()
         png = data if mime == "image/png" else None
@@ -933,11 +986,12 @@ class FileCache:
         if known:
             self._remember(known[0], path, known[3] if len(known) > 3 else "local")
 
-    def prune(self, keep: str):
+    def prune(self, keep):
         """
         Drop files we *received* and have not used for keep_hours, then the oldest of them until
-        the folder is under keep_max_mb.  `keep` (the file on the clipboard right now) is never
-        removed.
+        the folder is under keep_max_mb.  `keep`, the paths on the clipboard right now and those of
+        a group still arriving, is never removed: a group goes onto the clipboard only once its last
+        member is in, and pruning an early member in the meantime would leave it incomplete.
 
         **Counting and deleting have deliberately different scopes.** The budget counts everything
         in files_dir, because the folder's size is the folder's size and the user's own files take
@@ -963,7 +1017,7 @@ class FileCache:
                     continue
                 st = e.stat()
                 counted += st.st_size                       # the budget sees the whole folder
-                if p == keep:
+                if p in keep:
                     continue
                 known = self.index.get(n)
                 removable = n.endswith(".part") or (known is not None and len(known) > 3
@@ -1009,6 +1063,22 @@ class FileCache:
 
 
 # ----------------------------------------------------------------------------- sync state
+class GroupRx:
+    """A group of files being received: what its OFFERs said, and which members are here."""
+
+    def __init__(self, bid: str, count: int, total: int, hdr: dict, origin):
+        self.id, self.count, self.total = bid, count, total
+        self.origin = origin
+        self.seq = int(hdr.get("seq", 0) or 0)
+        self.from_id = str(hdr.get("from", ""))
+        self.to = [str(x) for x in (hdr.get("to") or [])]
+        self.forwarded = bool(hdr.get("forwarded", False))
+        self.limit_waived = bool(hdr.get("limit_waived", False))
+        self.members = {}      # index: the member's OFFER header
+        self.paths = {}        # index: where the member is on disk, once it is
+        self.active = None     # the member being fetched now
+
+
 class SyncState:
     """
     Text: CLIP frames, pushed as-is.
@@ -1056,7 +1126,12 @@ class SyncState:
         self.own_clip_seq = 0
         self.clip_write_lock = threading.Lock()
         self.last_copy_at = 0.0      # monotonic time of the last local copy that went out
-        self.last_set_path = None    # file we last put on the clipboard, which prune must keep
+        self.last_set_paths = ()     # files we last put on the clipboard, which prune must keep
+        # Groups of files arriving, by group id, and the group each member belongs to. A group is
+        # fetched one member at a time, in order, and goes onto the clipboard only once every
+        # member is here (see _group_next).
+        self.groups: dict[str, GroupRx] = {}
+        self.member_group: dict[str, str] = {}
         self.last_announce = 0.0     # monotonic time of the last T_KEYS broadcast (rate limit)
         self.last_announced_keys = None   # (psk, since, next) of it; only exact repeats are damped
         self.aborted = {}            # maps a sha to the time of its last ABORT (pull loops check it)
@@ -1291,7 +1366,8 @@ class SyncState:
 
     # -- frames --
     def header(self, item: Item, *, forwarded: bool = False, from_id: str = "",
-               seq: int = 0, to=None) -> dict:
+               seq: int = 0, to=None, group: Item = None, index: int = 0,
+               limit_waived: bool = False) -> dict:
         """An OFFER header.
 
         `forwarded` is what caps a file at one hop, exactly as it does for text: a node that
@@ -1303,10 +1379,27 @@ class SyncState:
         `seq` and `from` together with the digest are also the seen-set key, so a forwarded copy of
         a file keeps the *originator's* identity rather than acquiring ours.
         """
-        return {"seq": seq or int(time.time() * 1000), "name": item.name, "mime": item.mime,
-                "size": item.size, "sha256": item.sha256, "forwarded": forwarded,
-                "from": from_id or node_id(),
-                "to": list(self.known_peer_ids()) if to is None else list(to)}
+        hdr = {"seq": seq or int(time.time() * 1000), "name": item.name, "mime": item.mime,
+               "size": item.size, "sha256": item.sha256, "forwarded": forwarded,
+               "from": from_id or node_id(),
+               "to": list(self.known_peer_ids()) if to is None else list(to)}
+        if group is not None:
+            # A member of a group: which group, where in it, and the group's total, so the receiver
+            # can refuse the whole group on its first OFFER rather than part of the way through.
+            hdr.update({"bundle": group.sha256, "index": index, "count": len(group.members),
+                        "total": group.size})
+        if limit_waived:
+            hdr["limit_waived"] = True
+        return hdr
+
+    def keep_paths(self) -> set:
+        """What prune must not touch: the files on the clipboard, and every member already in of a
+        group still arriving."""
+        with self.lock:
+            keep = set(self.last_set_paths)
+            for g in self.groups.values():
+                keep.update(g.paths.values())
+        return keep
 
     def announce(self, item: Item, targets, *, ts=0, from_id="", forwarded=False, extra_to=None,
                  seq=0):
@@ -1326,12 +1419,21 @@ class SyncState:
                         "sha256": item.sha256,
                         "data": item.text,
                     })
-                elif item.size > c.limit:
+                elif item.size > c.limit and not item.limit_waived:
                     log.info("not offering %s to %s: %d bytes > %d (%s link)", item.name, c.device, item.size,
                              c.limit, "lan" if c.lan else "internet")
+                elif item.kind == "files":
+                    # Every member at once, under one seq: the receiver fetches them in order
+                    # itself, so the offers only have to tell it what the group holds.
+                    group_seq = seq or int(time.time() * 1000)
+                    for i, m in enumerate(item.members):
+                        c.send_json(T_OFFER, self.header(m, forwarded=forwarded, from_id=from_id,
+                                                         seq=group_seq, to=all_ids, group=item, index=i,
+                                                         limit_waived=item.limit_waived))
+                    log.info("offered %s to %s%s", item, c.device, " (forwarded)" if forwarded else "")
                 else:
                     c.send_json(T_OFFER, self.header(item, forwarded=forwarded, from_id=from_id,
-                                                     seq=seq, to=all_ids))
+                                                     seq=seq, to=all_ids, limit_waived=item.limit_waived))
                     log.info("offered %s to %s%s", item.name, c.device,
                              " (forwarded)" if forwarded else "")
             except Exception as e:
@@ -1401,6 +1503,8 @@ class SyncState:
             self.last_copy_at = now
             previous = self.latest_item
             self.sent_hashes.add(h)
+            for m in item.files():
+                self.sent_hashes.add(m.sha256)
             self.latest_item = item
             # Files are versioned exactly like text, so HELLO states what this node really holds
             # and catch_up can tell a peer that missed a file apart from one that has it.
@@ -1408,22 +1512,32 @@ class SyncState:
             self.clip_from = node_id()
             self.clip_sha = h
             targets = list(self.clients)
+            # A copy here outranks any group still arriving, which would otherwise land on the
+            # clipboard over it once its last member came in.
+            self.groups.clear()
+            self.member_group.clear()
         # a newer clip supersedes whatever is still in flight, in either direction
-        if previous is not None and previous.kind == "file" and previous.sha256 != h:
-            self.abort(previous.sha256, "superseded by a newer clip on the PC", notify=targets)
+        mine = {m.sha256 for m in item.files()}
+        if previous is not None:
+            for m in previous.files():
+                if m.sha256 not in mine:
+                    self.abort(m.sha256, "superseded by a newer clip on the PC", notify=targets)
         for sha, pt in list(self.cache.partials.items()):
-            if pt.streams > 0 and sha != h:
+            if pt.streams > 0 and sha not in mine:
                 self.abort(sha, "superseded by a newer clip on the PC", notify=[pt.origin] if pt.origin else None)
-        if item.kind == "file":
+        for m in item.files():
             # "local": this is a file the user copied here, or a screenshot we just wrote. prune
             # must not delete it out from under a peer that is about to ask for it.
-            self.cache.put(h, item.path, origin="local")
-            self.clear_abort(h)
+            self.cache.put(m.sha256, m.path, origin="local")
+            self.clear_abort(m.sha256)
         log.info("sent local clip to remote (%s)", item)
         self.announce(item, targets)
 
     # -- a peer offers a file --
     def on_offer(self, hdr: dict, origin: SecureChannel):
+        if hdr.get("bundle"):
+            self._on_group_offer(hdr, origin)
+            return
         sha = str(hdr.get("sha256", ""))
         name = safe_name(str(hdr.get("name", "clip")))
         size = int(hdr.get("size", -1))
@@ -1463,11 +1577,17 @@ class SyncState:
             log.info("offer from %s: %s already cached as %s", origin.device, name, path)
             self.cache.touch(path)
             return
-        if size < 0 or size > origin.limit:
+        waived = bool(hdr.get("limit_waived", False))
+        if size < 0 or (size > origin.limit and not waived):
             origin.send_json(T_SKIP, {"sha256": sha, "reason": f"{size} bytes > {origin.limit} ({'lan' if origin.lan else 'internet'} link)"})
             log.info("offer from %s: %s (%d bytes) skipped, over the %s limit", origin.device, name, size,
                      "lan" if origin.lan else "internet")
             return
+        if size > origin.limit:
+            log.info("offer from %s: %s (%d bytes) is over the %s limit, which its sender lifted for it",
+                     origin.device, name, size, "lan" if origin.lan else "internet")
+        # A single file from this device replaces any group it was still giving us.
+        self._drop_groups(origin)
 
         # --- Relay election ---
         # A file offered to N peers is otherwise uploaded N times, and the origin is often the
@@ -1499,6 +1619,158 @@ class SyncState:
 
         # Normal WANT path.
         self._want_from_peer(hdr, origin)
+
+    # -- a peer offers a group of files --
+    def _on_group_offer(self, hdr: dict, origin: SecureChannel):
+        """
+        One member of a group. The group is decided on as a whole: its total against this link's
+        limit, unless its originator lifted the limit; its identity against what this node already
+        holds. Members are then fetched one at a time, in order, so a group moves through the same
+        single transfer per peer that one file does, and goes onto the clipboard when the last is in.
+
+        No relay election: a relay offers what it fetched as a single file, so a member fetched
+        through one would arrive outside its group. Every member comes straight from the origin.
+        """
+        sha = str(hdr.get("sha256", ""))
+        bid = str(hdr.get("bundle", ""))
+        try:
+            index, count, total = int(hdr.get("index", -1)), int(hdr.get("count", 0)), int(hdr.get("total", -1))
+        except (TypeError, ValueError):
+            index, count, total = -1, 0, -1
+        if not sha or count < 1 or not 0 <= index < count or total < 0:
+            origin.send_json(T_SKIP, {"sha256": sha, "reason": "malformed group offer"})
+            return
+        waived = bool(hdr.get("limit_waived", False))
+        with self.lock:
+            # Already on our clipboard, or our own coming back: nothing to fetch, and the
+            # clipboard must not be written again.
+            known = bid == self.clip_sha or bid in self.sent_hashes or bid in self.remote_hashes
+        if known:
+            origin.send_json(T_HAVE, {"sha256": sha})
+            return
+        if total > origin.limit and not waived:
+            origin.send_json(T_SKIP, {"sha256": sha, "reason": f"group of {total} bytes > {origin.limit} ({'lan' if origin.lan else 'internet'} link)"})
+            if index == 0:
+                log.info("group from %s: %d files, %d bytes, skipped, over the %s limit", origin.device,
+                         count, total, "lan" if origin.lan else "internet")
+            return
+        with self.lock:
+            g = self.groups.get(bid)
+            if g is None:
+                # A new group from this device replaces anything it was still giving us.
+                for other_id in [k for k, v in self.groups.items() if v.origin is origin]:
+                    self._forget_group_locked(other_id)
+                g = GroupRx(bid, count, total, hdr, origin)
+                self.groups[bid] = g
+                if total > origin.limit:
+                    log.info("group from %s: %d files, %d bytes, over the %s limit, which its sender lifted",
+                             origin.device, count, total, "lan" if origin.lan else "internet")
+            elif g.origin not in self.clients:
+                g.origin = origin               # the same group again, over a link that is still up
+            g.members[index] = hdr
+            self.member_group[sha] = bid
+            reoffer = sha == g.active
+        path = self.cache.get(sha)
+        if path is not None:
+            self.cache.touch(path)
+            with self.lock:
+                g.paths[index] = path
+            origin.send_json(T_HAVE, {"sha256": sha})
+        self._group_next(g, again=reoffer)
+
+    def _group_next(self, g: "GroupRx", again: bool = False):
+        """Fetch the next member of `g` that is not here yet, or apply the group when none is left.
+
+        `again` is a member being offered a second time while it is the one being fetched, after a
+        reconnect or a catch-up: it is asked for again, which resumes it from its partial file.
+        """
+        with self.lock:
+            if self.groups.get(g.id) is not g:
+                return                          # superseded or already applied
+            if len(g.paths) == g.count:
+                del self.groups[g.id]
+                for m in g.members.values():
+                    self.member_group.pop(str(m.get("sha256", "")), None)
+                complete = True
+            else:
+                complete = False
+                if g.active is not None and not again:
+                    return
+                waiting = sorted(i for i in g.members if i not in g.paths)
+                if not waiting:
+                    return                      # the next member has not been offered yet
+                hdr = g.members[waiting[0]]
+                g.active = str(hdr.get("sha256", ""))
+                origin = g.origin
+        if complete:
+            self._apply_group(g)
+            return
+        self._want_from_peer(hdr, origin)
+
+    def _member_done(self, sha: str, path: str) -> bool:
+        """A file finished arriving. True when it is a member of a group, which then moves on."""
+        with self.lock:
+            bid = self.member_group.get(sha)
+            g = self.groups.get(bid) if bid else None
+            if g is None:
+                return False
+            for i, m in g.members.items():
+                if str(m.get("sha256", "")) == sha:
+                    g.paths[i] = path
+            if g.active == sha:
+                g.active = None
+        self._group_next(g)
+        return True
+
+    def _forget_group_locked(self, bid: str):
+        g = self.groups.pop(bid, None)
+        if g is not None:
+            for m in g.members.values():
+                self.member_group.pop(str(m.get("sha256", "")), None)
+
+    def _drop_groups(self, origin: SecureChannel):
+        with self.lock:
+            for bid in [k for k, v in self.groups.items() if v.origin is origin]:
+                self._forget_group_locked(bid)
+
+    def _apply_group(self, g: "GroupRx"):
+        """Every member of a group is here: put them all on the clipboard, and forward the group
+        where a single file would go."""
+        members = []
+        for i in range(g.count):
+            hdr = g.members[i]
+            members.append(Item.from_path(g.paths[i], str(hdr.get("mime") or guess_mime(g.paths[i])),
+                                          str(hdr.get("sha256", ""))))
+        item = Item.group(members, limit_waived=g.limit_waived)
+        item._sha = g.id                        # the originator's id, which every node keys on
+        origin = g.origin
+        with self.lock:
+            if g.id in self.sent_hashes or g.id in self.remote_hashes:
+                return
+            self.remote_hashes.add(g.id)
+            for m in members:
+                self.remote_hashes.add(m.sha256)
+            self.latest_item = item
+            if g.seq > 0:
+                self.clip_ts = g.seq - getattr(origin, "clock_offset", 0)
+                self.clip_from = g.from_id or (origin.node_id or "")
+            self.clip_sha = g.id
+            others = [c for c in self.clients if c is not origin]
+            self.last_set_paths = tuple(m.path for m in members)
+        log.info("applied remote(%s) clip locally (%s%s)", origin.device, item,
+                 ", forwarded" if g.forwarded else "")
+        if not self.write_clipboard(clipboard_set_files, [m.path for m in members], members[0].mime):
+            log.warning("failed to set clipboard")
+        self.cache.prune(self.keep_paths())
+        if g.forwarded or not others:
+            return
+        to_set = set(g.to)
+        to_set.add(g.from_id or (origin.node_id or ""))
+        to_set.add(node_id())
+        targets = [c for c in others if c.node_id and c.node_id not in to_set]
+        if targets:
+            self.announce(item, targets, forwarded=True, from_id=g.from_id or node_id(),
+                          seq=g.seq, extra_to=to_set)
 
     def _want_from_peer(self, hdr: dict, origin: SecureChannel):
         """The common WANT path: prepare a Partial, send WANT (extracted for relay fallback)."""
@@ -1667,7 +1939,11 @@ class SyncState:
         self.cache.partials.pop(pt.sha, None)
         self.cache.put(pt.sha, path, origin="remote")
         log.info("saved %s", path)
-        self._apply_remote(Item.from_path(path, pt.mime, pt.sha), pt.origin or ch,
+        if self._member_done(pt.sha, path):
+            return
+        received = Item.from_path(path, pt.mime, pt.sha)
+        received.limit_waived = pt.limit_waived
+        self._apply_remote(received, pt.origin or ch,
                            forwarded=pt.forwarded, to=pt.to, from_id=pt.origin_id, seq=pt.seq)
         # Offer it to every waiter that asked us to relay this file, carrying the originator's
         # seq/from, since this is the only caller that still holds them, and without them the completed
@@ -2016,10 +2292,11 @@ class SyncState:
             others = [c for c in self.clients if c is not origin]
         log.info("applied remote(%s) clip locally (%s%s)", origin.device, item,
                  ", forwarded" if forwarded else "")
-        self.last_set_path = item.path
-        if not self.write_clipboard(clipboard_set_file, item.path, item.mime):
+        with self.lock:
+            self.last_set_paths = (item.path,)
+        if not self.write_clipboard(clipboard_set_files, [item.path], item.mime):
             log.warning("failed to set clipboard")
-        self.cache.prune(item.path)
+        self.cache.prune(self.keep_paths())
         if forwarded or not others:
             return                       # one hop only, as for text
         to_set = set(to or ())
@@ -3116,7 +3393,7 @@ def mdns_thread(cfg: Cfg):
     # what the service is, so "ClipSync on" was repeating it in the one field that exists to say
     # *which* device; and the instance name is what the peer sheet shows and what the dialler keys a
     # target by, so it wants to read like a device, not like a sentence.
-    name = cfg.mdns_name or host
+    name = host
     # `v` is published and, on THIS service type, read by nobody, so it is stated plainly rather than
     # left as a field that looks like a negotiation.  This end never browses _clipsync._tcp at all
     # (there is no ServiceBrowser for it anywhere in this file); Android browses it, and its dialler
@@ -3264,7 +3541,7 @@ def heartbeat_thread(state: SyncState):
                 except OSError:
                     pass
         try:
-            state.cache.prune(state.last_set_path)
+            state.cache.prune(state.keep_paths())
         except Exception as e:
             log.info("prune failed: %s", e)
 

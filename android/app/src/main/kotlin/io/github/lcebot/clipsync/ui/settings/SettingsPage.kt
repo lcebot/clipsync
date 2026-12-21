@@ -63,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -70,6 +71,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
@@ -117,8 +119,8 @@ import io.github.lcebot.clipsync.ui.common.segmentColors
 import io.github.lcebot.clipsync.ui.common.segmentShape
 import io.github.lcebot.clipsync.ui.status.StatusUi
 import io.github.lcebot.clipsync.ui.theme.withTabularFigures
-import kotlinx.coroutines.flow.drop
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.drop
 
 /**
  * The Settings page and the app's home: the service's switch, then every field of the config file,
@@ -252,12 +254,10 @@ internal fun SettingsPage(
                 )
             }
             conditionalRow(visible = settings.discovery) { shape ->
-                val ms = SettingsRules.snap(Config.BROWSE_STEPS_MS, settings.browseIndex)
                 StepSlider(
                     shape = shape,
                     label = stringResource(R.string.browse_label),
-                    valueText = stringResource(R.string.value_ms, ms),
-                    positions = Config.BROWSE_STEPS_MS.size,
+                    values = Config.BROWSE_STEPS_MS.map { stringResource(R.string.value_ms, it) },
                     index = settings.browseIndex,
                     onIndex = { settings.browseIndex = it },
                     haptics = haptics,
@@ -316,12 +316,10 @@ internal fun SettingsPage(
                 )
             }
             row { shape ->
-                val threads = SettingsRules.snap(Config.THREAD_STEPS, settings.threadsIndex)
                 StepSlider(
                     shape = shape,
                     label = stringResource(R.string.threads_label),
-                    valueText = threads.toString(),
-                    positions = Config.THREAD_STEPS.size,
+                    values = Config.THREAD_STEPS.map { it.toString() },
                     index = settings.threadsIndex,
                     onIndex = { settings.threadsIndex = it },
                     haptics = haptics,
@@ -726,12 +724,13 @@ private val SETTING_ICON_SIZE = 40.dp
 private fun StepSlider(
     shape: Shape,
     label: String,
-    valueText: String,
-    positions: Int,
+    values: List<String>,
     index: Int,
     onIndex: (Int) -> Unit,
     haptics: Haptics,
 ) {
+    val positions = values.size
+    val valueText = values[index.coerceIn(values.indices)]
     val interactions = remember { MutableInteractionSource() }
     SliderGrabHaptics(interactions, haptics)
     // The state runs over 0 to 1, with one detent per position between the ends; the index is the
@@ -770,12 +769,22 @@ private fun StepSlider(
                                     .padding(VALUE_INDICATOR_PADDING),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    valueText,
-                                    style = MaterialTheme.typography.labelLarge.withTabularFigures(),
-                                    color = MaterialTheme.colorScheme.inverseOnSurface,
-                                    textAlign = TextAlign.Center,
-                                )
+                                // Every value is laid out and only the current one is drawn, so the
+                                // pill is always as wide as the widest value. The label is a popup,
+                                // and a popup that changes size as it moves is carried over by the
+                                // window with a slide that no other step gets. The slider's state
+                                // description already speaks the value, so the pill says nothing.
+                                values.forEach { v ->
+                                    Text(
+                                        v,
+                                        style = MaterialTheme.typography.labelLarge.withTabularFigures(),
+                                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .alpha(if (v == valueText) 1f else 0f)
+                                            .clearAndSetSemantics {},
+                                    )
+                                }
                             }
                         },
                         interactionSource = interactions,

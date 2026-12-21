@@ -9,6 +9,8 @@ images and files all supported.
 
 - Your devices connect to each other directly. Everyone dials everyone they can see and everyone listens, so a phone and a tablet on the same Wi-Fi talk to each other whether or not the PC is switched on.
 - ClipSync also works as a simple file transfer tool: files are split into chunks and sent over several connections at once, an interrupted transfer resumes instead of starting over, and a file the other side already has is not sent again.
+- Several files copied together travel as one clip. Where an app or a device can paste only one file, the first is on the clipboard and all of them are in the received files folder. Folders are not copied.
+- On Android, **Copy to ClipSync** in the share sheet and in "open with" puts any file, or several, on the clipboard and on your other devices.
 - On the same LAN, devices find each other by mDNS that requires no additional setup. With a DDNS name pointing at your PC over IPv6, a phone reaches it from mobile data too. When several devices on one network are offered the same file, only one of them downloads it over the expensive link and passes it to the rest.
 - With root privileges, sync process is exempted from the system freezer and is restarted if the system kills it. Also usable without root in one direction. See below.
 - Messages are encrypted with a pre-shared key that rotates automatically every couple of days, so nothing is readable in transit and a key that leaked stops being useful on its own.
@@ -62,7 +64,10 @@ The release contains two files:
 | File | What it is |
 |---|---|
 | `app-release.apk` | The Android app and Xposed module |
-| `windows.zip` | The PC side: `ClipSync.exe` with the runtime it needs, `install.ps1` and `uninstall.ps1` |
+| `windows.zip` | The PC side: `ClipSync.exe`, `install.ps1` and `uninstall.ps1`, with the program and its runtime in `app\` |
+
+Update every device to the same release. Devices on different releases may refuse to connect to
+each other, and the log says so.
 
 ---
 
@@ -87,14 +92,15 @@ files are left alone. Run `ClipSync.exe` to open the settings window again later
 
 In the settings window, either:
 
-- **Generate random PSK key**, if this is your first device, then **Share this key…** when you set
-  up the next one; or
-- **Pair with a device…**, if a phone is already set up: tap **Pair new devices** there, and type the
-  nine digits it shows. It displays them in threes, as "123 456 789", and the spaces are only there
-  to be read; type them or leave them out, either works.
+- **Pair new devices**, if this is your first device. With no key set yet it makes one, saves it
+  and starts the service on it, then shows the code the next device enters; or
+- **Pair and get the existing key**, if a phone is already set up: tap **Pair new devices** there,
+  and type the nine digits it shows. It displays them in threes, as "123 456 789", and the spaces
+  are only there to be read; type them or leave them out, either works. The key is saved and the
+  service restarts as soon as it arrives.
 
-If your devices will reach this PC at an address, turn on **Direct connections** and add it: a DDNS
-name, a static address, whatever applies. For a LAN-only setup there is nothing to add: **Local
+If your devices will reach this PC at an address, turn on **Direct connection by address** and add
+it: a DDNS name, a static address, whatever applies. For a LAN-only setup there is nothing to add: **Local
 network discovery** is enough to be found. Press **Apply**.
 
 ### 2. Android (on each device)
@@ -102,10 +108,11 @@ network discovery** is enough to be found. Press **Apply**.
 1. Install `app-release.apk`.
 2. *(rooted devices)* In **LSPosed**, enable **ClipSync** with scope **System Framework**, then
    **reboot**. On a device without root, everything except background upload works anyway.
-3. Open the app. It walks you through setup the first time: choose **I have another ClipSync
-   device** and enter the code the other one is showing, or **This is my first device** to make a key
-   and hand it out. **Set up ClipSync** in Settings opens the same thing again later.
-4. To reach a PC that is not on this network, turn on **Direct connections** and add its address.
+3. Open the app. It walks you through setup the first time: choose **Pair and get the existing
+   key** and enter the code the other one is showing, or **Create a new key** to make a key and hand
+   it out. **Setup guide** in Settings opens the same thing again later.
+4. To reach a PC that is not on this network, turn on **Direct connection by address** and add its
+   address.
    **Local network discovery** needs nothing configured. Then press **Apply** or **Start**.
 5. If the app shows a battery card, tap **Allow**. It keeps Android from suspending the connection.
 
@@ -121,8 +128,11 @@ connected with the reason why. The **Log** tab shows everything as it happens.
 - **Received files.** They land in `Download/ClipSync` on Android and in the `received` folder next
   to `clipsync.py` on Windows. Files are put on the clipboard so you can paste them straight into
   a file manager. The file receive paths are all configurable.
-- **Size limits.** 1 MB of text, 10 MB per file over the Internet, 100 MB per file on the LAN. All
-  three are configurable.
+- **Size limits.** 1 MB of text, 10 MB of files over the Internet, 100 MB of files on the LAN. The
+  file limits count everything copied at once, so several files together are within the limit or
+  none of them is sent. The LAN limit can't be less than the Internet one. All three are
+  configurable, and when you copy through **Copy to ClipSync**, it offers to lift the limits for
+  that one copy.
 - **Big files.** They are split into chunks and sent over 8 connections at once. If a transfer is
   cut off, the rest is resumed rather than restarted, and a file the other side already has is
   never sent twice.
@@ -134,24 +144,25 @@ connected with the reason why. The **Log** tab shows everything as it happens.
 ## Settings
 
 Everything below is in the app's **Settings** tab, and most of it also exists on the PC, in
-`ClipSync.exe`, which writes `config.json` beside itself. Fields are validated as you type on both, and
+`ClipSync.exe`, which writes `data\config.json`. Fields are validated as you type on both, and
 **Apply** stays disabled until they are all valid.
 
 | Setting | Default | Notes |
 |---|---|---|
 | Port | `47521` | Must match the PC |
-| PSK | none | 64 hex characters, identical on every device. **Generate random PSK key** under the field makes one |
+| Rotate key automatically | on | A new key every 48 hours, sent to the other devices. On for new installs; a device that saved its settings before keeps what it saved |
+| PSK | none | 64 hex characters, identical on every device. **Generate a random key** makes one. It sits under the field in the app and beside the setting's name on the PC |
 | Local network discovery | on | Find peers on this network by mDNS. Needs no configuration |
-| Direct connections | off | Connect to addresses you list. A host name or a literal IPv4/IPv6 address, with dynamic DNS being one option, not a requirement |
+| Direct connection by address | off | Connect to addresses you list. A host name or a literal IPv4/IPv6 address, with dynamic DNS being one option, not a requirement |
 | This device's addresses | empty | Names that point at *this* device, if any. ClipSync uses them to recognise itself, so it never dials itself and refuses one of them typed into the list above |
 | mDNS browse timeout | 4 s | How long to look for the PC on the LAN before giving up |
 | Max text | 1 MB | Larger clips are not sent |
-| Max file (Internet) | 10 MB | |
-| Max file (LAN) | 100 MB | |
+| Max file (Internet) | 10 MB | The total of one copy |
+| Max file (LAN) | 100 MB | The total of one copy; at least the Internet limit |
 | Parallel connections | 8 | 1-16 |
 | Received files folder | `Download/ClipSync` | Anywhere under `Download/` or `Documents/` |
-| Keep for | 2 h | `0` keeps them forever |
-| Keep at most | 256 MB | `0` for no limit |
+| Retention period | 2 h | Leave blank to keep them forever |
+| Maximum size | 256 MB | Leave blank for no limit |
 
 Settings are saved on the device and survive reboots and updates.
 
@@ -161,7 +172,7 @@ Settings are saved on the device and survive reboots and updates.
 |---|---|
 | Copies made **while the app is in the background** never arrive, but the PC to phone direction works | Expected on a device without root. On a rooted one it means the module is not active: download needs no hook, so a working PC to phone direction proves nothing. Enable ClipSync in LSPosed with scope **System Framework** and reboot. |
 | Status stays `Stopped` or keeps reconnecting | Open the **Log** tab and the logs should name the reason. For example, `direct path failed (name)` means that address did not resolve or did not answer, typically because there is no IPv6 or no AAAA record on this network; local discovery is raced alongside it and takes over by itself. |
-| `mdns: no _clipsync._tcp service found` | The PC is not advertising. Check `clipsync.log` on the PC: missing `zeroconf`, UDP 5353 blocked, or Wi-Fi client isolation. |
+| `mdns: no _clipsync._tcp service found` | The PC is not advertising. Check `data\clipsync.log` on the PC: missing `zeroconf`, UDP 5353 blocked, or Wi-Fi client isolation. |
 | Connected, but nothing arrives | PC firewall or router IPv6 inbound. `clipsync.log` should show the device connecting. |
 | `decrypt error` in `clipsync.log` | The PSK differs between the PC and that device. This also happens on its own if a device has been off for more than about a week: the key has rotated past what it still has, and it needs to be paired again. |
 | Works on one device, not the other | Both must appear as connected in `clipsync.log`. A device whose screen is off is disconnected on purpose. |
