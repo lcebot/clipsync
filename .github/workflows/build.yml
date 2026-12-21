@@ -6,10 +6,9 @@
 #   KEY_ALIAS          - optional, defaults to the store's only alias
 #   KEY_PASSWORD       - optional, defaults to KEYSTORE_PASSWORD
 #
-# Output: workflow artifact "clipsync" (APK and windows.zip, and outside releases also the test APK
-# that answers adb). Publishing a release attaches the APK and windows.zip to that release. The two
-# sides build in parallel, each into an artifact of its own that lives only until the publish job
-# has gathered them into "clipsync".
+# Output: workflow artifact "clipsync" (APK and windows.zip). Publishing a release attaches both
+# files to that release. The two sides build in parallel, each into an artifact of its own that
+# lives only until the publish job has gathered them into "clipsync".
 name: build
 on:
   push:
@@ -137,20 +136,10 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease $VERSION_ARGS
 
-      # The build that answers commands over adb (android/app/src/hooks), for testing and never
-      # for a release.
-      - name: build test hooks
-        if: github.event_name != 'release'
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle assembleHooks $VERSION_ARGS
-
       - uses: actions/upload-artifact@v7
         with:
           name: apk
-          path: android/app/build/outputs/apk/*/*.apk
+          path: android/app/build/outputs/apk/release/*.apk
           retention-days: 1
 
   windows:

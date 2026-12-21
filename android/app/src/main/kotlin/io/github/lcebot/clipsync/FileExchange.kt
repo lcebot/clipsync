@@ -913,7 +913,13 @@ internal class FileExchange internal constructor(
         if (f == null) {
             val cached: Uri? = cache.get(sha)
             // No limit here: the cache holds only what this device accepted, waived limits included.
-            if (cached != null) f = Files.stat(ctx, cached, Long.MAX_VALUE)
+            if (cached != null) f = Files.stat(ctx, cached, Long.MAX_VALUE)?.let { s ->
+                // Under the name it arrived with: the copy here may carry the " (1)" the folder
+                // added to keep it apart from an older file of the same name.
+                val original = cache.nameOf(sha)
+                if (original.isNullOrEmpty() || original == s.name) s
+                else Files.Ref(s.uri, original, s.mime, s.size, s.sha256)
+            }
         }
         return if (f != null && f.sha256 == sha) f else null
     }

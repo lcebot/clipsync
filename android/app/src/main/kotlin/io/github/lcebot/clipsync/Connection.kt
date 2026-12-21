@@ -737,7 +737,6 @@ class Connection : AutoCloseable {
         // `has` test is what distinguishes "the peer says we are not on one LAN" from "the peer said
         // nothing", which are different answers and must not collapse into false.
         if (inbound && theirs.has(Hello.K_LAN)) lanPeer = theirs.lan
-        if (TestHooks.internet(id, peerLabel)) lanPeer = false      // the test build's, see src/hooks
         return theirs
     }
 
@@ -791,7 +790,8 @@ class Connection : AutoCloseable {
         peerName = r[2].toString()
         peerLabel = peerName
         peer = "$peerName [$remote]"
-        lanPeer = "mdns" == via || (ctx != null && OnLink.isOnLink(ctx, net, socket.inetAddress))
+        lanPeer = "mdns" == via || OnLink.isPrivate(socket.inetAddress) ||
+                (ctx != null && OnLink.isOnLink(ctx, net, socket.inetAddress))
         socket.setSoTimeout(if (inbound) HANDSHAKE_TIMEOUT_MS else READ_TIMEOUT_MS)
         socket.setTcpNoDelay(true)
         // A hint to the kernel and nothing more: Android's default idle time before the first probe
@@ -861,6 +861,18 @@ class Connection : AutoCloseable {
 
         fun isOnLink(ctx: Context, net: Network?, a: InetAddress?): Boolean {
             return a != null && onLink(a, mine(ctx, net))
+        }
+
+        /**
+         * An address that only ever names a device on a local network: IPv4 private and link-local
+         * ranges, IPv6 unique local (fc00::/7) and link-local, and loopback. The PC judges a link by
+         * the same rule. It covers a direct address on another subnet of the same network, which
+         * the prefix test above does not.
+         */
+        fun isPrivate(a: InetAddress?): Boolean {
+            if (a == null) return false
+            if (a.isLoopbackAddress || a.isLinkLocalAddress || a.isSiteLocalAddress) return true
+            return a is Inet6Address && (a.address[0].toInt() and 0xfe) == 0xfc
         }
 
         fun sort(ctx: Context, net: Network?, `in`: List<Mdns.Candidate>): List<Mdns.Candidate> {

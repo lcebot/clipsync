@@ -59,6 +59,9 @@ class SyncService : Service() {
         // device has one radio: the heartbeat is per-device even though the interval is chosen from the
         // transport all its links share.
         private const val PING_WIFI_MS = 30_000L
+        /** A bind the port refused is tried again for 10 s, matching the PC. */
+        private const val LISTEN_RETRIES = 40
+        private const val LISTEN_RETRY_MS = 250L
         private const val PING_MOBILE_MS = 45_000L
         /**
          * How long a dialer waits after a screen-off delivery burst before trying again.
@@ -515,7 +518,6 @@ class SyncService : Service() {
         // later "connected" line to the session it belongs to.
         Logger.i("ClipSync " + Node.name() + ", node " + Node.shortId(Node.id()) +
                 " (protocol " + Connection.PROTOCOL_VERSION + ")")
-        TestHooks.init(this)            // the test build's, see src/hooks
         startForegroundQuiet()             // must happen promptly after startForegroundService()
         try {
             cfg = Config.load(this)
@@ -1387,8 +1389,8 @@ class SyncService : Service() {
 
         override fun onConnected(link: Link) {
             val c = link.connection()
-            val what = if (c.lanPeer) "LAN link, file limit " + cfg.maxFileBytesLocal / (1024 * 1024) + " MB"
-                       else "internet link, file limit " + cfg.maxFileBytes / (1024 * 1024) + " MB"
+            val what = (if (c.lanPeer) "LAN link" else "internet link") +
+                    ", file limit " + FileExchange.limitFor(cfg, c) / (1024 * 1024) + " MB"
             Logger.i("connected via " + c.via + " to " + c.peer + " [" +
                     Node.shortId(c.peerId) + "] (" + what + ")")
             // Tell the peer our key schedule, so it can align its successor with ours. Both ends
@@ -1439,6 +1441,9 @@ class SyncService : Service() {
     private var server: Server? = null
     @Volatile
     private var advert: Mdns.Advert? = null
+    /** Bumped by every start and stop, so a bind still retrying for an older start gives up. */
+    private var listenGen = 0
+    private val listenLock = Any()
 
     /**
      * Bind the port and advertise, replacing whatever was there before.
@@ -1453,14 +1458,34 @@ class SyncService : Service() {
      */
     private fun startListening() {
         stopListening()
-        try {
-            server = Server.start(this, serverHandler, cfg.port)
-            Logger.i("listening on [::]:" + cfg.port)
-        } catch (e: Exception) {
-            Logger.w("cannot listen on port " + cfg.port + ": " + e +
-                    "; this device can still reach peers, but no peer can reach it")
+        val gen = synchronized(listenLock) { ++listenGen }
+        if (!listen(gen, false)) {
+            // The socket closed a moment ago can hold the port until its accept thread lets go of it,
+            // so a reload can find it still taken. The PC waits it out the same way.
+            Thread({
+                for (i in 1..LISTEN_RETRIES) {
+                    try { Thread.sleep(LISTEN_RETRY_MS) } catch (e: InterruptedException) { return@Thread }
+                    if (!running || listen(gen, i == LISTEN_RETRIES)) return@Thread
+                }
+            }, "clipsync-listen").start()
         }
         republishAdvert(null)
+    }
+
+    /** One try at binding for start [gen]; true when done, which includes a newer start having taken over. */
+    private fun listen(gen: Int, last: Boolean): Boolean {
+        synchronized(listenLock) {
+            if (gen != listenGen) return true
+            return try {
+                server = Server.start(this, serverHandler, cfg.port)
+                Logger.i("listening on [::]:" + cfg.port)
+                true
+            } catch (e: Exception) {
+                if (last) Logger.w("cannot listen on port " + cfg.port + ": " + e +
+                        "; this device can still reach peers, but no peer can reach it")
+                false
+            }
+        }
     }
 
     /**
@@ -1488,8 +1513,12 @@ class SyncService : Service() {
     }
 
     private fun stopListening() {
-        val s = server
-        server = null
+        val s = synchronized(listenLock) {
+            listenGen++
+            val old = server
+            server = null
+            old
+        }
         s?.close()
         val a = advert
         advert = null

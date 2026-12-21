@@ -9,6 +9,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.Semaphore
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -58,6 +59,7 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
     private val handler: Handler = h
     private val socket: ServerSocket
     private val workers: ThreadPoolExecutor
+    private val slots = Semaphore(MAX_INBOUND)
 
     @Volatile
     private var closed = false
@@ -69,7 +71,7 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
             // The wildcard address, which is the IPv6 one on Android and accepts IPv4 through it.
             // Deliberately not pinned to a Network: the peers that reach us do so over whichever
             // interface they can, and a socket bound to one of them would refuse the rest.
-            s.bind(InetSocketAddress(port), 16)
+            s.bind(InetSocketAddress(port), LISTEN_BACKLOG)
         } catch (e: IOException) {
             try {
                 s.close()
@@ -78,8 +80,10 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
             throw e
         }
         this.socket = s
+        // No ceiling of its own: the slots are the ceiling, and a pool capped at the same number would
+        // turn away a connection in the moment between a worker giving back its slot and going idle.
         this.workers = ThreadPoolExecutor(
-            0, MAX_INBOUND, 30L, TimeUnit.SECONDS,
+            0, Int.MAX_VALUE, 30L, TimeUnit.SECONDS,
             SynchronousQueue<Runnable>(),
         ) { r ->
             val t = Thread(r, "clipsync-inbound")
@@ -97,9 +101,22 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
 
     private fun acceptLoop() {
         while (!closed) {
+            // A slot first, then the accept. With every slot taken, the next connection waits in the
+            // listen backlog until a transfer ends and frees one, rather than failing and costing
+            // its sender a round of retries. The wait has limits of its own: the caller gives up
+            // after its handshake timeout, and with the backlog full the system turns the rest away.
+            if (!slots.tryAcquire()) {
+                Logger.i("$MAX_INBOUND inbound connections; holding new ones until one ends")
+                try {
+                    while (!slots.tryAcquire(1, TimeUnit.SECONDS)) if (closed) return
+                } catch (ie: InterruptedException) {
+                    return
+                }
+            }
             val s: Socket = try {
                 socket.accept()
             } catch (e: IOException) {
+                slots.release()
                 if (closed || socket.isClosed) return      // the ordinary way this thread ends
                 // Anything else is transient: out of descriptors, or a connection reset between the
                 // SYN and the accept. Returning here would silently end every future inbound
@@ -114,9 +131,16 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
                 continue
             }
             try {
-                workers.execute { serve(s) }
+                workers.execute {
+                    try {
+                        serve(s)
+                    } finally {
+                        slots.release()
+                    }
+                }
             } catch (e: RejectedExecutionException) {
-                Logger.w("refusing " + s.remoteSocketAddress + ": " + MAX_INBOUND + " inbound connections already")
+                // Only once closed: the pool itself has no ceiling.
+                slots.release()
                 shut(s)
             }
         }
@@ -179,13 +203,18 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
         /**
          * Concurrent inbound connections.
          *
-         * Bounded, and rejecting rather than queueing: a queue would let an unauthenticated peer put
-         * unbounded work in front of a real one, and an unbounded pool would let it put unbounded
-         * threads on the phone. A handful of peers hold one control link each plus at most
-         * `threads` data connections during a transfer, so this is generous for the real case and
-         * still a ceiling for the other one.
+         * Bounded, with no queue of our own: a queue would let an unauthenticated peer put unbounded
+         * work in front of a real one, and unbounded threads would let it put them on the phone. A
+         * handful of peers hold one control link each plus at most `threads` data connections during
+         * a transfer, so this is generous for the real case and still a ceiling for the other one.
          */
         private const val MAX_INBOUND = 24
+
+        /**
+         * Connections the system holds for us while every slot is taken: one peer's full set of data
+         * connections, so a transfer starting while another runs waits rather than being turned away.
+         */
+        private const val LISTEN_BACKLOG = 32
 
         /**
          * Bind and start accepting.

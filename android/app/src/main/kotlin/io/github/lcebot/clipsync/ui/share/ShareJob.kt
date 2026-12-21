@@ -237,7 +237,8 @@ internal object ShareJob {
         // listener's; only an app in front may read, so a sheet already sent away keeps its own.
         val held = try { clipboard?.primaryClip } catch (e: Exception) { null }
         ClipboardBridge.shared = ClipboardBridge.Shared(refs, waived, held ?: cd)
-        val sha = Files.groupId(refs.map { it.sha256 })
+        // The id the copy goes out under: a single file is offered as itself, several as a group.
+        val sha = if (refs.size == 1) refs[0].sha256 else Files.groupId(refs.map { it.sha256 })
 
         if (!r.alive) {
             end(ctx, Ui.Local(refs.size))

@@ -89,7 +89,6 @@ from clipsync_config import (CHUNK, LOG_PATH, Cfg, is_self, Schedule, schedule_f
                              short_key, as_bool, check_psk, EXTEND_MS, PRE_RETIRE_MS)
 from clipsync_image import bmp_to_png, png_and_dib   # noqa: E402
 from clipsync_node import declaration, node_id, node_name, short_id   # noqa: E402
-import clipsync_testhooks   # noqa: E402
 # Frame types, the key schedule and SecureChannel, so that clipsync_pair.py can speak the protocol
 # without importing this module and its side effects.  A star import, unusually, because these are
 # the protocol's vocabulary and the whole file refers to them unqualified, which is what `__all__`
@@ -117,7 +116,14 @@ RELAY_START_TIMEOUT_S = 15
 # matters is the one the *opener* picks, which on a link between a PC and a phone is usually the phone.
 DATA_STREAMS = 8
 HEARTBEAT_INTERVAL = 30    # seconds between PINGs, matching Android's PING_WIFI_MS
-MAX_INBOUND = 24           # concurrent inbound connections, matching Server.MAX_INBOUND
+# Concurrent inbound connections. Every phone fetching a file opens up to 16 data connections beside
+# its control link, and the PC is the device several of them fetch from at once, so this sits well
+# above what three phones at 16 each need. It only has to stop a flood of sockets, and a worker
+# thread per connection is cheap on a PC.
+MAX_INBOUND = 64
+# Connections the system holds for us while every slot above is taken: one phone's full set of
+# data connections, so a transfer starting while another runs waits rather than being turned away.
+LISTEN_BACKLOG = 32
 # A connection that has not finished its handshake gets a much shorter leash than READ_TIMEOUT: a
 # peer that has said nothing at all is not a peer yet, and 90 seconds of silence per read is 90
 # seconds of a worker held by anyone who can open a socket. The absolute deadline inside
@@ -884,6 +890,9 @@ class FileCache:
         self.dir = pathlib.Path(cfg.files_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.partials = {}                     # maps a sha to its Partial (interrupted transfers, resumable)
+        # The name each received file arrived with. The copy on disk may carry the " (1)" that kept it
+        # apart from an older file, and a relay offers it on under the original.
+        self.names = {}
         self.index_path = self._index_path()
         # maps a name to [sha, size, mtime_ns, origin]. `origin` is "remote" for a file this service
         # received and "local" for anything else, such as a screenshot we wrote or a file the user
@@ -2002,6 +2011,7 @@ class SyncState:
         self.cache.partials.pop(pt.sha, None)
         self.relay_waits.pop(pt.sha, None)     # here, whichever way it came
         self.cache.put(pt.sha, path, origin="remote")
+        self.cache.names[pt.sha] = pt.name
         log.info("saved %s", path)
         self._receipt(pt.sha, pt.origin_id)
         # Offer it to every waiter that asked us to relay this file, carrying the originator's
@@ -2700,6 +2710,7 @@ class SyncState:
         if path is None:
             return
         item = Item.from_path(path)
+        item.name = self.cache.names.get(sha, item.name)
         for ch in waiters:
             with self.lock:
                 alive = ch in self.clients
@@ -3060,7 +3071,7 @@ def client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
             except Exception:
                 pass                           # it is closing regardless
             raise ConnectionError("that is this device")
-        ch.lan = clipsync_testhooks.lan(ch.node_id, ch.device, bool(hello.get("lan", False)))
+        ch.lan = bool(hello.get("lan", False))
         # The accepter answers with its own declaration, so both ends know who they are talking to.
         # Before protocol 2 this was one-way and only the PC learned anything.
         # clip_ts/clip_sha carry the local clip version so the peer can decide whether to catch us up.
@@ -3244,7 +3255,7 @@ def server_thread(cfg: Cfg, state: SyncState):
         exclusive_bind(srv)
         try:
             srv.bind(("::", cfg.port))
-            srv.listen(8)
+            srv.listen(LISTEN_BACKLOG)
             break
         except OSError as e:
             srv.close()
@@ -3259,14 +3270,12 @@ def server_thread(cfg: Cfg, state: SyncState):
                       cfg.port, e)
             os._exit(1)
     log.info("listening on [::]:%d", cfg.port)
-    # Bounded, and **rejecting rather than queueing**. A bare thread per connection let anyone who
-    # could open sockets decide how many threads this process has; a queue would be no better,
-    # because it lets an unauthenticated caller put unbounded work in front of a real peer. The
-    # executor caps how many run at once and the semaphore caps how many are admitted at all, because a
+    # Bounded, with no queue of our own. A bare thread per connection let anyone who could open
+    # sockets decide how many threads this process has, and a queue in this process would let an
+    # unauthenticated caller put unbounded work in front of a real peer. The executor caps how many
+    # run at once and the semaphore caps how many are admitted at all, because a
     # ThreadPoolExecutor's own queue is unbounded, so the cap has to be taken before submitting.
-    # The ceiling matches Server.MAX_INBOUND on the Android side. A handful of peers hold one
-    # control link each plus a few data connections during a transfer, so it is generous for the
-    # real case and still a ceiling for the other one.
+    # A ceiling for a flood of sockets rather than for real use; see MAX_INBOUND.
     pool = ThreadPoolExecutor(max_workers=MAX_INBOUND, thread_name_prefix="clipsync-inbound")
     slots = threading.Semaphore(MAX_INBOUND)
 
@@ -3277,21 +3286,22 @@ def server_thread(cfg: Cfg, state: SyncState):
             slots.release()
 
     while True:
+        # A slot first, then the accept. With every slot taken, the next connection waits in the
+        # listen backlog until a transfer ends and frees one, rather than failing and costing its
+        # sender a round of retries. The wait has limits of its own: the caller gives up after its
+        # handshake timeout, and with the backlog full the system turns the rest away.
+        if not slots.acquire(blocking=False):
+            log.info("%d inbound connections; holding new ones until one ends", MAX_INBOUND)
+            slots.acquire()
         try:
             sock, addr = srv.accept()
         except OSError as e:
+            slots.release()
             # Caught rather than left to propagate: a transient accept failure, such as running out of descriptors or
             # a connection reset between the SYN and the accept, must not kill this loop, or every
             # future inbound connection dies with it while the service looks like it is still running.
             log.warning("accept failed: %s", e)
             time.sleep(1)
-            continue
-        if not slots.acquire(blocking=False):
-            log.warning("refusing %s: %d inbound connections already", addr[0], MAX_INBOUND)
-            try:
-                sock.close()
-            except OSError:
-                pass
             continue
         try:
             pool.submit(serve_one, sock, addr)
@@ -3321,9 +3331,9 @@ def on_lan(sock: socket.socket) -> bool:
     internet. This is deliberately the conservative direction: a peer on the same LAN reached at a
     *global* IPv6 address is called "internet" and gets the smaller limit, which costs a large
     transfer that would have been allowed. The opposite error would push a 100 MB file over a
-    metered link. The Android side answers the same question properly, by comparing against the
-    prefixes of the interface in use; doing that here needs per-interface prefixes that
-    local_addresses() does not currently collect.
+    metered link. The Android side applies the same ranges and also counts an address on one of
+    its own interface prefixes, which catches a global IPv6 address on the same LAN; doing that
+    here needs per-interface prefixes that local_addresses() does not collect.
     """
     try:
         ip = ipaddress.ip_address(sock.getpeername()[0].split("%")[0])
@@ -3386,7 +3396,7 @@ def dial_thread(peer: str, cfg: Cfg, state: SyncState):
                 log.info("%s is this PC; not dialling it again", peer)
                 return
             last_peer_id = ch.node_id
-            ch.lan = clipsync_testhooks.lan(ch.node_id, ch.device, lan)
+            ch.lan = lan
             ch.limit = link_limit(cfg, ch)
             refusal = state.register(ch)
             if refusal is not None:
