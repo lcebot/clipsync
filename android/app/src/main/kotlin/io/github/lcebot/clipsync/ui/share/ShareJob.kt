@@ -235,7 +235,7 @@ internal object ShareJob {
             return
         }
         var last = start
-        CopyProgress.state.takeWhile { it?.sha == sha }.filterNotNull().firstOrNull { s ->
+        val _ = CopyProgress.state.takeWhile { it?.sha == sha }.filterNotNull().firstOrNull { s ->
             last = s
             if (!s.finished) {
                 val sent = if (halves == 2) (total + s.done) / 2 else s.done

@@ -348,7 +348,7 @@ internal class ClipboardBridge internal constructor(
                 // The listener, the hook and the sheet's own hand-off all deliver this clip, and
                 // the first is the one that counts; the clip the sheet holds may lack the system's
                 // stamp, so the stamp check above cannot be relied on to stop the others.
-                if (!sh!!.taken.compareAndSet(false, true)) {
+                if (!sh.taken.compareAndSet(false, true)) {
                     Logger.i("clip ($source): shared clip already handled, skipped")
                     return
                 }
@@ -357,8 +357,8 @@ internal class ClipboardBridge internal constructor(
             // All or nothing: over the larger limit no peer could take the whole clip, and a part of
             // it is not what the user copied. Unless the user lifted the limits, which only the share
             // sheet asks about, and whose files are already copied and hashed.
-            val waived = isShare && sh!!.waived
-            val refs: List<Files.Ref> = if (isShare) sh!!.refs else readFiles(uris, cfg.maxFileAny(), source)
+            val waived = isShare && sh.waived
+            val refs: List<Files.Ref> = if (isShare) sh.refs else readFiles(uris, cfg.maxFileAny(), source)
             if (refs.isNotEmpty()) {
                 // A share goes as a group even when it is one file. A group is fetched by every
                 // receiver straight from this device, never through a relay, so every byte the
