@@ -50,6 +50,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -338,8 +339,9 @@ private fun PairContent(
         val codeDevice = entering?.device ?: checking?.device
         LaunchedEffect(codeDevice) { if (codeDevice != null) codeField.clearText() }
         // The step stays until the keyboard is on its way down: a field leaving while it holds the
-        // focus cuts the keyboard's slide short.
-        var codeShown by remember { mutableStateOf(false) }
+        // focus cuts the keyboard's slide short. Saved, so a step already on screen is simply there
+        // after a rotation rather than opening again.
+        var codeShown by rememberSaveable { mutableStateOf(false) }
         LaunchedEffect(codeDevice != null) {
             if (codeDevice != null) {
                 keyboardAway.cancel()

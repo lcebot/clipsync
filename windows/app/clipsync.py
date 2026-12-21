@@ -139,23 +139,21 @@ def link_limit(cfg: Cfg, ch: SecureChannel) -> int:
     return min(own, theirs) if theirs > 0 else own
 
 
-def priority_key(persistent: bool, node_type: str, battery: str) -> tuple:
+def priority_key(persistent: bool, node_type: str) -> tuple:
     """Comparable priority tuple for relay election: lower is higher priority.
 
-    One total order, compared left to right: `(persistent, type, battery, id)`, where pc beats
-    tablet beats phone and mains beats high beats medium beats low. The caller appends the node id
-    as the last component, and that is what makes the order **total**: every node computes the same
-    answer from the same declarations, so the relay is derived rather than elected and not one
-    message is exchanged to decide it.
+    One total order, compared left to right: `(persistent, type, id)`, where pc beats tablet beats
+    phone. The caller appends the node id as the last component, and that is what makes the order
+    **total**: every node computes the same answer from the same declarations, so the relay is
+    derived rather than elected and not one message is exchanged to decide it.
 
-    The order is deliberately not recomputed continuously. Battery is a moving input, and two phones
-    at 61 % and 59 % would trade the role back and forth with every trade re-routing traffic; so the
-    incumbent keeps the role until it disappears, loses `persistent`, or drops to the lowest bucket.
-    Simpler than a deadband, obviously terminating, and needs no shared state.
+    Battery is left out on purpose. A relay low on battery refuses RELAY_ASK on its live battery
+    level and the walk moves on to the next candidate, so the order does not need it; and every
+    input left in is one that cannot change during a link, so every node keeps the same order
+    however the batteries around it move.
     """
     type_rank = {"pc": 2, "tablet": 1}.get(node_type, 0)
-    batt_rank = {"mains": 3, "high": 2, "medium": 1}.get(battery, 0)
-    return (0 if persistent else 1, -type_rank, -batt_rank)
+    return (0 if persistent else 1, -type_rank)
 
 
 class _Bounded:
@@ -429,8 +427,13 @@ class Partial:
         every 512 KiB, 200 of them for a 100 MB file, and, worse, doing it inside the lock made
         the eight parallel streams take turns at the disk, which is the opposite of what opening
         eight of them was for. Chunks occupy disjoint ranges, so a handle each is safe.
+
+        Unbuffered, because a chunk is marked present the moment write() returns, and from then on
+        a relay serve thread reads it through its own handle and the last stream to end may hash
+        the whole file. A buffered handle would keep a final chunk smaller than its buffer in
+        memory until it was closed, so either reader would see zeros where that chunk belongs.
         """
-        return open(self.part, "r+b")
+        return open(self.part, "r+b", buffering=0)
 
     def write(self, f, idx: int, data: bytes):
         if idx < 0 or idx >= self.n:
@@ -445,7 +448,10 @@ class Partial:
         # racing on the same index would write identical bytes, which costs a little work and
         # nothing else.
         f.seek(idx * CHUNK)
-        f.write(data)
+        # A raw handle may in principle take fewer bytes than offered, and a chunk only partly on
+        # disk must not be marked present.
+        if f.write(data) != len(data):
+            raise OSError(f"chunk {idx}: short write")
         with self.lock:
             if idx in self.have:
                 return
@@ -1204,6 +1210,12 @@ class SyncState:
         # Key rotation state, mirroring SyncService.java's cfg.keys / cfg.rotate.
         self.schedule = cfg.keys
         self.rotate = cfg.rotate
+        # Held across reading the schedule, computing the next one and persisting it, by on_keys on
+        # every link's thread and by check_rotation on the rotation clock. Two of them starting
+        # from the same schedule would each persist a result missing the other's change, such as a
+        # key accepted from a peer dropped by a rotation computed from the list before it. Taken
+        # outside `lock`, and released before the announcement goes out.
+        self.keys_lock = threading.Lock()
 
     def persist_schedule(self, sched: Schedule):
         """Persist a new key schedule to config.json and update everything that reads it.
@@ -1415,10 +1427,11 @@ class SyncState:
             del table[k]
         table[key] = now
 
-    def abort(self, sha: str, reason: str, notify=None, keep=True):
+    def abort(self, sha: str, reason: str, notify=None, keep=True, ended: str = "failed"):
         """Stop every transfer of `sha`: pull loops exit, an inbound Partial is kept for resume.
         Only for what this device decides, or for the peer it fetches `sha` from calling that
-        fetch off (see on_abort)."""
+        fetch off (see on_abort). `ended` is what our relay waiters are told (see _relay_failed),
+        and the paths that see the abort mark leave the telling to this one."""
         with self.lock:
             self._stamp(self.aborted, sha)
             targets = list(notify) if notify else []
@@ -1435,20 +1448,26 @@ class SyncState:
             except Exception:
                 pass
         log.info("transfer %s aborted: %s", sha[:12], reason)
-        self._relay_failed(sha)
+        self._relay_failed(sha, ended)
 
-    def _relay_failed(self, sha: str):
+    def _relay_failed(self, sha: str, ended: str = "failed"):
         """Our own fetch of `sha` ended without the file and nothing here will try again, so tell
         every waiter that asked us to relay it. A waiter that has our OFFER keeps its wait open
-        until the file is here, and without this it would wait on us until our link dropped."""
+        until the file is here, and without this it would wait on us until our link dropped.
+
+        `ended` is how the fetch ended, and the waiter acts on it. "aborted" means the source we
+        fetch from called the file off, which ends the waiter's wait as well, since its origin
+        would only serve a file that has been superseded. "failed" is every other ending (the
+        transport, the hash, this device superseding the file, the re-ask giving up), after
+        which the waiter walks on and in the end fetches from the origin itself."""
         with self.lock:
             waiters = self.relay_accepted.pop(sha, None) or ()
             self.relay_waived.discard(sha)
             targets = [c for c in waiters if c in self.clients]
         for c in targets:
             try:
-                c.send_json(T_RELAY_NO, {"sha256": sha, "reason": "failed"})
-                log.info("relay: told %s that %s failed here", c.device, sha[:12])
+                c.send_json(T_RELAY_NO, {"sha256": sha, "reason": ended})
+                log.info("relay: told %s that %s %s here", c.device, sha[:12], ended)
             except Exception:
                 pass
 
@@ -1458,6 +1477,11 @@ class SyncState:
         we send that peer stops. A waiter that stopped pulling leaves the waiter list while our own
         fetch and every other waiter carry on; only the peer this device fetches the file from can
         call off that fetch, which is what tells the other waiters.
+
+        The peer that offered a file we wait on a relay for speaks for that wait too: the relay is
+        fetching the same file from it and is about to be called off as well, so the wait ends here
+        rather than walking on to an origin that has superseded the file. Every other peer's ABORT
+        during a wait speaks for its relay leg alone.
         """
         with self.lock:
             self._stamp(self.stopped, (sha, ch.node_id or ""))
@@ -1467,11 +1491,40 @@ class SyncState:
                 if not waiters:
                     del self.relay_accepted[sha]
                     self.relay_waived.discard(sha)
+        rw = self.relay_waits.get(sha)
+        if rw is not None:
+            if same_peer(rw.origin, ch):
+                self._end_relay_wait(rw, f"{ch.device}: {reason}")
+                return
+            # A relay speaks for its own leg only: what it carries stops on its own, and whether the
+            # file still exists is what its RELAY_NO says, so the walk keeps its way to the next
+            # source and in the end to the origin. A relay that already handed the file on has no
+            # RELAY_NO left to send, so the start clock runs again and moves the walk on if none comes.
+            log.info("%s stopped passing on %s: %s", ch.device, sha[:12], reason)
+            with self.lock:
+                rearm = bool(ch.node_id) and ch.node_id == self._current_relay_for(rw) and rw.fetching
+                if rearm:
+                    rw.fetching = False
+            if rearm:
+                self._arm_relay_timeout(rw, ch.node_id, RELAY_START_TIMEOUT_S)
+            return
         pt = self.cache.partials.get(sha)
         if pt is None or pt.finalized or pt.complete() or not same_peer(pt.origin, ch):
             log.info("%s stopped %s: %s", ch.device, sha[:12], reason)
             return
-        self.abort(sha, f"{ch.device}: {reason}")
+        self.abort(sha, f"{ch.device}: {reason}", ended="aborted")
+
+    def _end_relay_wait(self, rw: RelayWait, reason: str):
+        """The file a relay wait is for was called off at its origin: end the wait for good, with
+        no walk on and no fallback, and stop whatever part of it is already arriving."""
+        with self.lock:
+            if self.relay_waits.get(rw.sha256) is not rw:
+                return
+            del self.relay_waits[rw.sha256]
+            # Marked in the same step, so a walk already under way on another thread finds the
+            # mark when it runs out and does not fall back to the origin.
+            self._stamp(self.aborted, rw.sha256)
+        self.abort(rw.sha256, reason, ended="aborted")
 
     def clear_abort(self, sha: str, peer=None):
         """A fresh start for `sha`. A WANT from `peer` also takes back what that peer called off."""
@@ -1724,7 +1777,8 @@ class SyncState:
             # was checked against our link to it when it was chosen. The wait stays until the file
             # is here, so that a relay lost halfway, or one whose own fetch fails (its RELAY_NO
             # "failed"), still moves the walk on and in the end back to the origin, where the
-            # partial file resumes.
+            # partial file resumes; and so that the origin calling the file off (its ABORT, or the
+            # relay's RELAY_NO "aborted") ends it.
             with self.lock:
                 again = rw.fetching
                 rw.fetching = True
@@ -1761,6 +1815,9 @@ class SyncState:
             candidates = self._build_candidate_list(offer_from, origin, set(str(x) for x in to_list),
                                                     size, waived)
             if candidates and candidates[0] != node_id() and candidates[0] != offer_from:
+                # A fresh offer takes back an earlier calling off, which would otherwise stop the
+                # walk from ever falling back to the origin.
+                self.clear_abort(sha)
                 wait = RelayWait(sha, hdr, origin, candidates, size, waived, direct)
                 self.relay_waits[sha] = wait
                 self._ask_relay(wait)
@@ -1902,19 +1959,28 @@ class SyncState:
         item = Item.group(members, limit_waived=g.limit_waived)
         item._sha = g.id                        # the originator's id, which every node keys on
         origin = g.origin
+        norm_ts = g.seq - getattr(origin, "clock_offset", 0)
+        author = g.from_id or (origin.node_id or "")
         with self.lock:
             if g.id in self.sent_hashes or g.id in self.remote_hashes:
                 return
-            self.remote_hashes.add(g.id)
-            for m in members:
-                self.remote_hashes.add(m.sha256)
-            self.latest_item = item
-            if g.seq > 0:
-                self.clip_ts = g.seq - getattr(origin, "clock_offset", 0)
-                self.clip_from = g.from_id or (origin.node_id or "")
-            self.clip_sha = g.id
-            others = [c for c in self.clients if c is not origin]
-            self.last_set_paths = tuple(m.path for m in members)
+            # Compared as a single file is (see _apply_remote).
+            stale = g.seq > 0 and not self._newer_locked(norm_ts, author)
+            if not stale:
+                self.remote_hashes.add(g.id)
+                for m in members:
+                    self.remote_hashes.add(m.sha256)
+                self.latest_item = item
+                if g.seq > 0:
+                    self.clip_ts = norm_ts
+                    self.clip_from = author
+                self.clip_sha = g.id
+                others = [c for c in self.clients if c is not origin]
+                self.last_set_paths = tuple(m.path for m in members)
+        if stale:
+            log.info("remote(%s) clip %s is older than the current clip; kept, not applied",
+                     origin.device, item)
+            return
         log.info("applied remote(%s) clip locally (%s%s)", origin.device, item,
                  ", forwarded" if g.forwarded else "")
         if not self.write_clipboard(clipboard_set_files, [m.path for m in members], members[0].mime):
@@ -1923,7 +1989,7 @@ class SyncState:
         if g.forwarded or not others:
             return
         to_set = set(g.to)
-        to_set.add(g.from_id or (origin.node_id or ""))
+        to_set.add(author)
         to_set.add(node_id())
         targets = [c for c in others if c.node_id and c.node_id not in to_set]
         if targets:
@@ -2233,7 +2299,8 @@ class SyncState:
         sha = pt.sha
         try:
             for _ in range(1 + WANT_RETRIES):
-                if pt.finalized or pt.complete() or self.is_aborted(sha):
+                # A fallback can hand the file to another source mid-pull; this pull then stops.
+                if pt.finalized or pt.complete() or self.is_aborted(sha) or pt.origin is not control:
                     break
                 idxs = [i for i in expand(ranges) if 0 <= i < pt.n]
                 if not idxs:
@@ -2249,7 +2316,7 @@ class SyncState:
                     threads.append(t)
                 for t in threads:
                     t.join()
-                if pt.complete() or self.is_aborted(sha):
+                if pt.complete() or self.is_aborted(sha) or pt.origin is not control:
                     break
                 ranges = pt.missing()
                 # Retried from here rather than by re-sending WANT: we are the end that opens the
@@ -2257,13 +2324,15 @@ class SyncState:
                 log.info("%s incomplete (%s), pulling the rest", pt.name, pt)
             if pt.complete() and not pt.finalized:
                 self._finalize(pt, control)
-            elif not pt.finalized:
+            elif not pt.finalized and pt.origin is control:
                 pt.keep()
                 log.info("%s incomplete (%s); kept for resume", pt.name, pt)
-                self._relay_failed(sha)
+                if not self.is_aborted(sha):
+                    self._relay_failed(sha)
         except Exception as e:
             log.warning("pull of %s failed: %s", pt.name, e)
-            self._relay_failed(sha)
+            if not self.is_aborted(sha) and pt.origin is control:
+                self._relay_failed(sha)
 
     def _pull_worker(self, control: SecureChannel, pt: Partial, mine: list):
         ch, fh, counted = None, None, False
@@ -2281,7 +2350,7 @@ class SyncState:
             # Read until the peer's END rather than until our own chunks are in: closing earlier
             # makes its final send fail with a reset and log a fault that did not happen.
             while True:
-                if self.is_aborted(pt.sha):
+                if self.is_aborted(pt.sha) or pt.origin is not control:
                     return
                 typ, payload = ch.recv()
                 if typ == T_CHUNK:
@@ -2420,8 +2489,7 @@ class SyncState:
 
             if h in self.sent_hashes or h in self.remote_hashes:
                 return
-            # Version comparison: accept only if strictly newer.
-            if self.clip_ts > 0 and (norm_ts, remote_from) <= (self.clip_ts, self.clip_from):
+            if not self._newer_locked(norm_ts, remote_from):
                 return
             self.remote_hashes.add(h)
             self.clip_ts = norm_ts
@@ -2449,6 +2517,12 @@ class SyncState:
                 for c in forward_targets:
                     log.info("forwarded clip to %s", c.device)
 
+    def _newer_locked(self, norm_ts: int, from_id: str) -> bool:
+        """Whether a received clip, at `norm_ts` in this node's clock and made by `from_id`, is
+        newer than the one this node holds, and so may replace it. The one comparison for text,
+        files and groups alike; the caller holds the lock."""
+        return self.clip_ts <= 0 or (norm_ts, from_id) > (self.clip_ts, self.clip_from)
+
     def _apply_remote(self, item: Item, origin: SecureChannel, *, forwarded: bool = False,
                       to=None, from_id: str = "", seq: int = 0):
         """Apply a received file to the local clipboard, and forward it where text would go.
@@ -2461,18 +2535,28 @@ class SyncState:
         file this is.
         """
         h = item.sha256
+        # Versioned like a text clip, with the originator's `seq` in our clock domain as the
+        # timestamp and the OFFER's `from` as the originator, the same as Android's adoptFile.
+        norm_ts = seq - getattr(origin, "clock_offset", 0)
+        author = from_id or (origin.node_id or "")
         with self.lock:
             if h in self.sent_hashes or h in self.remote_hashes:
                 return
-            self.remote_hashes.add(h)
-            self.latest_item = item
-            # Versioned like a text clip, with the originator's `seq` in our clock domain as the
-            # timestamp, the same stand-in Android's adoptFile uses.
-            if seq > 0:
-                self.clip_ts = seq - getattr(origin, "clock_offset", 0)
-                self.clip_from = from_id or (origin.node_id or "")
-            self.clip_sha = h
-            others = [c for c in self.clients if c is not origin]
+            # A large file can finish after a newer clip has arrived. It stays in the cache, but
+            # the clipboard keeps the newer clip, and like older text it goes no further.
+            stale = seq > 0 and not self._newer_locked(norm_ts, author)
+            if not stale:
+                self.remote_hashes.add(h)
+                self.latest_item = item
+                if seq > 0:
+                    self.clip_ts = norm_ts
+                    self.clip_from = author
+                self.clip_sha = h
+                others = [c for c in self.clients if c is not origin]
+        if stale:
+            log.info("remote(%s) clip %s is older than the current clip; kept, not applied",
+                     origin.device, item)
+            return
         log.info("applied remote(%s) clip locally (%s%s)", origin.device, item,
                  ", forwarded" if forwarded else "")
         with self.lock:
@@ -2483,7 +2567,7 @@ class SyncState:
         if forwarded or not others:
             return                       # one hop only, as for text
         to_set = set(to or ())
-        to_set.add(from_id or (origin.node_id or ""))
+        to_set.add(author)
         to_set.add(node_id())
         targets = [c for c in others if c.node_id and c.node_id not in to_set]
         if targets:
@@ -2512,7 +2596,7 @@ class SyncState:
         """
         direct = waived or size <= origin_ch.limit
         cands = []
-        # Me. A PC is type pc on mains, so it wins this order against anything else on the LAN,
+        # Me. A PC is type pc, so it wins this order against anything else on the LAN,
         # which is the intended outcome: in a normal household the relay resolves to the PC every
         # time, the difference from a hardcoded hub being that the role is derived and replaceable.
         #
@@ -2522,11 +2606,10 @@ class SyncState:
         # lists, so nobody would ask it to relay and it would never ask anyone else either, and the
         # file would go the expensive way round with no log line anywhere saying why.
         if direct:
-            cands.append((node_id(), priority_key(not self.cfg.relay_opt_out, "pc", "mains")))
+            cands.append((node_id(), priority_key(not self.cfg.relay_opt_out, "pc")))
         # Origin, if on LAN.
         if origin_ch.lan and direct:
-            cands.append((offer_from, priority_key(origin_ch.persistent, origin_ch.node_type,
-                                                    origin_ch.battery)))
+            cands.append((offer_from, priority_key(origin_ch.persistent, origin_ch.node_type)))
         # LAN peers that are in the recipient list.
         with self.lock:
             peers = [(pid, ch) for pid, ch in self.by_peer.items()
@@ -2537,7 +2620,7 @@ class SyncState:
                 continue
             cap = min(ch.limit, leg) if leg > 0 else ch.limit
             if waived or size <= cap:
-                cands.append((pid, priority_key(ch.persistent, ch.node_type, ch.battery)))
+                cands.append((pid, priority_key(ch.persistent, ch.node_type)))
         cands.sort(key=lambda x: (x[1], x[0]))
         return [c[0] for c in cands]
 
@@ -2655,9 +2738,9 @@ class SyncState:
                 if not self._advance(rw, cid):
                     return
 
-        # Exhausted the candidate list, so WANT from origin.
+        # Exhausted the candidate list, so WANT from origin, unless the file was called off.
         self.relay_waits.pop(rw.sha256, None)
-        if rw.origin is None:
+        if rw.origin is None or self.is_aborted(rw.sha256):
             return
         with self.lock:
             alive = rw.origin in self.clients
@@ -2743,11 +2826,17 @@ class SyncState:
     def on_relay_no(self, msg: dict, origin: SecureChannel):
         """The relay we are asking declined, or its own fetch of the file failed: walk to the next
         candidate, in whatever stage the wait is. Only the current relay can move the walk; a late
-        answer from one already passed over says nothing about the step in place."""
+        answer from one already passed over says nothing about the step in place.
+
+        "aborted" is the one answer that ends the wait instead: the origin called the file off
+        while the relay fetched it, so nobody is left to fetch it from."""
         sha = str(msg.get("sha256", ""))
         reason = str(msg.get("reason", ""))
         rw = self.relay_waits.get(sha)
         if rw is None or not origin.node_id or origin.node_id != self._current_relay_for(rw):
+            return
+        if reason == "aborted":
+            self._end_relay_wait(rw, f"{origin.device}: its source called it off")
             return
         log.info("relay: %s declined %s: %s", short_id(origin.node_id), sha[:12], reason)
         # A busy relay may be about to take the file on, which is worth one retry; that is a
@@ -2874,6 +2963,10 @@ class SyncState:
                 while idx not in pt.have:
                     if len(pt.have) == pt.n:   # inlined complete(): we already hold pt.lock
                         break
+                    # Our own fetch was called off, so the chunk will not come. Read without
+                    # is_aborted, which takes the state lock, so this never holds the two at once.
+                    if sha in self.aborted:
+                        break
                     remain = deadline - time.monotonic()
                     if remain <= 0:
                         log.warning("relay pull: timed out waiting for chunk %d of %s", idx, sha[:12])
@@ -2881,7 +2974,8 @@ class SyncState:
                         return
                     pt.cond.wait(min(remain, 0.5))
             if idx not in pt.have:
-                ch.send_json(T_ABORT, {"sha256": sha, "reason": "chunk not available"})
+                why = "aborted" if self.is_aborted(sha) else "chunk not available"
+                ch.send_json(T_ABORT, {"sha256": sha, "reason": why})
                 return
             data = pt.read_chunk(idx)
             ch.send(T_CHUNK, struct.pack(">I", idx) + data)
@@ -3024,30 +3118,32 @@ def on_keys(ch: SecureChannel, msg: dict, state: SyncState):
     if their_next and check_psk(their_next) is not None:
         log.warning("keys: %s sent a malformed next key, ignored", ch.device)
         return
-    before = state.schedule
-    now = int(time.time() * 1000)
-    # Which key this connection authenticated with decides whether the peer may hand us a key we
-    # have never seen. A peer on a retired ring key is one we still talk to; the ring is what lets
-    # a device that was switched off for a week back in, but rotation exists on the premise that a
-    # superseded key may have leaked, so it does not get to name the next one.
-    matched = (ch.matched_secret or b"").hex()
-    trusted = bool(matched) and (matched == before.psk or (before.next and matched == before.next))
-    if not trusted and before.would_adopt(their_psk):
-        log.warning("keys: %s authenticated with a retired key; not adopting its psk", ch.device)
-    after = before.reconcile(their_psk, their_next, now, trusted)
-    # Compared field by field rather than with `!=`: Schedule equality deliberately ignores
-    # `agreed_at`, and the first agreement (0 to non-zero, which moves phase() from stranded to
-    # due) is a real change that must reach the file. Everything else about `agreed_at` is noise
-    # that must not be treated as a change, or the two ends would keep re-announcing to each other
-    # indefinitely.
-    changed = (after.psk != before.psk or after.next != before.next or after.old != before.old
-               or after.since != before.since or after.retire_at != before.retire_at
-               or (before.agreed_at == 0 and after.agreed_at != 0))
+    with state.keys_lock:
+        before = state.schedule
+        now = int(time.time() * 1000)
+        # Which key this connection authenticated with decides whether the peer may hand us a key
+        # we have never seen. A peer on a retired ring key is one we still talk to; the ring is what
+        # lets a device that was switched off for a week back in, but rotation exists on the premise
+        # that a superseded key may have leaked, so it does not get to name the next one.
+        matched = (ch.matched_secret or b"").hex()
+        trusted = bool(matched) and (matched == before.psk or (before.next and matched == before.next))
+        if not trusted and before.would_adopt(their_psk):
+            log.warning("keys: %s authenticated with a retired key; not adopting its psk", ch.device)
+        after = before.reconcile(their_psk, their_next, now, trusted)
+        # Compared field by field rather than with `!=`: Schedule equality deliberately ignores
+        # `agreed_at`, and the first agreement (0 to non-zero, which moves phase() from stranded to
+        # due) is a real change that must reach the file. Everything else about `agreed_at` is
+        # noise that must not be treated as a change, or the two ends would keep re-announcing to
+        # each other indefinitely.
+        changed = (after.psk != before.psk or after.next != before.next or after.old != before.old
+                   or after.since != before.since or after.retire_at != before.retire_at
+                   or (before.agreed_at == 0 and after.agreed_at != 0))
+        if changed:
+            log.info("key schedule reconciled with %s: psk=%s%s", ch.device,
+                     short_key(after.psk),
+                     ("" if not after.next else " next=" + short_key(after.next)))
+            state.persist_schedule(after)
     if changed:
-        log.info("key schedule reconciled with %s: psk=%s%s", ch.device,
-                 short_key(after.psk),
-                 ("" if not after.next else " next=" + short_key(after.next)))
-        state.persist_schedule(after)
         announce_keys(state)
 
 
@@ -3734,26 +3830,28 @@ def check_rotation(state: SyncState):
     """The rotation clock, called every ~30 s. Mirrors KeyRotation.checkRotation()."""
     if not state.rotate:
         return
-    s = state.schedule
-    if not s.psk:
-        return
-    now = int(time.time() * 1000)
-    phase = s.phase(now)
-    nxt = None
-    if phase == "pre_retired":
-        if not s.next:
-            successor = random_psk_hex()
-            nxt = s.with_next(successor)
-            log.info("rotation: generated successor %s, announcing to peers", short_key(successor))
-    elif phase == "due":
-        nxt = s.promoted(now)
-        log.info("rotation: promoted successor to current key %s", short_key(nxt.psk))
-    elif phase == "stranded":
-        nxt = s.extended()
-        log.info("rotation: no peer agreed, extending deadline by %dh",
-                 EXTEND_MS // 3600_000)
+    with state.keys_lock:
+        s = state.schedule
+        if not s.psk:
+            return
+        now = int(time.time() * 1000)
+        phase = s.phase(now)
+        nxt = None
+        if phase == "pre_retired":
+            if not s.next:
+                successor = random_psk_hex()
+                nxt = s.with_next(successor)
+                log.info("rotation: generated successor %s, announcing to peers", short_key(successor))
+        elif phase == "due":
+            nxt = s.promoted(now)
+            log.info("rotation: promoted successor to current key %s", short_key(nxt.psk))
+        elif phase == "stranded":
+            nxt = s.extended()
+            log.info("rotation: no peer agreed, extending deadline by %dh",
+                     EXTEND_MS // 3600_000)
+        if nxt is not None:
+            state.persist_schedule(nxt)
     if nxt is not None:
-        state.persist_schedule(nxt)
         announce_keys(state)
 
 

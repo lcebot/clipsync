@@ -25,7 +25,7 @@ internal object Routes {
     fun plan(ctx: Context, peers: List<Status.Peer>, size: Long): List<Route> {
         // Rated by what it declared to its peers, as they and RelayCoordinator rate it.
         val d = Node.declared(ctx)
-        val me = Candidate(Node.id(), d.persistent, d.type, d.battery)
+        val me = Candidate(Node.id(), d.persistent, d.type)
         return peers.mapNotNull { p ->
             if (p.id == null) return@mapNotNull null
             // The way it takes as things stand, and otherwise the way it would take with the limits
@@ -35,8 +35,8 @@ internal object Routes {
         }
     }
 
-    private class Candidate(val id: String, val persistent: Boolean, val type: String, val battery: String) {
-        val key = RelayCoordinator.priorityKey(persistent, type, battery)
+    private class Candidate(val id: String, persistent: Boolean, type: String) {
+        val key = RelayCoordinator.priorityKey(persistent, type)
     }
 
     /**
@@ -54,7 +54,7 @@ internal object Routes {
         val direct = waived || size <= p.limit
         val cands = ArrayList<Pair<Candidate, Long>>()
         if (direct) {
-            cands.add(Candidate(pid, p.persistent, p.type ?: "phone", p.battery) to p.limit)
+            cands.add(Candidate(pid, p.persistent, p.type ?: "phone") to p.limit)
             if (p.lan) cands.add(me to p.limit)
         }
         for (leg in p.links) {
@@ -62,7 +62,7 @@ internal object Routes {
             val r = peers.firstOrNull { it.id == leg.id } ?: continue
             if (!waived && size > r.limit) continue
             val cap = if (leg.limit > 0) Math.min(r.limit, leg.limit) else r.limit
-            if (waived || size <= cap) cands.add(Candidate(leg.id, r.persistent, r.type ?: "phone", r.battery) to cap)
+            if (waived || size <= cap) cands.add(Candidate(leg.id, r.persistent, r.type ?: "phone") to cap)
         }
         val best = cands.minWithOrNull { a, b ->
             RelayCoordinator.comparePriority(a.first.key, a.first.id, b.first.key, b.first.id)

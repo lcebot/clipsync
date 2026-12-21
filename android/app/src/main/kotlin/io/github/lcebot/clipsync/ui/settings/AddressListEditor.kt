@@ -22,10 +22,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -33,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import io.github.lcebot.clipsync.ConfigProblem
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
+import io.github.lcebot.clipsync.ui.common.KeyboardAway
 import io.github.lcebot.clipsync.ui.common.NoLineBreaks
 import io.github.lcebot.clipsync.ui.common.Reveal
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
@@ -48,7 +53,11 @@ import io.github.lcebot.clipsync.ui.common.rememberHaptics
  *
  * A row and the gap under it open and close together, on the springs a section's conditional rows
  * use, so the rows below move once and the gap never lingers around nothing. A removed row stays in
- * the list until it has closed, and is no longer counted as one that may go.
+ * the list until it has closed, and does not count as one that may go. A row removed while it
+ * is being typed in waits for the keyboard to start down through [keyboardAway] and closes as it
+ * goes: the field leaving with the focus would cut the keyboard's slide short. The keyboard goes
+ * rather than moving to a neighbouring row, since removing the row ends that edit and the neighbour
+ * is not one the user chose to change.
  *
  * @param problems one entry per row, from the same validation pass as the rest of the form
  * @param firstRowOverride a save the file refused, shown on the first row when it has no problem of
@@ -58,6 +67,7 @@ import io.github.lcebot.clipsync.ui.common.rememberHaptics
 fun AddressListEditor(
     state: AddressListState,
     problems: List<RowProblem?>,
+    keyboardAway: KeyboardAway,
     firstRowOverride: ConfigProblem? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -66,12 +76,19 @@ fun AddressListEditor(
     // Rows shown when the editor appears are simply there; only rows added later open.
     val initial = remember(state) { state.rows.map { it.id }.toSet() }
     val leaving = remember(state) { mutableStateListOf<Long>() }
-    val removable = state.removable && state.rows.size - leaving.size > state.minRows
+    // Asked again when a removal waiting on the keyboard goes ahead, since another may have gone first.
+    fun mayRemove() = state.removable && state.rows.size - leaving.size > state.minRows
+    val removable = mayRemove()
     Column(modifier) {
         state.rows.forEachIndexed { i, row ->
             key(row.id) {
-                val shown = remember { MutableTransitionState(row.id in initial) }
-                shown.targetState = row.id !in leaving
+                val shown = remember { MutableTransitionState(row.id in initial).apply { targetState = true } }
+                var focused by remember { mutableStateOf(false) }
+                fun leave() {
+                    if (row.id in leaving || !mayRemove()) return
+                    leaving.add(row.id)
+                    shown.targetState = false
+                }
                 // Taken out of the list once it has closed, not before, so it can close in place.
                 LaunchedEffect(shown.isIdle, shown.currentState) {
                     if (shown.isIdle && !shown.currentState) {
@@ -95,7 +112,7 @@ fun AddressListEditor(
                                         onClick = {
                                             if (row.id !in leaving) {
                                                 haptics.tap()
-                                                leaving.add(row.id)
+                                                if (focused) keyboardAway.putAway(::leave) else leave()
                                             }
                                         },
                                         shapes = IconButtonDefaults.shapes(),
@@ -109,7 +126,7 @@ fun AddressListEditor(
                             // never get into it.
                             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
                             inputTransformation = NoLineBreaks,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.hasFocus },
                         )
                         Spacer(Modifier.height(CONTROL_GAP))
                     }

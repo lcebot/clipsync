@@ -18,9 +18,9 @@ import java.util.concurrent.TimeUnit
  * The problem it exists for: a PC on the internet offers a file to a phone and a tablet that sit
  * beside each other on Wi-Fi. Without this, both pull the whole file over the slow link and the PC
  * uploads it twice. With it, both ends of the LAN compute the *same* priority order from
- * fields that were already in HELLO: mains power beats battery, a PC beats a tablet beats a phone,
- * a node that can hold a connection while idle beats one that cannot, and the node id breaks ties,
- * so the winner pulls from the origin and the losers ask the winner to pass it on. The order is
+ * fields that were already in HELLO: a node that can hold a connection while idle beats one that
+ * cannot, a PC beats a tablet beats a phone, and the node id breaks ties, so the winner pulls from
+ * the origin and the losers ask the winner to pass it on. The order is
  * total and computed identically everywhere, which is what lets them agree without an election
  * message.
  *
@@ -28,11 +28,12 @@ import java.util.concurrent.TimeUnit
  *
  * - **asking** (`relayWaits`): a walk down the candidate list, one RELAY_ASK at a time,
  *   with a timeout per step and one retry for a candidate that says "busy", falling back to the
- *   origin when the list runs out;
+ *   origin when the list runs out, unless the file was called off at its source;
  * - **accepting** (`relayAccepted`): a set of waiting links per hash, which this device
  *   will OFFER the file to, as soon as the *first chunk* lands, not when the file is
  *   complete, so a relayed file moves through rather than being stored and forwarded, and will
- *   tell with RELAY_NO when its own fetch of the file fails;
+ *   tell with RELAY_NO when its own fetch ends without the file, and whether its source called
+ *   the file off;
  * - **saying so**: [relayingCount] is what the UI shows as "Relay (n)", and
  *   [busy] is what stops a screen-off disconnect dropping a relay mid-flight.
  *
@@ -95,6 +96,15 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
 
         /** Refuse a file over this link's limit that no relay could take either. */
         fun skipOverLimit(l: Link, sha: String, name: String, size: Long)
+
+        /** Has the transfer of this file been called off here, by either end? */
+        fun isAborted(sha: String): Boolean
+
+        /** A new fetch of this file starts: whatever was called off before does not apply to it. */
+        fun clearAbort(sha: String)
+
+        /** The file's source called it off: note it, and end the fetch if nothing else will. */
+        fun sourceAborted(sha: String)
     }
 
     /** What to do with an offered file, as [route] decides it. */
@@ -108,12 +118,14 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
          * left to right, and the node id breaks ties (lower id wins).  The order is total, so every
          * node computes the same answer from the same HELLO fields without exchanging an election
          * message.
+         *
+         * Battery is not in it. A relay on low battery refuses RELAY_ASK on its live reading and the
+         * walk moves on, so the order does not need it, and leaving it out keeps the order the same
+         * on every node however batteries move between one HELLO and the next.
          */
-        internal fun priorityKey(persistent: Boolean, type: String, battery: String): IntArray {
+        internal fun priorityKey(persistent: Boolean, type: String): IntArray {
             val typeRank = if ("pc" == type) 2 else if ("tablet" == type) 1 else 0
-            val battRank = if ("mains" == battery) 3 else if ("high" == battery) 2
-                else if ("medium" == battery) 1 else 0
-            return intArrayOf(if (persistent) 0 else 1, -typeRank, -battRank)
+            return intArrayOf(if (persistent) 0 else 1, -typeRank)
         }
 
         internal fun comparePriority(a: IntArray, idA: String, b: IntArray, idB: String): Int {
@@ -132,7 +144,8 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
          * pass the file on: its OFFER goes out with the first chunk it receives, which takes its own
          * WANT to the origin first. Once that OFFER is here neither clock runs: a relay that drives
          * the link holds a waiter's WANT until it has the whole file, so a long silence then is
-         * normal, and a relay whose own fetch fails says so with RELAY_NO (see [fetchFailed]).
+         * normal, and a relay whose own fetch ends without the file says so with RELAY_NO (see
+         * [fetchEnded]).
          */
         private const val RELAY_ASK_TIMEOUT_MS = 5_000L
         private const val RELAY_START_TIMEOUT_MS = 15_000L
@@ -166,17 +179,16 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
                                     size: Long, waived: Boolean): List<String> {
         val cfg = host.config()
         val direct = waived || size <= FileExchange.limitFor(cfg, originConn)
-        // Each candidate: [id, persistent, type, battery].
+        // Each candidate: [id, persistent, type].
         val cands = ArrayList<Array<String>>()
         // Me, as last declared in HELLO: that is how every peer rates this device.
         if (direct) {
             val me = Node.declared(ctx)
-            cands.add(arrayOf(Node.id(), me.persistent.toString(), me.type, me.battery))
+            cands.add(arrayOf(Node.id(), me.persistent.toString(), me.type))
         }
         // Origin, if on LAN.
         if (originConn.lanPeer && direct) {
-            cands.add(arrayOf(offerFrom, originConn.peerPersistent.toString(), originConn.peerType,
-                originConn.peerBattery))
+            cands.add(arrayOf(offerFrom, originConn.peerPersistent.toString(), originConn.peerType))
         }
         // LAN peers that are in the recipient list.
         for (peer in host.links()) {
@@ -188,13 +200,13 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
             val mine = FileExchange.limitFor(cfg, pc)
             val cap = if (leg > 0) Math.min(mine, leg) else mine
             if (waived || size <= cap) {
-                cands.add(arrayOf(peerId, pc.peerPersistent.toString(), pc.peerType, pc.peerBattery))
+                cands.add(arrayOf(peerId, pc.peerPersistent.toString(), pc.peerType))
             }
         }
         cands.sortWith { a, b ->
             comparePriority(
-                priorityKey(java.lang.Boolean.parseBoolean(a[1]), a[2], a[3]), a[0],
-                priorityKey(java.lang.Boolean.parseBoolean(b[1]), b[2], b[3]), b[0])
+                priorityKey(java.lang.Boolean.parseBoolean(a[1]), a[2]), a[0],
+                priorityKey(java.lang.Boolean.parseBoolean(b[1]), b[2]), b[0])
         }
         val ids = ArrayList<String>()
         for (c in cands) ids.add(c[0])
@@ -337,6 +349,26 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         relayWaits.remove(sha)
     }
 
+    /** Is this device waiting on a relay for [sha]? */
+    internal fun isWaiting(sha: String): Boolean = relayWaits.containsKey(sha)
+
+    /**
+     * [l]'s peer stopped passing [sha] on to this device while the wait goes on. When it is the
+     * current relay and the file was on its way, the start clock runs again, so that a RELAY_NO
+     * decides the wait if one comes and the walk moves on if none does: a relay that already had
+     * the whole file has dropped this device as a waiter and sends none.
+     */
+    internal fun legStopped(sha: String, l: Link) {
+        val rw = relayWaits[sha] ?: return
+        val pid = l.peerId() ?: return
+        synchronized(rw) {
+            if (pid != currentRelayFor(rw) || !rw.fetching) return
+            rw.fetching = false
+            armTimeout(rw, pid, RELAY_START_TIMEOUT_MS)
+        }
+        Logger.i("relay: " + Node.shortId(pid) + " stopped passing on " + Frames.shortSha(sha) + ", waiting for its answer")
+    }
+
     /**
      * Decide where an offered file comes from: the origin, the relay the election names (a
      * RELAY_ASK goes out, or is already out), or nowhere, when it is over every link that could
@@ -359,7 +391,9 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         if (candidateIds.isEmpty()) return Route.SKIP
         val best = candidateIds[0]
         if (best == Node.id() || best == offerFrom) return Route.DIRECT
-        // A higher-priority LAN peer should relay; ask it.
+        // A higher-priority LAN peer should relay; ask it. A new fetch, as a WANT is: a call-off
+        // noted for an earlier one must not keep this one from the origin.
+        host.clearAbort(sha)
         val wait = RelayWait(sha, hdr, l, candidateIds, size, waived, direct)
         relayWaits[sha] = wait
         askRelay(wait)
@@ -440,8 +474,13 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
     /** The candidate list is exhausted, so WANT from the origin. */
     private fun fallBackToOrigin(rw: RelayWait) {
         // Only the first thread to find the list exhausted falls back; a second one finds the wait
-        // already gone and must not ask the origin twice.
+        // already gone and must not ask the origin twice. A wait that ended because the file was
+        // called off is gone too, by the same removal, so the origin is never asked for it.
         if (!relayWaits.remove(rw.sha256, rw)) return
+        if (host.isAborted(rw.sha256)) {
+            Logger.i("relay: " + Frames.shortSha(rw.sha256) + " was called off, not asking its origin")
+            return
+        }
         if (rw.origin == null || !rw.origin.isOpen()) return
         try {
             val name = FileExchange.safeName(rw.offerHdr.optString("name", "clip"))
@@ -522,7 +561,7 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
             // finishDownload calls offerToWaiters
         }
         // Otherwise, the offer will come when our own download completes (finishDownload calls offerToWaiters)
-        // or via streaming relay once the first chunks arrive (endPush calls offerToWaiters).
+        // or via streaming relay once the first chunk arrives (earlyOfferToWaiters).
     }
 
     /** Relay accepted our request; wait for its OFFER. */
@@ -541,13 +580,24 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
 
     /**
      * The relay declined, or, once it had accepted, its own fetch failed: walk to the next
-     * candidate. A "busy" answer to the ask gets one retry instead.
+     * candidate. A "busy" answer to the ask gets one retry instead, and an "aborted" one, the
+     * relay's source having called the file off, ends the wait with no fallback to the origin.
      */
     internal fun onRelayNo(l: Link, msg: JSONObject) {
         val sha: String = msg.optString("sha256")
         val reason: String = msg.optString("reason", "")
         val rw = relayWaits[sha] ?: return
         val pid = l.peerId() ?: return
+        if (FileExchange.FetchEnd.ABORTED.relayNo == reason) {
+            // Removed under the wait's lock, where every step of the walk is taken: a walk that
+            // passed this relay first leaves the answer stale, and one that would pass it later
+            // finds the wait gone and cannot fall back.
+            val ended = synchronized(rw) { pid == currentRelayFor(rw) && relayWaits.remove(sha, rw) }
+            if (!ended) return
+            Logger.i("relay: " + Node.shortId(pid) + " says " + Frames.shortSha(sha) + " was called off at its source")
+            host.sourceAborted(sha)
+            return
+        }
         val retry = synchronized(rw) {
             // Only the relay the wait is on can move it: an answer from one the walk has already
             // passed is late and says nothing about the current step.
@@ -662,23 +712,40 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
 
     /**
      * This device's own fetch of a file it accepted to relay ended without the file, and no attempt
-     * of its own is left: tell each waiter with RELAY_NO, so its walk moves on now. Nothing else
-     * would: a waiter in the fetching stage runs no clock, because a relay that drives the link
-     * rightly keeps it waiting until the whole file is here. A sha with no waiters left is a no-op,
-     * so every way a fetch can end may call this.
+     * of its own is left: tell each waiter with RELAY_NO, so its walk moves on now, or ends when the
+     * source called the file off. Nothing else would: a waiter in the fetching stage runs no clock,
+     * because a relay that drives the link rightly keeps it waiting until the whole file is here.
+     * Called by FileExchange's `end` alone, which says [how] it ended; a sha with no waiters left
+     * is a no-op, so the waiters hear it once.
      */
-    internal fun fetchFailed(sha: String) {
+    internal fun fetchEnded(sha: String, how: FileExchange.FetchEnd) {
         val waiters = relayAccepted.remove(sha) ?: return
         relayWaived.remove(sha)
         for (w in waiters) {
             if (!w.isOpen()) continue
             try {
-                w.connection().sendJson(Connection.T_RELAY_NO, Frames.shaMsg(sha).put("reason", "failed"))
-                Logger.i("relay: could not fetch " + Frames.shortSha(sha) + ", told " + Node.shortId(w.peerId()))
+                w.connection().sendJson(Connection.T_RELAY_NO, Frames.shaMsg(sha).put("reason", how.relayNo))
+                Logger.i("relay: could not fetch " + Frames.shortSha(sha) + " (" + how.relayNo + "), told " +
+                    Node.shortId(w.peerId()))
             } catch (e: Exception) {
                 Logger.w("relay: telling " + Node.shortId(w.peerId()) + " the fetch failed did not work: " + e)
             }
         }
+    }
+
+    /**
+     * [l]'s peer called [sha] off. When that peer is the origin of a wait for it, the file is
+     * withdrawn at its source and no relay can bring it either: the wait ends, and the origin is
+     * not asked for it again.
+     *
+     * @return whether a wait ended
+     */
+    internal fun originAborted(sha: String, l: Link): Boolean {
+        val rw = relayWaits[sha] ?: return false
+        val pid = l.peerId() ?: return false
+        if (pid != rw.origin?.peerId() || !relayWaits.remove(sha, rw)) return false
+        Logger.i("relay: origin " + Node.shortId(pid) + " called off " + Frames.shortSha(sha) + ", stopped waiting")
+        return true
     }
 
     /** [l] stopped waiting for [sha]: it gets no OFFER and no RELAY_NO from here. */

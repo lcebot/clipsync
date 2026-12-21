@@ -1,5 +1,6 @@
 package io.github.lcebot.clipsync.ui.main
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -42,9 +43,10 @@ class MainActivity : ComponentActivity() {
     private var composed = false
 
     /**
-     * Whether the first-run choice has been taken, the other condition of [holdFirstFrame]: the
-     * welcome screen is launched before the main screen is ever drawn, so it never appears on top of
-     * a screen the user already saw.
+     * Whether the main screen may be seen, the other condition of [holdFirstFrame]. On a first run it
+     * waits until this activity stops under the welcome screen, so the welcome screen never appears
+     * on top of a screen the user already saw. Its answer coming back also lets the frame through, in
+     * case it closed before it covered this one.
      */
     private var decided = false
 
@@ -54,6 +56,7 @@ class MainActivity : ComponentActivity() {
      * registration must happen before the activity is started.
      */
     private val welcome = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        decided = true
         if (r.data?.getBooleanExtra(WelcomeActivity.EXTRA_KEY_CHANGED, false) == true) vm.onKeyChanged()
         else vm.reloadSettings()
     }
@@ -108,10 +111,22 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             lifecycleScope.launch {
                 snapshotFlow { vm.ready }.first { it }
-                if (vm.firstRun) openWelcome()
+                if (vm.firstRun) {
+                    try {
+                        openWelcome()
+                        return@launch
+                    } catch (e: ActivityNotFoundException) {
+                        Logger.w("no welcome screen to open", e)
+                    }
+                }
                 decided = true
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        decided = true
     }
 
     /**

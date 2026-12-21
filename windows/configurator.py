@@ -1172,12 +1172,13 @@ class App:
         self._show_status(text + ("" if not acl else "\n" + t("acl_failed", acl)))
         return True
 
-    def _saved_key(self) -> bool:
-        """Whether the file on disk holds a valid key."""
+    def _saved_key(self) -> str:
+        """The valid key the file on disk holds, or "" when it holds none."""
         try:
-            return cfgmod.check_psk(str(cfgmod.read_config().get("psk", "")).strip()) is None
+            psk = _key_text(cfgmod.read_config().get("psk", ""))
         except (ValueError, OSError):
-            return False
+            return ""
+        return psk if cfgmod.check_psk(psk) is None else ""
 
     def _saved_port(self):
         """The port in the file on disk, or None if it cannot be read, which is not an error here:
@@ -1351,29 +1352,31 @@ class App:
 
     def share(self):
         """
-        Offer this PC's key to devices that do not have one, as Android's "Pair new devices" does.
-        With no key anywhere yet, one is made and saved first.
+        Offer this PC's saved key to devices that do not have one, as Android's "Pair new devices"
+        does. The saved key is the one the service and every paired device run on, so an edit in
+        the key field that has not been applied is not what goes out. With no key anywhere yet,
+        one is made and saved first.
 
         Each device that enters the right code is shown by name, and the key is sent only after the
         person here agrees; an unanswered question is a refusal, so a caller cannot hold the key
         hostage while nobody is at the PC.
         """
         if _key_text(self.psk.get()) == self.loaded_psk:
-            # An untouched field follows a key the service rotated to since the form loaded, so a
-            # new device is not handed the key its peers are retiring.
+            # An untouched field follows a key the service rotated to since the form loaded, so it
+            # shows the key that is about to be offered.
             self._reload_key()
             self.revalidate()
-        psk = self.psk.get().strip().lower()
-        if not psk and not self._saved_key():
+        psk = self._saved_key()
+        if not psk:
+            if _key_text(self.psk.get()):
+                # A key typed here is offered once it is applied, and so running.
+                messagebox.showinfo(t("pair_offer_title"), t("pair_no_key"), parent=self.root)
+                return
             # The first device, as Android's "Create a new key": make a key, save it and restart the
-            # service on it, then offer it like any other device would. Only when the file holds no
-            # key either; a key merely cleared from the field is still the one every device uses.
+            # service on it, then offer it like any other device would.
             psk = os.urandom(32).hex()
             if not self._adopt_key({"psk": psk}, None):
                 return
-        elif cfgmod.check_psk(psk) is not None:
-            messagebox.showinfo(t("pair_offer_title"), t("pair_no_key"), parent=self.root)
-            return
         try:
             import clipsync_pair
         except (ImportError, OSError) as e:         # pragma: no cover - a broken install

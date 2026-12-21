@@ -190,10 +190,11 @@ object Status {
     }
 
     /**
-     * Synchronized, because the number of writers scales with the number of connections: one per
-     * dialer, plus the heartbeat, plus the main thread.
+     * Synchronized, because [StatusPublisher] orders the writes of one service instance only. A
+     * service being destroyed can still have link threads publishing their teardown while the
+     * instance that replaces it publishes its start.
      *
-     * All of them share one temporary file and one rename, and two writers truncating that file at
+     * Every writer shares one temporary file and one rename, and two writers truncating that file at
      * the same time interleave their bytes. The reader's catch-all then yields the "stopped" snapshot,
      * so the chip blinks *Stopped*, the button blinks *Start*, and pressing it in that window starts
      * the service instead of reloading it. A per-thread tmp name would also work; serialising is

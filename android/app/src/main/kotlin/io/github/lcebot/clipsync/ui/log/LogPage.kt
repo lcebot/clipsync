@@ -51,7 +51,7 @@ import kotlinx.coroutines.withContext
  * The Log page: selectable text, because a log is only useful in a bug report if it can be selected
  * and copied by hand.
  *
- * One line per item, so appending never disturbs a selection on the lines already there; only a
+ * One entry per item, so appending never disturbs a selection on the lines already there; only a
  * full rebuild of the buffer replaces them. The buffer is capped (Logger.MAX_ENTRIES), which keeps
  * the list short enough that a selection spanning it stays cheap.
  *

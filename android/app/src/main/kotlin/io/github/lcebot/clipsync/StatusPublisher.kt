@@ -7,8 +7,12 @@ import android.content.Context
  * are not up, and how much it is relaying, written to files/status.json (the UI runs in another
  * process; see [Status]).
  *
- * **Locking.** None of its own. Every input is a volatile or a concurrent map read at the moment
- * of writing, and [Status.write] serialises the writers that share its file.
+ * **Locking.** One monitor, [lock], held from deriving the state to writing the file. Link
+ * threads, the heartbeat and the main thread all publish, and a snapshot taken outside the lock
+ * could reach the file after a newer one; its signature would then match the next, correct
+ * snapshot, which [write] skips as nothing new, leaving the stale file up for as long as
+ * [STATUS_MAX_QUIET_MS]. Every input is a volatile or a concurrent map read briefly, so the
+ * section is one snapshot, one comparison and one small file write.
  */
 internal class StatusPublisher(
     private val ctx: Context,
@@ -54,15 +58,15 @@ internal class StatusPublisher(
         private const val STATUS_MAX_QUIET_MS = 60_000L
     }
 
-    @Volatile
+    /** Orders whole publications, so the file and [lastStatusSig] always describe the same one. */
+    private val lock = Any()
+
+    // The four below are read and written only under [lock].
     private var lastState: String = "stopped"
-    @Volatile
     private var lastDetail: String? = null
 
     /** What the last status write said, so an identical one can be skipped. See [write]. */
-    @Volatile
     private var lastStatusSig: String? = null
-    @Volatile
     private var lastStatusAt: Long = 0
 
     /** The heartbeat saw this process frozen while the device was awake. */
@@ -72,9 +76,11 @@ internal class StatusPublisher(
 
     /** Say this state, as it is, and write it. */
     fun set(state: String, detail: String? = null) {
-        lastState = state
-        lastDetail = detail
-        write()
+        synchronized(lock) {
+            lastState = state
+            lastDetail = detail
+            write()
+        }
     }
 
     /**
@@ -93,20 +99,26 @@ internal class StatusPublisher(
      * screen is off with no link left to die, or `Connected (0)` beside an emptied peer map. Deriving
      * here means every caller of this, the heartbeat included, is also a state transition, which is
      * exactly what it should be.
+     *
+     * Derived under [lock] as well, because a state worked out before another thread's publication
+     * and written after it is as stale as an old snapshot.
      */
     fun refresh() {
-        if (!device.isRunning()) { set("stopped"); return }
-        if (!device.hasNetwork()) { set("no network"); return }
-        if (!peers.isEmpty()) {
-            // "Relay (n)" when this device is actively relaying for others; asked of the waiters
-            // and not of the map, because a key with no waiters left is a relay that has finished.
-            set(if (host.relayingCount() == 0) "connected" else "relay")
-            return
+        synchronized(lock) {
+            if (!device.isRunning()) { set("stopped"); return }
+            if (!device.hasNetwork()) { set("no network"); return }
+            if (!peers.isEmpty()) {
+                // "Relay (n)" when this device is actively relaying for others; asked of the waiters
+                // and not of the map, because a key with no waiters left is a relay that has finished.
+                set(if (host.relayingCount() == 0) "connected" else "relay")
+                return
+            }
+            if (!device.isScreenOn()) { set("idle", "screen off"); return }
+            set("connecting")
         }
-        if (!device.isScreenOn()) { set("idle", "screen off"); return }
-        set("connecting")
     }
 
+    /** Caller holds [lock]. */
     private fun write() {
         val peerList: MutableList<Status.Peer> = ArrayList()
         for (l in peers.links()) {

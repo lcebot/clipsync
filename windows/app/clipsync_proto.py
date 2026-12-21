@@ -173,6 +173,10 @@ T_PAIR_ASK, T_PAIR_KEY = 15, 16
 # whole optimisation away at the first failure, because three waiters on a dead relay would send three
 # WANTs up the expensive link, which is the exact thing this exists to prevent.  A fixed descending
 # walk over a finite totally-ordered list terminates at the origin by construction.
+#
+# A relay whose own fetch ends without the file says so with RELAY_NO as well: `failed` moves the
+# waiter's walk on like any other failure, while `aborted` says the source called the file off,
+# and ends the wait with no fallback, because the origin would only serve a superseded file.
 T_RELAY_ASK, T_RELAY_OK, T_RELAY_NO = 17, 18, 19
 # Peer roster exchange: {peers: [{id, name, type, persistent, battery}]}, sent after HELLO and again
 # whenever a direct peer connects, disconnects or changes a relay-relevant property.

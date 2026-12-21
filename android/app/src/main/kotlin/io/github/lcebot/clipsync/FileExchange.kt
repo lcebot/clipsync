@@ -21,8 +21,8 @@ import java.util.concurrent.atomic.AtomicReference
  * parallel, opened by exactly one of the two ends, and the transfer finishes with END or ABORT.
  *
  * What lives here is therefore: the two small registries of what can still be served
- * (`offered`, `sent`), the one of what is being received (`partials`), the count
- * of streams pushing at us (`pushing`), the headers files arrived with (`inboundOffers`),
+ * (`offered`, `sent`), the one of what is being received (`partials`), the streams
+ * pushing at us (`pushing`), the headers files arrived with (`inboundOffers`),
  * the at-most-one-each-way transfer slots, and the three server-side loops: serving a pull, serving
  * a relayed pull, and receiving a push. It also owns the debounced re-ask ([scheduleReask]),
  * which is what stops a peer-driven download that ran out of streams from waiting for the peer's
@@ -85,7 +85,7 @@ internal class FileExchange internal constructor(
         val why = size.toString() + " bytes > " + limit + " (" + (if (c.lanPeer) "LAN" else "internet") + " limit)"
         c.sendJson(Connection.T_SKIP, Frames.shaMsg(sha).put("reason", why))
         Logger.i("offer: $name skipped, $why, and no relay can take it")
-        relay.fetchFailed(sha)
+        end(sha)
     }
 
     /**
@@ -315,8 +315,8 @@ internal class FileExchange internal constructor(
                 Logger.i("offer: " + name + " from relay " + Node.shortId(l.peerId()) + ", already on its way")
                 return
             }
-            // Offered again with nothing arriving: a relay that drives the link turns down a WANT
-            // for a file it is still receiving, and offers it again once it has it.
+            // Offered again with nothing arriving: a relay that drives the link holds a WANT for a
+            // file it is still receiving, and offers it again once it has it.
             Logger.i("offer: " + name + " from relay " + Node.shortId(l.peerId()) + ", want directly")
             wantFromPeer(l, sha, name, hdr, size, seq)
             return
@@ -350,9 +350,9 @@ internal class FileExchange internal constructor(
         // a newer offer supersedes a download still running (the peer already stopped serving it)
         val d = download.get()
         if (d != null && d.sha256 != sha) {
+            callOff(d.sha256, FetchEnd.SUPERSEDED)    // first, so its Done callback ends it as superseded
             d.abort()
             d.partial?.keep()
-            noteAborted(d.sha256)
         }
         clearAbort(sha)                // this hash is being transferred again, whatever happened before
         // One Partial per hash for the whole device, from a registry rather than from the disk.
@@ -362,7 +362,7 @@ internal class FileExchange internal constructor(
         val p = partialFor(sha, name, hdr.optString("mime", "application/octet-stream"), size, seq)
         if (p == null) {
             c.sendJson(Connection.T_SKIP, Frames.shaMsg(sha).put("reason", "cannot open a file for it"))
-            relay.fetchFailed(sha)
+            end(sha)
             return
         }
         val missing = p.missing()
@@ -425,40 +425,84 @@ internal class FileExchange internal constructor(
     }
 
     /**
-     * Hashes whose transfer has been called off, with the moment it happened.
+     * How a fetch of this device's ends without the file, weakest first: a fetch called off for two
+     * reasons ends as the stronger, because a source that withdrew the file says more than this
+     * device having moved on from it.
+     *
+     * @param relayNo the reason a relay gives its waiters in RELAY_NO. Only [ABORTED] is final for
+     *                them; after the others the file still exists, and a waiter walks on to another
+     *                source and in the end to the origin.
+     */
+    internal enum class FetchEnd(val relayNo: String) {
+        /** Transport, storage or hash failure, the re-asks running out, or no way to carry it. */
+        FAILED("failed"),
+
+        /** This device called it off: a newer clip or offer here, or a reload. */
+        SUPERSEDED("failed"),
+
+        /** The peer it was fetched from called it off. */
+        ABORTED("aborted"),
+    }
+
+    private class CallOff(val how: FetchEnd, val at: Long)
+
+    /**
+     * Hashes whose transfer has been called off, how, and when.
      *
      * The mirror of Python's `SyncState.aborted`. A [Transfer] object only exists for
      * a transfer this end is actively driving, so a peer-driven download that gets ABORTed has
      * nothing else to record the fact, and without this map, a later re-ask would go out for a
      * transfer both ends have already given up on.
      *
+     * It is also the record of how a fetch ends: a call-off is noted the moment it happens, while
+     * the streams or the [Transfer] carrying the file are still winding down, and [end] reads it
+     * when the last of them is out. [FetchEnd.FAILED] is never kept, because a failed fetch may be
+     * asked for again at once.
+     *
      * Aged out after an hour, like Python's, because "aborted" is about the session and not about
      * the file: the same hash offered again tomorrow is a new transfer, and [clearAbort] says
-     * so explicitly the moment a fresh WANT goes out for it.
+     * so explicitly the moment a fresh fetch starts for it.
      */
-    private val aborted = java.util.LinkedHashMap<String, Long>()
+    private val calledOff = java.util.LinkedHashMap<String, CallOff>()
 
-    /** Note that `sha` has been called off, by either end. */
-    private fun noteAborted(sha: String?) {
+    /** Note that `sha` has been called off, by either end, for `how`; the stronger reason stands. */
+    private fun callOff(sha: String?, how: FetchEnd) {
         if (sha == null || sha.isEmpty()) return
         val now = System.currentTimeMillis()
-        synchronized(aborted) {
-            aborted.values.removeIf { t -> now - t >= ABORT_MEMORY_MS }
-            aborted[sha] = now
-            while (aborted.size > 16) aborted.remove(aborted.keys.iterator().next())
+        synchronized(calledOff) {
+            calledOff.values.removeIf { e -> now - e.at >= ABORT_MEMORY_MS }
+            val had = calledOff[sha]?.how
+            calledOff[sha] = CallOff(if (had == null) how else maxOf(had, how), now)
+            while (calledOff.size > 16) calledOff.remove(calledOff.keys.iterator().next())
         }
     }
 
-    /** A new WANT for this hash: whatever was called off before, this is a new transfer. */
-    private fun clearAbort(sha: String) {
-        synchronized(aborted) { aborted.remove(sha) }
+    /** How `sha` was called off, or null when it was not or the record has aged out. */
+    private fun calledOffAs(sha: String): FetchEnd? {
+        synchronized(calledOff) {
+            val e = calledOff[sha] ?: return null
+            return if (System.currentTimeMillis() - e.at < ABORT_MEMORY_MS) e.how else null
+        }
     }
 
-    private fun isAborted(sha: String): Boolean {
-        synchronized(aborted) {
-            val t = aborted[sha]
-            return t != null && System.currentTimeMillis() - t < ABORT_MEMORY_MS
-        }
+    /** A new fetch of this hash: whatever was called off before, this is a new transfer. */
+    override fun clearAbort(sha: String) {
+        synchronized(calledOff) { calledOff.remove(sha) }
+    }
+
+    override fun isAborted(sha: String): Boolean = calledOffAs(sha) != null
+
+    /**
+     * This device's fetch of `sha` is over without the file, and nothing of its own will try again.
+     *
+     * Every way a fetch ends comes here and only says what it saw; a call-off noted for the hash
+     * while the fetch was winding down outranks a plain failure. This is the one place the relay
+     * waiters hear of it, once, with the reason that decides whether they may still fetch the file
+     * from elsewhere. A hash with no waiters is a no-op, so every way a fetch can end may call this.
+     */
+    private fun end(sha: String, how: FetchEnd = FetchEnd.FAILED) {
+        if (how != FetchEnd.FAILED) callOff(sha, how)
+        relay.fetchEnded(sha, calledOffAs(sha) ?: how)
     }
 
     /**
@@ -501,7 +545,7 @@ internal class FileExchange internal constructor(
                 // Unless a newer transfer of this very file displaced this one, nothing of ours is
                 // left to fetch it: failed for good, aborted by either end, or its link gone.
                 val next = download.get()
-                if (next == null || next.sha256 != p.sha256 || next.isAborted()) relay.fetchFailed(p.sha256)
+                if (next == null || next.sha256 != p.sha256 || next.isAborted()) end(p.sha256)
             }
         })
         // Streaming relay: when this end drives the download, the writes happen inside Transfer, so
@@ -521,7 +565,10 @@ internal class FileExchange internal constructor(
         val cfg = config()
         try {
             partials.remove(p.sha256)              // the file exists now; a later OFFER hits the cache
-            wantOrigin.remove(p.sha256)            // nothing left to re-ask for
+            val wanted = wantOrigin.remove(p.sha256)   // nothing left to re-ask for
+            // The link that delivered it, whose clock the file's seq is read against: a pushed file
+            // came over the link it was WANTed on.
+            val via = l ?: wanted
             relay.relayDone(p.sha256)
             val uri = p.finalizeFile()
             cache.put(p.sha256, uri, p.name, p.mime, p.size)
@@ -531,15 +578,23 @@ internal class FileExchange internal constructor(
             if (memberDone(p.sha256, uri)) return
             // Read before forwardFile, which consumes the header: the waiver stays with the clip, so
             // that this device passing it on, now or on a later catch-up, passes the waiver on too.
-            val waived = inboundOffer(p.sha256)?.optBoolean("limit_waived", false) ?: false
-            forwardFile(l, p.sha256)
+            // Its author is the originator the header names, which a relay that delivered it is not.
+            val hdr = inboundOffer(p.sha256)
+            val waived = hdr?.optBoolean("limit_waived", false) ?: false
+            val author = hdr?.optString("from", "") ?: ""
             val ref = refFor(p.sha256)        // outside the lock: it may touch the provider
             ref?.limitWaived = waived
-            if (!clip.adoptFile(l, p, uri, ref)) return
+            // Passed on only when it became this device's clip, as a received text is: an echo, a
+            // repeat or an older clip goes no further than the cache.
+            if (!clip.adoptFile(via, p, uri, ref, author)) {
+                synchronized(inboundOffers) { inboundOffers.remove(p.sha256) }
+                return
+            }
+            forwardFile(l, p.sha256)
             cache.prune(cfg.keepHours, cfg.keepMaxBytes, uri, inFlight())
         } catch (e: Exception) {
             Logger.w("receive file failed: " + e.message)
-            relay.fetchFailed(p.sha256)    // a no-op once the waiters were offered the file
+            end(p.sha256)                  // a no-op once the waiters were offered the file
         }
     }
 
@@ -808,6 +863,14 @@ internal class FileExchange internal constructor(
         }
         val f = refFor(sha)
         if (f == null) {
+            val p = partials[sha]
+            if (p != null && !p.isFinalized() && relay.hasWaiters(sha)) {
+                // A waiter's WANT for a file this device is still receiving as its relay. There is
+                // nothing to push yet, and an ABORT would end the waiter's fetch; the offer that goes
+                // out once the file is complete (offerToWaiters) brings its WANT again.
+                Logger.i(c.peerLabel + " wants " + Frames.shortSha(sha) + ": still receiving it ourselves")
+                return
+            }
             Logger.w("want: " + Frames.shortSha(sha) + " not available any more")
             c.sendJson(Connection.T_ABORT, Frames.shaMsg(sha).put("reason", "not available any more"))
             return
@@ -902,7 +965,8 @@ internal class FileExchange internal constructor(
 
     // ---- inbound data connections: the peer opened the link, so the peer drives the transfer ----
     /**
-     * How many data connections are currently pushing each hash at us.
+     * The data connections currently pushing each hash at us: counted to tell the last stream out,
+     * and held so that calling the file off here can close them ([abortTransfers]).
      *
      * Counted from a connection's first **CHUNK**, not from the moment it opens. A data
      * connection does not declare which way it runs, so at open time a stream a waiter opened to
@@ -923,7 +987,7 @@ internal class FileExchange internal constructor(
      * A connection that opens to push and dies *before* that disk read is not in here
      * either, and nothing would ever have noticed it: that is what [streamGone] is for.
      */
-    private val pushing: MutableMap<String, Int> = ConcurrentHashMap()
+    private val pushing: MutableMap<String, MutableSet<Connection>> = ConcurrentHashMap()
 
     /**
      * One data connection a peer opened to us: it will push the chunks of a file we asked for, or
@@ -950,14 +1014,18 @@ internal class FileExchange internal constructor(
                 override fun chunk(idx: Int, payload: ByteArray, off: Int, len: Int) {
                     var p = pushed[0]
                     if (p == null) {
+                        // A push this device has called off takes no new stream.
+                        if (isAborted(sha)) throw IOException("transfer of " + Frames.shortSha(sha) + " called off")
                         // Looked up now rather than when the connection opened: the peer may open
                         // its streams a moment before our WANT path has a Partial for them, and by
                         // the first chunk it always exists. The PC does the same (on_push_open from
                         // the T_CHUNK arm of data_thread).
                         p = partials[sha]
-                            ?: throw java.io.IOException("no transfer in progress for " + Frames.shortSha(sha))
+                            ?: throw IOException("no transfer in progress for " + Frames.shortSha(sha))
                         pushed[0] = p
-                        pushing.merge(sha, 1) { a, b -> a + b }
+                        // compute, so a stream ending in endPush cannot drop the set between this
+                        // stream finding it and joining it.
+                        pushing.compute(sha) { _, s -> (s ?: ConcurrentHashMap.newKeySet<Connection>()).apply { add(c) } }
                     }
                     // claimFirstChunk, not "haveCount() == 0": the test and the flag are one
                     // operation, so the early OFFER below goes out once however many streams reach
@@ -970,6 +1038,14 @@ internal class FileExchange internal constructor(
                     if (wasFirst && relay.hasWaiters(sha)) {
                         relay.earlyOfferToWaiters(sha, p)
                     }
+                }
+
+                /**
+                 * A push this device called off stops before its next frame, even while the pusher
+                 * keeps sending. Only a push: a puller of a file we hold is no transfer of ours.
+                 */
+                override fun stopped(): Boolean {
+                    return pushed[0] != null && isAborted(sha)
                 }
 
                 /** This end accepted the connection, so the peer is entitled to ask us for chunks. */
@@ -997,16 +1073,16 @@ internal class FileExchange internal constructor(
             // pure PULL (a relay waiter fetching from us) never entered the count and must not be
             // able to decide that the last stream is out.
             val p = pushed[0]
-            if (p != null) endPush(sha, p)
+            if (p != null) endPush(sha, c, p)
             else if (!wasPull[0]) streamGone(sha, c)
         }
     }
 
     /** A push stream ended, cleanly or not. The last one out finishes the file or re-asks for the rest. */
-    private fun endPush(sha: String, p: Files.Partial) {
+    private fun endPush(sha: String, c: Connection, p: Files.Partial) {
         // computeIfPresent, not get-then-put: another stream for the same file may be opening at
-        // this instant, and a counter read and written in two steps loses one of the two.
-        val last = pushing.computeIfPresent(sha) { _, v -> if (v <= 1) null else v - 1 } == null
+        // this instant, and a set read and written in two steps loses one of the two.
+        val last = pushing.computeIfPresent(sha) { _, s -> s.remove(c); if (s.isEmpty()) null else s } == null
         if (!last) return
         if (p.complete()) {
             finishDownload(null, p)
@@ -1017,7 +1093,7 @@ internal class FileExchange internal constructor(
         // missing chunks directly, and the OFFER still resumes whatever the re-ask could not finish.
         // Python's on_push_close, same two arms, same order.
         p.keep()
-        if (!isAborted(sha)) scheduleReask(p) else relay.fetchFailed(sha)
+        if (!isAborted(sha)) scheduleReask(p) else end(sha)
     }
 
     /**
@@ -1093,13 +1169,13 @@ internal class FileExchange internal constructor(
         if (partials[sha] !== p) return             // finished, or a newer Partial took over
         // From here on, every return that does not send a WANT ends this device's fetch.
         if (isAborted(sha)) {
-            relay.fetchFailed(sha)
+            end(sha)
             return
         }
         val l = wantOrigin[sha]
         if (l == null || !l.isOpen()) {                 // Python: `origin in self.clients`
             Logger.i(p.name + " incomplete; kept for resume")
-            relay.fetchFailed(sha)
+            end(sha)
             return
         }
         val c = l.connection()
@@ -1112,7 +1188,7 @@ internal class FileExchange internal constructor(
         if (missing.isEmpty()) return
         if (!p.claimReask(WANT_RETRIES)) {
             Logger.i(p.name + " incomplete; out of re-asks, kept for resume")
-            relay.fetchFailed(sha)
+            end(sha)
             return
         }
         var n = 0
@@ -1122,7 +1198,7 @@ internal class FileExchange internal constructor(
             c.sendJson(Connection.T_WANT, Frames.shaMsg(sha).put("ranges", rangesJson(missing)))
         } catch (e: Exception) {
             Logger.i("re-ask for " + Frames.shortSha(sha) + " failed: " + e)
-            relay.fetchFailed(sha)
+            end(sha)
         }
     }
 
@@ -1173,11 +1249,17 @@ internal class FileExchange internal constructor(
                 // Wait for the chunk to become available (written by the origin's push threads).
                 val deadline = System.nanoTime() + RELAY_CHUNK_WAIT_MS * 1_000_000L
                 var timedOut = false
+                var calledOffHere = false
                 // Decided under the monitor, which also guards the received-chunk set: that set is
                 // written by the origin's push threads, and reading it without the lock can miss a
                 // chunk that has already arrived.
                 val available = synchronized(p) {
                     while (!p.hasChunk(i)) {
+                        // This device's own fetch was called off, so the chunk is never coming.
+                        if (isAborted(sha)) {
+                            calledOffHere = true
+                            break
+                        }
                         if (p.complete()) break // all chunks in, switch to normal read
                         val remain = (deadline - System.nanoTime()) / 1_000_000
                         if (remain <= 0) {
@@ -1192,7 +1274,12 @@ internal class FileExchange internal constructor(
                 // same monitor, so a send that blocks in here would stall every chunk the origin's
                 // push threads are trying to store for this file, a slow reader on one relayed copy
                 // holding up the download itself. Nothing below needs the lock: the decision was
-                // made under it and `timedOut` carries it out.
+                // made under it, and `calledOffHere` and `timedOut` carry it out.
+                if (calledOffHere) {
+                    Logger.i("relay pull: " + Frames.shortSha(sha) + " was called off here, stopped serving " + c.peerLabel)
+                    c.sendJson(Connection.T_ABORT, Frames.shaMsg(sha).put("reason", "aborted"))
+                    return
+                }
                 if (timedOut) {
                     Logger.w("relay pull: timed out waiting for chunk " + i + " of " + Frames.shortSha(sha))
                     c.sendJson(Connection.T_ABORT, Frames.shaMsg(sha).put("reason", "relay timeout"))
@@ -1248,7 +1335,9 @@ internal class FileExchange internal constructor(
     /**
      * An ABORT speaks for the transfers between [l]'s peer and this device, and for nothing else. A
      * waiter that stopped pulling from this device leaves this device's own fetch, and every other
-     * waiter, alone; only the peer this device fetches the file from can call that fetch off.
+     * waiter, alone. Only the source can call this device's fetch off: the origin of a file this
+     * device is waiting on a relay for, since the relay fetches it from there, and otherwise the
+     * peer the file was last WANTed from.
      */
     internal fun onAbort(l: Link, msg: JSONObject) {
         val sha = msg.optString("sha256")
@@ -1262,21 +1351,46 @@ internal class FileExchange internal constructor(
             Logger.i("peer aborted upload of " + u.ref?.name + ": " + reason)
         }
         relay.dropWaiter(sha, l)
+        val waitEnded = relay.originAborted(sha, l)
+        // Any relay of a live wait speaks for its own leg only: whether the file still exists is
+        // what its RELAY_NO says, so its ABORT stops what it carries without being noted, and the
+        // walk keeps its way to the next source. So does a peer the fetch has moved away from, such
+        // as a relay whose RELAY_NO came first and sent the walk back to the origin, because a
+        // mark set for its leg would stop the origin's push too.
+        val leg = !waitEnded && (relay.isWaiting(sha) || wantOrigin[sha] !== l)
+        if (leg) relay.legStopped(sha, l)
         val d = download.get()
         val mine = d != null && d.sha256 == sha && d.route().carriedBy(c)
-        if (!mine && wantOrigin[sha] !== l) return
-        // Recorded even when no Transfer of ours matches: the case this most matters for is a
-        // peer-driven download, where this end has no Transfer at all and the only thing that would
-        // otherwise still act on this hash is the debounced re-ask.
-        noteAborted(sha)
+        if (!mine && !waitEnded && wantOrigin[sha] !== l) return
         if (d != null && mine) {
-            d.abort()                   // its Done callback tells the relay waiters
+            // Noted first, so its Done callback ends the fetch as aborted.
+            if (!leg) callOff(sha, FetchEnd.ABORTED)
+            d.abort()
             Logger.i("peer aborted download of " + d.partial?.name + ": " + reason)
-        } else if (!pushing.containsKey(sha) && d?.sha256 != sha) {
-            // Push streams still open end through endPush, and a download of this file over another
-            // link through its Done callback, and both tell the waiters; with neither, the fetch has
-            // nothing left to end it, so tell them here.
-            relay.fetchFailed(sha)
+        } else if (!leg) {
+            sourceAborted(sha)
+        }
+    }
+
+    /**
+     * The source of `sha` called it off. Whatever of ours still fetches it stops, over whichever
+     * link it runs, because a relay can no more bring a withdrawn file than its origin can.
+     *
+     * Recorded even when nothing runs: the case this most matters for is a peer-driven download,
+     * where this end has no Transfer at all and the only thing that would otherwise still act on
+     * this hash is the debounced re-ask, and a relay wait, which must not fall back to the origin
+     * afterwards.
+     */
+    override fun sourceAborted(sha: String) {
+        val d = download.get()
+        when {
+            // A Transfer looks only at its own flag, so it is stopped here. Noted first, so its
+            // Done callback ends the fetch as aborted.
+            d != null && d.sha256 == sha -> { callOff(sha, FetchEnd.ABORTED); d.abort() }
+            // Push streams honour the mark through stopped(), and endPush ends the fetch.
+            pushing.containsKey(sha) -> callOff(sha, FetchEnd.ABORTED)
+            // Nothing running would end the fetch, so it ends here.
+            else -> end(sha, FetchEnd.ABORTED)
         }
     }
 
@@ -1289,6 +1403,10 @@ internal class FileExchange internal constructor(
      * supplies: a transfer knows which link it is running on, so there is nothing for the caller to
      * guess, and with several links a caller that guessed would risk telling the wrong peer.
      *
+     * A file a peer is pushing here has no Transfer of ours. Its pusher is told over the link the
+     * file was WANTed on, and its streams are closed, so their reads fail now rather than once the
+     * pusher has heard; the abort mark stops any that is between two reads.
+     *
      * @param except hashes to leave alone: the files of the clip that is causing the abort, in the
      *               case where the new clip *is* the file already moving.
      */
@@ -1296,14 +1414,26 @@ internal class FileExchange internal constructor(
         synchronized(queued) { queued.clear() }
         for (t in arrayOf(upload.get(), download.get())) {
             if (t == null || t.isAborted() || t.sha256 in except) continue
+            // First, so a re-ask armed a moment ago does not undo this, and so the Done callback
+            // ends the fetch as superseded.
+            callOff(t.sha256, FetchEnd.SUPERSEDED)
             t.abort()
-            noteAborted(t.sha256)       // so a re-ask armed a moment ago does not undo this
             Logger.i("aborting " + (if (t.upload) "upload" else "download") + " of " +
                     (if (t.upload) t.ref?.name else t.partial?.name) + ": " + reason)
             try {
                 t.route().send(Connection.T_ABORT, Frames.shaMsg(t.sha256).put("reason", reason))
             } catch (ignored: Exception) {
             }
+        }
+        for ((sha, streams) in pushing) {
+            if (sha in except || isAborted(sha)) continue
+            callOff(sha, FetchEnd.SUPERSEDED)
+            Logger.i("aborting push of " + (partials[sha]?.name ?: Frames.shortSha(sha)) + ": " + reason)
+            try {
+                wantOrigin[sha]?.connection()?.sendJson(Connection.T_ABORT, Frames.shaMsg(sha).put("reason", reason))
+            } catch (ignored: Exception) {
+            }
+            for (s in streams) s.close()
         }
     }
 

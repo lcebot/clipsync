@@ -106,9 +106,8 @@ object Node {
     }
 
     /**
-     * `mains` | `high` | `medium` | `low`: four buckets and not a
-     * percentage, because this is compared between nodes to pick a relay and a total order over
-     * four names is stable where a comparison of two battery readings is noise.
+     * `mains` | `high` | `medium` | `low`: four buckets and not a percentage, because peers show
+     * it, and what this device acts on is one bucket: at `low` it refuses to relay.
      */
     internal fun battery(ctx: Context): String {
         if (charging(ctx)) return "mains"
@@ -120,26 +119,27 @@ object Node {
         return "low"
     }
 
-    /** The three HELLO fields the relay election rates a node by. */
-    internal class Declared(val persistent: Boolean, val type: String, val battery: String)
+    /** The two HELLO fields the relay election rates a node by. */
+    internal class Declared(val persistent: Boolean, val type: String)
 
     /**
      * What this device last declared in a peer-link HELLO, recorded by [Hello.control].
      *
-     * Peers rate this device by what it declared, not by what is true now, so the election here has
-     * to rate it by the same values: a charger plugged in mid-session would otherwise make this end
-     * pick a different winner from everyone else, which is the one outcome the shared order exists
-     * to prevent.
+     * Peers rate this device by what it declared, not by what is true now, and both fields can
+     * change while the process runs: [persistent] with the charger and the relay opt-out, [type]
+     * when a foldable opens out past 600 dp. So the election here rates it by the same values; a
+     * charger plugged in mid-session would otherwise make this end pick a different winner from
+     * everyone else, which is the one outcome the shared order exists to prevent.
      */
     @Volatile private var lastDeclared: Declared? = null
 
-    internal fun declare(persistent: Boolean, type: String, battery: String) {
-        lastDeclared = Declared(persistent, type, battery)
+    internal fun declare(persistent: Boolean, type: String) {
+        lastDeclared = Declared(persistent, type)
     }
 
     /** See [lastDeclared]; the live values until the first HELLO has been built. */
     internal fun declared(ctx: Context): Declared {
-        return lastDeclared ?: Declared(persistent(ctx), type(ctx), battery(ctx))
+        return lastDeclared ?: Declared(persistent(ctx), type(ctx))
     }
 
     private fun charging(ctx: Context): Boolean {

@@ -54,9 +54,10 @@ def declaration(cfg=None) -> dict:
     """
     The fields a node puts in HELLO beside `v`.
 
-    Six of them, and between them they are everything the other end cannot work out for itself:
-    `id` (who this is), `device` (what to call it), `type` and `battery` and `persistent` (where it
-    sits in the relay priority order), `port` and `data_out` (how to move a file's bytes to it).
+    Between them they are everything the other end cannot work out for itself: `id` (who this is),
+    `device` (what to call it), `type` and `persistent` (where it sits in the relay priority
+    order), `battery` (its power source, which is passed on in rosters but ranks nothing), `port`
+    and `data_out` (how to move a file's bytes to it), and the two file limits.
 
     `persistent` is a declaration of capability, not an inference from type, and a PC on mains
     power that is running this service can always hold a connection while idle, so it would simply

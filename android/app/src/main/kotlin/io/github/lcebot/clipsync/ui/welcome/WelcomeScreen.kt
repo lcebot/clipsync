@@ -4,7 +4,17 @@ package io.github.lcebot.clipsync.ui.welcome
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.AnimationVector
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.TwoWayConverter
+import androidx.compose.animation.core.VectorizedFiniteAnimationSpec
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -45,11 +55,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.ui.common.PAGE_BOTTOM
@@ -59,8 +69,6 @@ import io.github.lcebot.clipsync.ui.common.SECTION_GAP
 import io.github.lcebot.clipsync.ui.common.SECTION_TOP
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.sharedAxisX
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * Setting up ClipSync, as a screen rather than a dialog: a dialog's padding is not symmetric and
@@ -112,14 +120,11 @@ fun WelcomeScreen(
 
 @Composable
 private fun IntroPage(animateEntrance: Boolean, onEntered: () -> Unit, onNext: () -> Unit) {
-    val rise = rememberRise(count = 4, animate = animateEntrance, onDone = onEntered)
     WelcomePage(
         title = stringResource(R.string.welcome_title),
         body = stringResource(R.string.welcome_summary),
-        // The hero grows as well as rises, about its own centre, which is why the illustration
-        // takes the entrance itself rather than the whole width of its area.
-        entrance = { i -> rise.modifier(i, scaleFrom = if (i == 0) HERO_SCALE else 1f) },
-        illustration = { modifier ->
+        entrance = rememberEntrance(animate = animateEntrance, heroScale = HERO_SCALE, onStarted = onEntered),
+        illustration = {
             // The hero, in a tonal container, because a bare glyph on a surface reads as an icon
             // that lost its button. One of M3 Expressive's own shapes rather than a circle: this is
             // the first thing a new install shows and the one place the app can afford a bit of
@@ -128,7 +133,7 @@ private fun IntroPage(animateEntrance: Boolean, onEntered: () -> Unit, onNext: (
             // 48 of 108 units, so any size picked here would be fighting that margin.
             val heroShape = MaterialShapes.Cookie9Sided.toShape()
             Box(
-                modifier
+                Modifier
                     .size(ILLUSTRATION_HEIGHT)
                     .background(MaterialTheme.colorScheme.primaryContainer, heroShape),
             ) {
@@ -159,7 +164,7 @@ private fun ChoosePage(onJoin: () -> Unit, onGenerate: () -> Unit, onManual: () 
         // What happens to the key from here on, under how to get one: rotation is on unless the
         // user turns it off, so they hear of it before it first happens.
         notes = listOf(stringResource(R.string.settings_psk_rotate_body), stringResource(R.string.welcome_rotate_default)),
-        illustration = { modifier -> Art(modifier) },
+        illustration = { Art() },
     ) {
         // Filled, then tonal, then text: the emphasis ladder IS the recommendation. Taking the key
         // from a device that has it is what almost everyone should do, making one is what the first
@@ -192,17 +197,17 @@ private fun ChoosePage(onJoin: () -> Unit, onGenerate: () -> Unit, onManual: () 
  *
  * [notes] follow the body in smaller type, as what to know rather than what to do.
  *
- * [entrance] gives each part its share of the staggered entrance, in reading order: the
- * illustration (0), the title (1), the body and its notes (2) and the buttons (3). The illustration applies its
- * modifier to its own drawing, so anything that scales does so about itself.
+ * [entrance] brings in each part in its turn, in reading order: the illustration, the title, the
+ * body with its notes, and the buttons. The illustration's part is only as large as its drawing, so
+ * a hero that grows does so about its own centre.
  */
 @Composable
 private fun WelcomePage(
     title: String,
     body: String,
     notes: List<String> = emptyList(),
-    illustration: @Composable (Modifier) -> Unit,
-    entrance: (Int) -> Modifier = { Modifier },
+    illustration: @Composable () -> Unit,
+    entrance: Entrance = rememberEntrance(animate = false),
     buttons: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(start = PAGE_SIDE, end = PAGE_SIDE, top = PAGE_TOP, bottom = PAGE_BOTTOM)) {
@@ -217,31 +222,39 @@ private fun WelcomePage(
                     Modifier.padding(top = SECTION_TOP).fillMaxWidth().height(ILLUSTRATION_HEIGHT),
                     contentAlignment = Alignment.BottomStart,
                 ) {
-                    illustration(entrance(0))
+                    Entering(entrance, 0) { illustration() }
                 }
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.displaySmallEmphasized,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(top = HERO_GAP).fillMaxWidth().then(entrance(1)),
-                )
-                Text(
-                    text = body,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = SECTION_GAP).fillMaxWidth().then(entrance(2)),
-                )
-                for (note in notes) {
+                Entering(entrance, 1, Modifier.padding(top = HERO_GAP).fillMaxWidth()) {
                     Text(
-                        text = note,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = SECTION_GAP).fillMaxWidth().then(entrance(2)),
+                        text = title,
+                        style = MaterialTheme.typography.displaySmallEmphasized,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth(),
                     )
+                }
+                Entering(entrance, 2, Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(
+                            text = body,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = SECTION_GAP).fillMaxWidth(),
+                        )
+                        for (note in notes) {
+                            Text(
+                                text = note,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = SECTION_GAP).fillMaxWidth(),
+                            )
+                        }
+                    }
                 }
             }
         }
-        Column(Modifier.padding(top = SECTION_TOP).fillMaxWidth().then(entrance(3)), content = buttons)
+        Entering(entrance, 3, Modifier.padding(top = SECTION_TOP).fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth(), content = buttons)
+        }
     }
 }
 
@@ -251,61 +264,88 @@ private fun WelcomePage(
  * thick at this size.
  */
 @Composable
-private fun Art(modifier: Modifier) {
+private fun Art() {
     Image(
         painter = painterResource(R.drawable.art_pair),
         contentDescription = null,
         contentScale = ContentScale.Fit,
         alignment = Alignment.BottomStart,
         colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.primary),
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
     )
 }
 
 /**
- * The staggered entrance: each item rises a short way while it fades in, a sixth of the motion
- * after the one before, so the page assembles top to bottom instead of appearing at once. The rise
- * and the growth move on the slow spatial spring and the fade on the slow effects spring, so the
+ * The staggered entrance: each part rises a short way while it fades in, a sixth of the motion after
+ * the one before, so the page assembles top to bottom instead of appearing at once. The rise and the
+ * hero's growth move on the slow spatial spring and the fade on the slow effects spring, so the
  * movement may overshoot while the opacity never does, and both run at the pace of a full window.
+ *
+ * Every part starts entering at once and the stagger is a hold at the start of its springs, rather
+ * than each part being shown only when its turn comes: a part not yet shown takes no room, and the
+ * centred page would shift under the parts already in as each later one arrived.
  */
-private class Rise(private val items: List<RiseItem>, private val risePx: Float) {
-    fun modifier(index: Int, scaleFrom: Float = 1f): Modifier = Modifier.graphicsLayer {
-        val item = items[index]
-        alpha = item.fade.value
-        val t = item.move.value
-        translationY = (1f - t) * risePx
-        val s = scaleFrom + (1f - scaleFrom) * t
-        scaleX = s
-        scaleY = s
-    }
-}
+private class Entrance(val parts: List<MutableTransitionState<Boolean>>, val enter: List<EnterTransition>)
 
-/** One item's share of the entrance: its opacity and its movement, each from 0 to 1. */
-private class RiseItem(start: Float) {
-    val fade = Animatable(start)
-    val move = Animatable(start)
-}
-
+/**
+ * Plays the entrance when [animate], and calls [onStarted] as soon as it starts rather than when it
+ * ends: a rotation partway through shows the page in place rather than playing the entrance again.
+ */
 @Composable
-private fun rememberRise(count: Int, animate: Boolean, onDone: () -> Unit): Rise {
-    val items = remember { List(count) { RiseItem(if (animate) 0f else 1f) } }
-    val risePx = with(LocalDensity.current) { RISE.toPx() }
-    val fade = MaterialTheme.motionScheme.slowEffectsSpec<Float>()
-    val move = MaterialTheme.motionScheme.slowSpatialSpec<Float>()
-    LaunchedEffect(Unit) {
-        if (!animate) return@LaunchedEffect
-        items.forEachIndexed { i, item ->
-            launch {
-                delay(i * STAGGER_MS)
-                launch { item.fade.animateTo(1f, fade) }
-                item.move.animateTo(1f, move)
-            }
+private fun rememberEntrance(animate: Boolean, heroScale: Float = 1f, onStarted: () -> Unit = {}): Entrance {
+    val parts = remember { List(ENTRANCE_PARTS) { MutableTransitionState(!animate).apply { targetState = true } } }
+    val risePx = with(LocalDensity.current) { RISE.roundToPx() }
+    val motion = MaterialTheme.motionScheme
+    val enter = List(ENTRANCE_PARTS) { i ->
+        val wait = i * STAGGER_MS
+        val rise = fadeIn(motion.slowEffectsSpec<Float>().after(wait)) +
+            slideInVertically(motion.slowSpatialSpec<IntOffset>().after(wait)) { risePx }
+        if (i == 0 && heroScale != 1f) {
+            rise + scaleIn(motion.slowSpatialSpec<Float>().after(wait), initialScale = heroScale)
+        } else {
+            rise
         }
-        // Marked as soon as it starts, not when it ends: a rotation partway through shows the page
-        // in place rather than playing the entrance again.
-        onDone()
     }
-    return remember(items, risePx) { Rise(items, risePx) }
+    LaunchedEffect(Unit) { if (animate) onStarted() }
+    return Entrance(parts, enter)
+}
+
+/** Part [index] of [entrance]. It never leaves on its own: the page leaves as a whole. */
+@Composable
+private fun Entering(entrance: Entrance, index: Int, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visibleState = entrance.parts[index],
+        modifier = modifier,
+        enter = entrance.enter[index],
+        exit = ExitTransition.None,
+    ) {
+        content()
+    }
+}
+
+/** This spec held at its start for [millis] first, since a spring has no delay of its own. */
+private fun <T> FiniteAnimationSpec<T>.after(millis: Long): FiniteAnimationSpec<T> =
+    if (millis == 0L) this else HeldSpec(this, millis * 1_000_000L)
+
+private class HeldSpec<T>(private val spec: FiniteAnimationSpec<T>, private val holdNanos: Long) : FiniteAnimationSpec<T> {
+    override fun <V : AnimationVector> vectorize(converter: TwoWayConverter<T, V>): VectorizedFiniteAnimationSpec<V> =
+        HeldVectorizedSpec(spec.vectorize(converter), holdNanos)
+}
+
+private class HeldVectorizedSpec<V : AnimationVector>(
+    private val spec: VectorizedFiniteAnimationSpec<V>,
+    private val holdNanos: Long,
+) : VectorizedFiniteAnimationSpec<V> {
+    override fun getValueFromNanos(playTimeNanos: Long, initialValue: V, targetValue: V, initialVelocity: V): V =
+        if (playTimeNanos < holdNanos) initialValue
+        else spec.getValueFromNanos(playTimeNanos - holdNanos, initialValue, targetValue, initialVelocity)
+
+    override fun getVelocityFromNanos(playTimeNanos: Long, initialValue: V, targetValue: V, initialVelocity: V): V =
+        if (playTimeNanos < holdNanos) initialVelocity
+        else spec.getVelocityFromNanos(playTimeNanos - holdNanos, initialValue, targetValue, initialVelocity)
+
+    override fun getDurationNanos(initialValue: V, targetValue: V, initialVelocity: V): Long =
+        holdNanos + spec.getDurationNanos(initialValue, targetValue, initialVelocity)
 }
 
 private val RISE = 32.dp
@@ -322,5 +362,6 @@ private val HERO_GAP = 40.dp
 /** The expressive medium button height: the choices on this screen are the whole screen's point. */
 private val BIG_BUTTON = 56.dp
 private const val STAGGER_MS = 75L
+private const val ENTRANCE_PARTS = 4
 private const val HERO_SCALE = 0.8f
 

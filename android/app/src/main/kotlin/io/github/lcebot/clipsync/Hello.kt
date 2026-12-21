@@ -215,7 +215,7 @@ class Hello private constructor(
             battery: String, clipTs: Long, clipSha: String?, lan: Boolean, port: Int,
             maxFile: Long, maxFileLocal: Long,
         ): Hello {
-            Node.declare(persistent, type, battery)
+            Node.declare(persistent, type)
             val keys: MutableSet<String> = LinkedHashSet()
             Collections.addAll(keys, K_V, K_ID, K_DEVICE, K_TYPE, K_PERSISTENT, K_BATTERY, K_CLIP_TS)
             if (clipSha != null) keys.add(K_CLIP_SHA)

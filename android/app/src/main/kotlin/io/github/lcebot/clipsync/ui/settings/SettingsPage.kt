@@ -269,6 +269,7 @@ internal fun SettingsPage(
                     AddressListEditor(
                         state = settings.peers,
                         problems = validation.peers,
+                        keyboardAway = keyboardAway,
                         firstRowOverride = problem.on("peers") ?: problem.on("discovery"),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -282,6 +283,7 @@ internal fun SettingsPage(
                     AddressListEditor(
                         state = settings.ownAddresses,
                         problems = validation.ownAddresses,
+                        keyboardAway = keyboardAway,
                         firstRowOverride = problem.on("own_addresses"),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -551,14 +553,16 @@ private fun NumberRow(
     @StringRes placeholder: Int? = null,
 ) {
     val name = stringResource(title)
-    val note = error?.let { problemText(it) } ?: supporting?.let { stringResource(it) }
-    val noteColor = if (error != null) MaterialTheme.colorScheme.error else Color.Unspecified
+    val note = error?.let { problemText(it) to MaterialTheme.colorScheme.error }
+        ?: supporting?.let { stringResource(it) to Color.Unspecified }
     SegmentedListItem(
         shapes = ListItemDefaults.shapes(shape = shape),
         colors = segmentColors(),
         contentPadding = NUMBER_ROW_PADDING,
         verticalAlignment = Alignment.CenterVertically,
-        supportingContent = note?.let { t -> { Text(t, color = noteColor) } },
+        // The slot stays even when empty, so the row is always laid out as one with a supporting line,
+        // and the line folds in and out within the row rather than the row jumping to make room for it.
+        supportingContent = { Reveal(note) { (text, color) -> Text(text, color = color) } },
         trailingContent = {
             OutlinedTextField(
                 state = state,

@@ -14,9 +14,13 @@ import java.util.Properties
  * configuration through [Host] and hands back the one a schedule change saved, rather than keeping
  * a copy of its own: the schedule and every other setting are one file, and one reload of it.
  *
- * **Locking.** None. The configuration is published through one volatile field on the device,
- * and the announcement throttle below is two volatiles whose worst race is one announcement more
- * than needed, which the peer answers without changing anything.
+ * **Locking.** Every change to the schedule reads the configuration, works out the new schedule
+ * and persists it under [scheduleLock]. Link threads reconcile and the heartbeat rotates, and two
+ * of them starting from the same configuration would each persist a result missing the other's
+ * change, such as a rotation computed from the older list dropping a key just accepted from a
+ * peer. Announcing happens after the lock is released, because it writes to every link's socket.
+ * The announcement throttle is two volatiles whose worst race is one announcement more than
+ * needed, which the peer answers without changing anything.
  */
 internal class KeyRotation(private val ctx: Context, private val device: DeviceState, private val host: Host) {
 
@@ -74,6 +78,9 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
         }
     }
 
+    /** Serialises every read, reconcile and persist of the schedule; see the class KDoc. */
+    private val scheduleLock = Any()
+
     /** When the last announcement went out, for [announceKeys]. */
     @Volatile
     private var lastAnnounceMs: Long = 0
@@ -92,8 +99,10 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
      * once turns the guess into a fact, and the check costs one property read.
      */
     fun recordKeyAge() {
-        if (device.config().keys.psk.isEmpty() || storedKeyAge(ctx) != 0L) return
-        persistSchedule(device.config().keys)          // its `since` is already the anchor Config chose
+        synchronized(scheduleLock) {
+            if (device.config().keys.psk.isEmpty() || storedKeyAge(ctx) != 0L) return
+            persistSchedule(device.config().keys)      // its `since` is already the anchor Config chose
+        }
         // Read back, and the read-back is not belt-and-braces. If the write silently does not
         // land, this branch runs again at every launch, and the log line below has to say
         // that plainly, rather than reporting the same "recorded it" every time, so a stuck
@@ -170,45 +179,54 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
             Logger.w("keys: " + l.connection().peerLabel + " sent a malformed successor, ignored")
             return
         }
-        val before = device.config().keys
-        // Which key let this connection in decides whether it may lead. A peer on the current key or
-        // on the successor is where the network is going; one that authenticated with a superseded
-        // ring key is behind, and rotation exists precisely because a superseded key may have
-        // leaked, so letting it nominate the next key would turn a past compromise into a present
-        // takeover. Its right to *connect* is untouched: the ring still accepts it, and the "peer is
-        // behind" branch of reconcile teaches it our schedule instead.
-        val trusted = matches(l.connection().matchedSecret, before.psk) ||
-                (!before.next.isEmpty() && matches(l.connection().matchedSecret, before.next))
-        if (!trusted && before.wouldAdopt(theirPsk)) {
-            Logger.w("keys: " + l.connection().peerLabel + " authenticated with a retired key" +
-                    " and asked us onto " + Node.shortKey(theirPsk) + "; not adopting it")
-        }
-        val after = before.reconcile(theirPsk, theirNext, System.currentTimeMillis(), trusted)
-        // Spelled out rather than left to identity or to equals(). Identity would call every frame a
-        // change, because `agreed()` returns a new object each time; equals() ignores `agreedAt`,
-        // which is right for the storm and wrong for the FIRST agreement, because that one moves the
-        // phase from STRANDED to DUE and absolutely must be written down, or the promotion it unlocks
-        // is forgotten at the next restart. Both facts are stated here so neither can be lost to a
-        // later edit of either operator.
-        // `old` and `since` are in the list although a change to either today implies a changed psk:
-        // adopt() and promoted() rewrite all three together. They are here so that a future schedule
-        // transition which touches only the ring cannot be silently dropped, and so that this reads
-        // the same as the Windows side's check rather than being a shorter list someone has to
-        // diff by eye.
-        val changed = after.psk != before.psk ||
-                after.next != before.next ||
-                after.retireAt != before.retireAt ||
-                after.since != before.since ||
-                after.old != before.old ||
-                (before.agreedAt == 0L && after.agreedAt != 0L)
-        if (changed) {
-            Logger.i("key schedule reconciled with " + l.connection().peerLabel +
-                    ": psk=" + Node.shortKey(after.psk) +
-                    (if (after.next.isEmpty()) "" else " next=" + Node.shortKey(after.next)))
-            persistSchedule(after)
+        if (reconcile(l, theirPsk, theirNext)) {
             // Tell every peer the result, including the one that triggered this, so it hears the
             // outcome of the tie-break if there was one.
             announceKeys()
+        }
+    }
+
+    /** The read, reconcile and persist half of [onKeys]; true when the schedule changed. */
+    private fun reconcile(l: Link, theirPsk: String, theirNext: String): Boolean {
+        synchronized(scheduleLock) {
+            val before = device.config().keys
+            // Which key let this connection in decides whether it may lead. A peer on the current key or
+            // on the successor is where the network is going; one that authenticated with a superseded
+            // ring key is behind, and rotation exists precisely because a superseded key may have
+            // leaked, so letting it nominate the next key would turn a past compromise into a present
+            // takeover. Its right to *connect* is untouched: the ring still accepts it, and the "peer is
+            // behind" branch of reconcile teaches it our schedule instead.
+            val trusted = matches(l.connection().matchedSecret, before.psk) ||
+                    (!before.next.isEmpty() && matches(l.connection().matchedSecret, before.next))
+            if (!trusted && before.wouldAdopt(theirPsk)) {
+                Logger.w("keys: " + l.connection().peerLabel + " authenticated with a retired key" +
+                        " and asked us onto " + Node.shortKey(theirPsk) + "; not adopting it")
+            }
+            val after = before.reconcile(theirPsk, theirNext, System.currentTimeMillis(), trusted)
+            // Spelled out rather than left to identity or to equals(). Identity would call every frame a
+            // change, because `agreed()` returns a new object each time; equals() ignores `agreedAt`,
+            // which is right for the storm and wrong for the FIRST agreement, because that one moves the
+            // phase from STRANDED to DUE and absolutely must be written down, or the promotion it unlocks
+            // is forgotten at the next restart. Both facts are stated here so neither can be lost to a
+            // later edit of either operator.
+            // `old` and `since` are in the list although a change to either today implies a changed psk:
+            // adopt() and promoted() rewrite all three together. They are here so that a future schedule
+            // transition which touches only the ring cannot be silently dropped, and so that this reads
+            // the same as the Windows side's check rather than being a shorter list someone has to
+            // diff by eye.
+            val changed = after.psk != before.psk ||
+                    after.next != before.next ||
+                    after.retireAt != before.retireAt ||
+                    after.since != before.since ||
+                    after.old != before.old ||
+                    (before.agreedAt == 0L && after.agreedAt != 0L)
+            if (changed) {
+                Logger.i("key schedule reconciled with " + l.connection().peerLabel +
+                        ": psk=" + Node.shortKey(after.psk) +
+                        (if (after.next.isEmpty()) "" else " next=" + Node.shortKey(after.next)))
+                persistSchedule(after)
+            }
+            return changed
         }
     }
 
@@ -216,7 +234,7 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
      * Persist a new key schedule to the configuration file and run on the result.
      *
      * Uses [Config.save], which merges and validates, so all other settings survive and
-     * the PSK field changes when a promotion swaps the key.
+     * the PSK field changes when a promotion swaps the key. Caller holds [scheduleLock].
      */
     private fun persistSchedule(sched: Keys.Schedule) {
         try {
@@ -236,39 +254,45 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
      * later, so a process that dies between ticks loses nothing.
      */
     fun checkRotation() {
-        val cfg = device.config()
-        if (!cfg.rotate) return
-        val s = cfg.keys
-        if (s.psk.isEmpty()) return
-        val now = System.currentTimeMillis()
-        val phase = s.phase(now)
-        var next: Keys.Schedule? = null
-        when (phase) {
-            Keys.Phase.PRE_RETIRED -> {
-                if (s.next.isEmpty()) {
-                    val successor = Crypto.randomPskHex()
-                    next = s.withNext(successor)
-                    Logger.i("rotation: generated successor " + Node.shortKey(successor) +
-                            ", announcing to peers")
+        if (rotate()) announceKeys()
+    }
+
+    /** The read, reconcile and persist half of [checkRotation]; true when the schedule changed. */
+    private fun rotate(): Boolean {
+        synchronized(scheduleLock) {
+            val cfg = device.config()
+            if (!cfg.rotate) return false
+            val s = cfg.keys
+            if (s.psk.isEmpty()) return false
+            val now = System.currentTimeMillis()
+            val phase = s.phase(now)
+            var next: Keys.Schedule? = null
+            when (phase) {
+                Keys.Phase.PRE_RETIRED -> {
+                    if (s.next.isEmpty()) {
+                        val successor = Crypto.randomPskHex()
+                        next = s.withNext(successor)
+                        Logger.i("rotation: generated successor " + Node.shortKey(successor) +
+                                ", announcing to peers")
+                    }
+                }
+                Keys.Phase.DUE -> {
+                    val promoted = s.promoted(now)
+                    next = promoted
+                    Logger.i("rotation: promoted successor to current key " +
+                            Node.shortKey(promoted.psk))
+                }
+                Keys.Phase.STRANDED -> {
+                    next = s.extended()
+                    Logger.i("rotation: no peer agreed, extending deadline by " +
+                            Keys.EXTEND_MS / 3600_000L + " h")
+                }
+                else -> {
                 }
             }
-            Keys.Phase.DUE -> {
-                val promoted = s.promoted(now)
-                next = promoted
-                Logger.i("rotation: promoted successor to current key " +
-                        Node.shortKey(promoted.psk))
-            }
-            Keys.Phase.STRANDED -> {
-                next = s.extended()
-                Logger.i("rotation: no peer agreed, extending deadline by " +
-                        Keys.EXTEND_MS / 3600_000L + " h")
-            }
-            else -> {
-            }
-        }
-        if (next != null) {
+            if (next == null) return false
             persistSchedule(next)
-            announceKeys()
+            return true
         }
     }
 }
