@@ -19,8 +19,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  actions: write
+  contents: read
 
 jobs:
   # One version for both sides, from the latest vX.Y.Z tag. Empty outputs mean there is no usable
@@ -60,6 +59,8 @@ jobs:
           major=$((10#$(printf '%s' "$name" | cut -d. -f1)))
           minor=$((10#$(printf '%s' "$name" | cut -d. -f2)))
           patch=$((10#$(printf '%s' "$name" | cut -d. -f3)))
+          # Tags are va.b.c with one digit each for a and b and at most two for c, so every version
+          # has a code of its own and a later one is always higher.
           code=$(( major * 1000 + minor * 100 + patch ))
           numeric="$major.$minor.$patch"
           if [ "$GITHUB_EVENT_NAME" != "release" ]; then
@@ -188,6 +189,10 @@ jobs:
   publish:
     needs: [android, windows]
     runs-on: ubuntu-latest
+    # The only job that writes: the release's files, and the older artifacts it deletes.
+    permissions:
+      contents: write
+      actions: write
     steps:
       - uses: actions/download-artifact@v8
         with:
