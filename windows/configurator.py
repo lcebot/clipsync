@@ -318,7 +318,7 @@ def restart_service() -> bool:
 #
 # /inheritancelevel:r is "disables inheritance and removes only inherited ACEs"; /grant:r replaces
 # any explicit ACE for that principal instead of adding to it. Together they are the whole of what
-# the old four-line Get-Acl / SetAccessRuleProtection / RemoveAccessRule / AddAccessRule dance did.
+# a Get-Acl / SetAccessRuleProtection / RemoveAccessRule / AddAccessRule sequence would do.
 _SID_SYSTEM = "*S-1-5-18"
 _SID_ADMINISTRATORS = "*S-1-5-32-544"
 
@@ -445,13 +445,14 @@ def _rename_recorded_rules(old_port: int, new_port: int, span: int):
                "ClipSync pairing %d-%d" % (old_port + 1, old_port + span):
                    "ClipSync pairing %d-%d" % (new_port + 1, new_port + span)}
     try:
-        # utf-8-sig, not utf-8, and this was a silent bug rather than a precaution. install.ps1
+        # utf-8-sig, not utf-8, and this is a necessity rather than a precaution. install.ps1
         # writes this file with `Set-Content -Encoding UTF8`, and in Windows PowerShell 5.1, the
         # PowerShell that ships with Windows and the one a double-clicked .ps1 gets, "any Unicode
         # encoding, except UTF7, always creates a BOM"; `utf8NoBOM` does not exist before PowerShell
         # 6 (https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding).
-        # So the first character is U+FEFF, json.load raises ValueError, the except below swallows
-        # it, and the recorded rule names quietly stayed at the old port for ever. utf-8-sig reads
+        # So the first character is U+FEFF, and with plain utf-8 json.load would raise ValueError,
+        # the except below would swallow it, and the recorded rule names would quietly stay at the
+        # old port for ever. utf-8-sig reads
         # the file with or without the mark; the write below stays plain utf-8, which both
         # PowerShell scripts read back happily.
         with open(cfgmod.STATE_PATH, "r", encoding="utf-8-sig") as f:
@@ -760,6 +761,8 @@ class App:
         self.style = style or ttk.Style(master)
         master.title(t("win_title"))
         self.saved = None
+        # The key as the file held it when the form last matched the file; see _key_patch.
+        self.loaded_psk = ""
 
         # The bar is packed first, before the scrollable body, so that a window shorter than the
         # form squeezes the form and not the bar. The packer hands out space in declaration order,
@@ -971,6 +974,7 @@ class App:
 
         self.port.set(raw["port"])
         self.psk.set(raw["psk"])
+        self.loaded_psk = _key_text(self.psk.get())
         self.psk_rotate.set(cfgmod.as_bool(raw.get("psk_rotate", True)))
         self.discovery.set(cfgmod.as_bool(raw["discovery"]))
         self.direct.set(cfgmod.as_bool(raw["direct"]))
@@ -1019,8 +1023,42 @@ class App:
             d[key] = _int(_from_unit(self.fields[key].get(), unit))
         for key in _BLANK_IS_ZERO:
             d[key] = _int(self.fields[key].get() or "0")
-        d.update(_new_key_clock(d["psk"]))
         return d
+
+    def _key_patch(self, psk: str) -> dict:
+        """
+        The key fields a write carries: nothing when `psk` is the key this form loaded, so that
+        write_config's merge keeps whatever the file holds. The service rotates the key on its own
+        while this window is open, and writing the loaded key back would revert the device to a key
+        its peers are retiring.
+
+        A key typed, generated or paired here that the file does not hold yet is a NEW key, so its
+        clock starts now; without this, a fresh key written over an old activation time would be
+        pre-retired within minutes.
+        """
+        psk = _key_text(psk)
+        if psk == self.loaded_psk:
+            return {}
+        try:
+            current = _key_text(cfgmod.read_config().get("psk", ""))
+        except (ValueError, OSError):
+            current = ""
+        if psk == current:
+            return {"psk": psk}
+        return {"psk": psk, "psk_since": int(time.time() * 1000), "psk_next": "", "psk_old": [],
+                "psk_retire": 0, "psk_agreed": 0}
+
+    def _reload_key(self):
+        """Show the key the file holds: when the field was left alone a write omitted it, and the
+        file may hold a key the service rotated to since the form loaded. The key shown is the
+        saved one, so it does not count as an unapplied edit."""
+        try:
+            self.psk.set(cfgmod.read_config().get("psk", ""))
+        except (ValueError, OSError):
+            return
+        self.loaded_psk = _key_text(self.psk.get())
+        if self.saved is not None:
+            self.saved["psk"] = self.psk.get()
 
     def revalidate(self, *_):
         if self.saved is None:              # still building: the lists fire this as rows appear
@@ -1089,7 +1127,9 @@ class App:
     def apply(self):
         if not self.revalidate():
             return
-        if self._save(self.collect()):
+        values = self.collect()
+        values.update(self._key_patch(values.pop("psk")))
+        if self._save(values):
             self.saved = self._form()
             self.revalidate()
 
@@ -1111,6 +1151,7 @@ class App:
             # config.json that is not valid JSON stops the save rather than being silently replaced.
             messagebox.showerror(t("win_title"), t("snack_save_failed", e), parent=self.root)
             return False
+        self._reload_key()
         acl = protect_config()
 
         new_port = values.get("port", old_port)
@@ -1227,21 +1268,21 @@ class App:
 
     def _adopt_key(self, patch: dict, done_text) -> bool:
         """
-        Save a key that pairing brought in or made, with discovery on and a fresh rotation clock,
-        and show it on the form as saved. Only the fields pairing owns are written: any other edit
-        on the form stays unapplied, for the user to apply or revert.
+        Save a key that pairing brought in or made, with discovery on and, when the key is new, a
+        fresh rotation clock, and show it on the form as saved. Only the fields pairing owns are
+        written: any other edit on the form stays unapplied, for the user to apply or revert.
 
         The key is NOT revealed: nobody needs to read it, and a key on screen is a shoulder and a
         screen recording away from being given away.
         """
-        patch = {**patch, "discovery": True, **_new_key_clock(patch["psk"])}
+        psk = patch.pop("psk")
+        patch = {**patch, "discovery": True, **self._key_patch(psk)}
         if not self._save(patch, done_text):
             return False
-        self.psk.set(patch["psk"])
         self.discovery.set(True)
         if "port" in patch:
             self.port.set(patch["port"])
-        for key in ("psk", "discovery", "port"):
+        for key in ("discovery", "port"):       # _save's reload has set the key
             self.saved[key] = self._form()[key]
         self.revalidate()
         return True
@@ -1317,6 +1358,11 @@ class App:
         person here agrees; an unanswered question is a refusal, so a caller cannot hold the key
         hostage while nobody is at the PC.
         """
+        if _key_text(self.psk.get()) == self.loaded_psk:
+            # An untouched field follows a key the service rotated to since the form loaded, so a
+            # new device is not handed the key its peers are retiring.
+            self._reload_key()
+            self.revalidate()
         psk = self.psk.get().strip().lower()
         if not psk and not self._saved_key():
             # The first device, as Android's "Create a new key": make a key, save it and restart the
@@ -1523,20 +1569,9 @@ def _flat_tree_style(widget) -> str:
     return "Flat.Treeview"
 
 
-def _new_key_clock(psk: str) -> dict:
-    """
-    The rotation fields to write alongside `psk`. A key typed, generated or paired here is a NEW key,
-    so its clock starts now; without this, a fresh key written over an old activation time would be
-    pre-retired within minutes. Empty when the key is the one already saved.
-    """
-    try:
-        old = str(cfgmod.read_config().get("psk", "")).strip().lower()
-    except (ValueError, OSError):
-        old = ""
-    if psk == old:
-        return {}
-    return {"psk_since": int(time.time() * 1000), "psk_next": "", "psk_old": [], "psk_retire": 0,
-            "psk_agreed": 0}
+def _key_text(psk) -> str:
+    """A key as it is compared and stored: hex is case-blind, and the field strips its edges."""
+    return str(psk or "").strip().lower()
 
 
 def _pair_failure(error) -> str:

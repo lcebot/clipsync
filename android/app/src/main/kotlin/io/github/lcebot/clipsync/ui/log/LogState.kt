@@ -3,6 +3,8 @@ package io.github.lcebot.clipsync.ui.log
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableStateListOf
 import io.github.lcebot.clipsync.Logger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * The log as the screen shows it: the lines, and the reader's place in [Logger]'s buffer.
@@ -29,8 +31,9 @@ class LogState {
         return true
     }
 
-    fun clear() {
-        Logger.clear()
+    /** Empties the log file off the main thread, then catches up with the emptied buffer on it. */
+    suspend fun clear() {
+        withContext(Dispatchers.IO) { Logger.clear() }
         pull()
     }
 

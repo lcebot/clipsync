@@ -120,6 +120,28 @@ object Node {
         return "low"
     }
 
+    /** The three HELLO fields the relay election rates a node by. */
+    internal class Declared(val persistent: Boolean, val type: String, val battery: String)
+
+    /**
+     * What this device last declared in a peer-link HELLO, recorded by [Hello.control].
+     *
+     * Peers rate this device by what it declared, not by what is true now, so the election here has
+     * to rate it by the same values: a charger plugged in mid-session would otherwise make this end
+     * pick a different winner from everyone else, which is the one outcome the shared order exists
+     * to prevent.
+     */
+    @Volatile private var lastDeclared: Declared? = null
+
+    internal fun declare(persistent: Boolean, type: String, battery: String) {
+        lastDeclared = Declared(persistent, type, battery)
+    }
+
+    /** See [lastDeclared]; the live values until the first HELLO has been built. */
+    internal fun declared(ctx: Context): Declared {
+        return lastDeclared ?: Declared(persistent(ctx), type(ctx), battery(ctx))
+    }
+
     private fun charging(ctx: Context): Boolean {
         val bm: BatteryManager? = ctx.getSystemService(BatteryManager::class.java)
         return bm != null && bm.isCharging

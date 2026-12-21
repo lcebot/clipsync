@@ -280,7 +280,7 @@ def schedule_from_raw(raw: dict) -> Schedule:
     moment rotation is enabled.
 
     **Malformed key material is dropped here rather than carried.** `psk` itself is validated by
-    check_all before this is ever reached, but `psk_next` and `psk_old` were not, and a single
+    check_all before this is ever reached, but `psk_next` and `psk_old` are not, and a single
     non-hex entry in either bricks this device: it reaches `bytes.fromhex` on the inbound path and
     every accepted connection dies there. A bad successor is treated as "no successor" and a bad ring
     entry is left out: both are recoverable states the rotation machinery already knows, whereas a

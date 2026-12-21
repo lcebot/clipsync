@@ -5,10 +5,8 @@ import android.os.PowerManager
 import io.github.lcebot.clipsync.Status
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -32,16 +30,18 @@ import kotlinx.coroutines.flow.merge
  * Every poll emits, even when nothing changed, for the same reason: the consumer's clock has to
  * advance. Deduplication for rendering belongs to the StateFlow the view model exposes.
  *
- * Collection is the lifecycle: the watch starts when collection starts and stops when it stops, so a
- * collector tied to the screen's STARTED state watches exactly while the screen can show it.
+ * Collection is the lifecycle: the poll runs while the stream is collected, and the caller keeps its
+ * watch for the same span, so a collector tied to the screen's STARTED state watches exactly while
+ * the screen can show it.
  */
 class StatusRepository(context: Context) {
     private val app = context.applicationContext
     private val power = app.getSystemService(PowerManager::class.java)
 
+    /** [changes] are the rewrites of the status file, from the caller's watch on its directory. */
     @OptIn(FlowPreview::class)
-    fun updates(): Flow<StatusUi> =
-        merge(fileChanges().debounce(DEBOUNCE_MS), ticks())
+    fun updates(changes: Flow<Unit>): Flow<StatusUi> =
+        merge(changes.debounce(DEBOUNCE_MS), ticks())
             .map { read() }
             .flowOn(Dispatchers.IO)
 
@@ -50,14 +50,6 @@ class StatusRepository(context: Context) {
         val snapshot = Status.read(app)
         val exempt = power?.isIgnoringBatteryOptimizations(app.packageName) == true
         return StatusRules.toUi(snapshot, snapshot.alive(), exempt, LocalNetwork.granted(app))
-    }
-
-    private fun fileChanges(): Flow<Unit> = callbackFlow {
-        // Held by this scope until awaitClose: an unreferenced FileObserver is collected and stops
-        // delivering without any error.
-        val watch = Status.watch(app) { val _ = trySend(Unit) }
-        watch.startWatching()
-        awaitClose { watch.stopWatching() }
     }
 
     private fun ticks(): Flow<Unit> = flow {

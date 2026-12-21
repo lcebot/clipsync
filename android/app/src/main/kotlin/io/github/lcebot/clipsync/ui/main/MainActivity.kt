@@ -6,10 +6,14 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
+import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -22,6 +26,7 @@ import io.github.lcebot.clipsync.ui.status.LocalNetwork
 import io.github.lcebot.clipsync.ui.theme.ClipSyncTheme
 import io.github.lcebot.clipsync.ui.theme.drawEdgeToEdge
 import io.github.lcebot.clipsync.ui.welcome.WelcomeActivity
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -32,6 +37,16 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
     private val pairing: PairViewModel by viewModels()
+
+    /** Whether the main screen has been composed, which is when [holdFirstFrame] lets a frame through. */
+    private var composed = false
+
+    /**
+     * Whether the first-run choice has been taken, the other condition of [holdFirstFrame]: the
+     * welcome screen is launched before the main screen is ever drawn, so it never appears on top of
+     * a screen the user already saw.
+     */
+    private var decided = false
 
     /**
      * Whatever happened on the welcome screen, the key may have changed, because pairing runs
@@ -56,6 +71,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         drawEdgeToEdge()
         Logger.init(this)
+        decided = savedInstanceState != null
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -65,27 +81,57 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             ClipSyncTheme {
-                MainScreen(
-                    vm = vm,
-                    onPair = {
-                        pairing.offer(notice = if (vm.prepareToPair()) R.string.pair_turned_discovery_on else null)
-                    },
-                    onSetup = ::openWelcome,
-                    onBatteryFix = ::openBatterySettings,
-                    onLocalNetworkFix = { localNetwork.launch(LocalNetwork.PERMISSION) },
-                    // No message of the app's own: the system confirms every clipboard write.
-                    onCopy = { text ->
-                        getSystemService(ClipboardManager::class.java)
-                            .setPrimaryClip(ClipData.newPlainText("clipsync", text))
-                    },
-                )
+                if (vm.ready) {
+                    MainScreen(
+                        vm = vm,
+                        onPair = {
+                            pairing.offer(notice = if (vm.prepareToPair()) R.string.pair_turned_discovery_on else null)
+                        },
+                        onSetup = ::openWelcome,
+                        onBatteryFix = ::openBatterySettings,
+                        onLocalNetworkFix = { localNetwork.launch(LocalNetwork.PERMISSION) },
+                        // No message of the app's own: the system confirms every clipboard write.
+                        onCopy = { text ->
+                            getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText("clipsync", text))
+                        },
+                    )
+                    SideEffect { composed = true }
+                }
                 PairSheetHost(pairing)
             }
         }
+        holdFirstFrame()
 
         // Only on a cold start: a recreate runs onCreate again while the welcome screen may already
         // be on top, and offering again would stack a second copy of it.
-        if (savedInstanceState == null && vm.needsFirstRun()) openWelcome()
+        if (savedInstanceState == null) {
+            lifecycleScope.launch {
+                snapshotFlow { vm.ready }.first { it }
+                if (vm.firstRun) openWelcome()
+                decided = true
+            }
+        }
+    }
+
+    /**
+     * Keeps the system's launch screen up until the main screen has been composed from the view
+     * model's first reads, the way the splash screen API keeps itself up: by refusing to draw. Drawn
+     * any earlier, the window would show the screen without its content, or its content on
+     * placeholder values that then animate to the real ones. [composed] is set from inside the
+     * composition, so a frame is let through only once the screen it draws is complete; after a
+     * rotation the reads are already in, and the first frame passes at once. On a cold start it also
+     * waits for [decided].
+     */
+    private fun holdFirstFrame() {
+        val content = findViewById<View>(android.R.id.content)
+        content.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (!composed || !decided) return false
+                content.viewTreeObserver.removeOnPreDrawListener(this)
+                return true
+            }
+        })
     }
 
     private fun openWelcome() {

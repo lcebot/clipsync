@@ -1,17 +1,11 @@
 package io.github.lcebot.clipsync.ui.common
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -24,7 +18,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 
 /**
@@ -56,9 +49,9 @@ internal class SectionRows {
  * segmented list apart. Each row takes the corners of its place among the rows shown, which follow
  * it as rows come and go. A [first] section has nothing above it to keep apart from.
  *
- * A conditional row and the gap above it open and close together on the section's own springs, so
- * the gap never stays behind, doubled around nothing, until the row has left. It keeps the shape it
- * has while shown as it comes and goes, rather than rounding as the last row while it leaves.
+ * A conditional row and the gap above it open and close together as one [Reveal], so the gap never
+ * stays behind, doubled around nothing, until the row has left. It keeps the shape it has while
+ * shown as it comes and goes, rather than rounding as the last row while it leaves.
  */
 @Composable
 internal fun Section(
@@ -68,8 +61,6 @@ internal fun Section(
     first: Boolean = false,
     rows: SectionRows.() -> Unit,
 ) {
-    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<IntSize>()
     val built = SectionRows().apply(rows).specs
     val shown = built.count { it.visible }
     Column(modifier) {
@@ -83,11 +74,7 @@ internal fun Section(
             // A hidden row is counted among the rows shown, so it has the shape it will have, or had.
             val shape = segmentShape(place, if (row.visible) shown else shown + 1)
             if (row.conditional) {
-                AnimatedVisibility(
-                    visible = row.visible,
-                    enter = fadeIn(effects) + expandVertically(spatial),
-                    exit = fadeOut(effects) + shrinkVertically(spatial),
-                ) {
+                Reveal(visible = row.visible) {
                     Column {
                         Spacer(Modifier.height(ListItemDefaults.SegmentedGap))
                         row.content(shape)

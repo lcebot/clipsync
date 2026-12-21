@@ -1,7 +1,6 @@
 package io.github.lcebot.clipsync
 
 import android.content.Context
-import android.os.FileObserver
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -11,8 +10,9 @@ import java.nio.charset.StandardCharsets
 /**
  * Service state shared with the UI across processes (the service lives in ":sync"):
  * files/status.json, rewritten by the service on every change and refreshed by the heartbeat. The UI
- * is told about a rewrite rather than looking for one, as described at [watch], and keeps a
- * slow poll only for the things no write can announce.
+ * is told about a rewrite by a watch on the directory rather than looking for one, since inotify is
+ * the one channel both processes already share, and keeps a slow poll only for the things no write
+ * can announce.
  *
  * **It carries a list of peers, not a single connection**, because a device can reach more than
  * one peer at once and no flat tuple could describe that. Two lists, because the interesting question
@@ -179,37 +179,14 @@ object Status {
         return Target(target, reason, why, peerId)
     }
 
-    private fun file(ctx: Context): File {
-        return File(ctx.applicationContext.filesDir, "status.json")
-    }
-
     /**
-     * Fire `onChange` whenever the service replaces the status file.
-     *
-     * Push instead of poll, across a process boundary that has no other channel: the service
-     * writes this file, the UI reads it, and inotify is the one thing both ends already share. What
-     * it replaces is a read, a parse and a render once a second for as long as the app is in front,
-     * nearly all of which found nothing new, while still being up to a second late when there
-     * was.
-     *
-     * **The directory is watched, not the file**, and that is forced by [write]: it
-     * writes a temporary file and renames it over the old one, so the inode a file watch attaches to
-     * is precisely the one being discarded. Such a watch fires once and is then bound to nothing.
-     * Watching the parent for `MOVED_TO` and filtering by name is the shape an atomic writer
-     * demands, and it is also why the two are documented together.
-     *
-     * `onEvent` arrives on the observer's own thread, so the caller has to marshal. The
-     * returned observer must be held in a field and started: an unreferenced FileObserver is
-     * collected and stops delivering, silently.
+     * The status file's name in the app's files directory. The UI watches that directory for it,
+     * because [write] renames a temporary file over the old one.
      */
-    fun watch(ctx: Context, onChange: () -> Unit): FileObserver {
-        val f = file(ctx)
-        val name = f.name
-        return object : FileObserver(f.parentFile, FileObserver.MOVED_TO or FileObserver.CLOSE_WRITE) {
-            override fun onEvent(event: Int, path: String?) {
-                if (name == path) onChange()
-            }
-        }
+    internal const val FILE = "status.json"
+
+    private fun file(ctx: Context): File {
+        return File(ctx.applicationContext.filesDir, FILE)
     }
 
     /**

@@ -103,8 +103,9 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
         while (!closed) {
             // A slot first, then the accept. With every slot taken, the next connection waits in the
             // listen backlog until a transfer ends and frees one, rather than failing and costing
-            // its sender a round of retries. The wait has limits of its own: the caller gives up
-            // after its handshake timeout, and with the backlog full the system turns the rest away.
+            // its sender a round of retries. The wait has limits of its own: a held caller is
+            // waiting for our half of the nonce exchange, so it gives up when its handshake read
+            // timeout runs out, and with the backlog full the system turns the rest away.
             if (!slots.tryAcquire()) {
                 Logger.i("$MAX_INBOUND inbound connections; holding new ones until one ends")
                 try {

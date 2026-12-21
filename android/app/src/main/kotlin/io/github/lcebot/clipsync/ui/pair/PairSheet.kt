@@ -6,10 +6,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,8 +47,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -80,10 +80,13 @@ import io.github.lcebot.clipsync.ui.common.LIST_TEXT_INSET
 import io.github.lcebot.clipsync.ui.common.ModalSheet
 import io.github.lcebot.clipsync.ui.common.PAGE_BOTTOM
 import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
+import io.github.lcebot.clipsync.ui.common.Reveal
 import io.github.lcebot.clipsync.ui.common.SECTION_GAP
 import io.github.lcebot.clipsync.ui.common.TonedAlertDialog
 import io.github.lcebot.clipsync.ui.common.animateSize
+import io.github.lcebot.clipsync.ui.common.lastNonNull
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
+import io.github.lcebot.clipsync.ui.common.rememberKeyboardAway
 import io.github.lcebot.clipsync.ui.common.rememberSheetCloser
 import io.github.lcebot.clipsync.ui.common.segmentColors
 import io.github.lcebot.clipsync.ui.common.segmentShape
@@ -178,21 +181,25 @@ private fun PairSheet(c: PairController, onDismiss: () -> Unit) {
 @Composable
 private fun PairOutcomeHaptics(ui: PairUi) {
     val haptics = rememberHaptics()
-    val before = remember { Held<PairUi>() }
-    LaunchedEffect(ui) {
-        val previous = before.value
-        before.value = ui
-        if (previous == null) return@LaunchedEffect
-        when (ui) {
-            is PairUi.Offering -> if (ui.given.size > ((previous as? PairUi.Offering)?.given?.size ?: 0)) haptics.confirm()
-            is PairUi.EnteringCode -> if (ui.error != null) haptics.reject()
-            is PairUi.NoneFound -> haptics.reject()
-            is PairUi.Finished -> when {
-                !ui.offering -> haptics.confirm()
-                (previous as? PairUi.Offering)?.given.isNullOrEmpty() -> haptics.reject()
+    val current by rememberUpdatedState(ui)
+    LaunchedEffect(Unit) {
+        // The state the sheet opened on is where it starts, not an outcome.
+        var previous: PairUi? = null
+        snapshotFlow { current }.collect { next ->
+            val before = previous
+            previous = next
+            if (before == null) return@collect
+            when (next) {
+                is PairUi.Offering -> if (next.given.size > ((before as? PairUi.Offering)?.given?.size ?: 0)) haptics.confirm()
+                is PairUi.EnteringCode -> if (next.error != null) haptics.reject()
+                is PairUi.NoneFound -> haptics.reject()
+                is PairUi.Finished -> when {
+                    !next.offering -> haptics.confirm()
+                    (before as? PairUi.Offering)?.given.isNullOrEmpty() -> haptics.reject()
+                    else -> Unit
+                }
                 else -> Unit
             }
-            else -> Unit
         }
     }
 }
@@ -206,6 +213,7 @@ private fun PairContent(
     onConnect: (Mdns.Instance, String) -> Unit,
 ) {
     val haptics = rememberHaptics()
+    val keyboardAway = rememberKeyboardAway()
     val codeField = rememberTextFieldState()
     val entering = ui as? PairUi.EnteringCode
     val act: (Action) -> Unit = { a ->
@@ -270,13 +278,12 @@ private fun PairContent(
             )
         }
 
-        Part(visible = ui is PairUi.Opening || ui is PairUi.Offering) {
-            Code(ui as? PairUi.Offering)
+        Reveal(visible = ui is PairUi.Opening || ui is PairUi.Offering) {
+            // The code stays on its way out rather than turning back into the placeholder.
+            Code(lastNonNull(ui as? PairUi.Offering))
         }
 
-        val progress = progressText(ui)
-        Part(visible = progress != null) {
-            val shown = latest(progress).orEmpty()
+        Reveal(value = progressText(ui)) { shown ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, top = SECTION_GAP),
@@ -299,15 +306,12 @@ private fun PairContent(
             }
         }
 
-        val given = (ui as? PairUi.Offering)?.given.orEmpty()
-        Part(visible = given.isNotEmpty()) {
-            Given(latest(given.ifEmpty { null }).orEmpty())
+        Reveal(value = (ui as? PairUi.Offering)?.given?.ifEmpty { null }) { given ->
+            Given(given)
         }
 
-        val devices = (ui as? PairUi.Picking)?.devices
-        Part(visible = devices != null) {
+        Reveal(value = (ui as? PairUi.Picking)?.devices) { shown ->
             // One group: the devices found are peers of one choice.
-            val shown = latest(devices).orEmpty()
             Column(
                 verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
                 modifier = Modifier.padding(top = SECTION_GAP),
@@ -333,7 +337,18 @@ private fun PairContent(
         // A code typed for one device means nothing to another.
         val codeDevice = entering?.device ?: checking?.device
         LaunchedEffect(codeDevice) { if (codeDevice != null) codeField.clearText() }
-        Part(visible = codeDevice != null) {
+        // The step stays until the keyboard is on its way down: a field leaving while it holds the
+        // focus cuts the keyboard's slide short.
+        var codeShown by remember { mutableStateOf(false) }
+        LaunchedEffect(codeDevice != null) {
+            if (codeDevice != null) {
+                keyboardAway.cancel()
+                codeShown = true
+            } else if (codeShown) {
+                keyboardAway.putAway { codeShown = false }
+            }
+        }
+        Reveal(visible = codeShown) {
             val focus = remember { FocusRequester() }
             val keyboard = LocalSoftwareKeyboardController.current
             LaunchedEffect(codeDevice) {
@@ -366,9 +381,7 @@ private fun PairContent(
             )
         }
 
-        val onward = action?.takeUnless { it.closes }
-        Part(visible = onward != null) {
-            val shown = latest(onward)
+        Reveal(value = action?.takeUnless { it.closes }) { onward ->
             Row(
                 horizontalArrangement = Arrangement.End,
                 modifier = Modifier
@@ -377,8 +390,8 @@ private fun PairContent(
             ) {
                 // One button changing its label as the conversation moves on, rather than one
                 // button leaving and another arriving in its place.
-                CrossfadeLabel(targetState = shown, alignment = Alignment.CenterEnd, label = "pair-action") { a ->
-                    if (a != null) ActionButton(a, act)
+                CrossfadeLabel(targetState = onward, alignment = Alignment.CenterEnd, label = "pair-action") { a ->
+                    ActionButton(a, act)
                 }
             }
         }
@@ -461,37 +474,6 @@ private fun Given(devices: List<String>) {
             }
         }
     }
-}
-
-/**
- * Each optional part fades and folds in place, so the sheet reads as one surface changing. The
- * fade that comes with the fold runs on the slow effects spring, close in pace to the fold, so the
- * part does not appear in full before it has room; a leaving part fades on the fast one, so it is
- * gone before the part replacing it is seen.
- */
-@Composable
-private fun Part(visible: Boolean, content: @Composable () -> Unit) {
-    val motion = MaterialTheme.motionScheme
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(motion.slowEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
-        exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.defaultSpatialSpec()),
-    ) {
-        content()
-    }
-}
-
-/** A value held through the moments it goes away, so a part leaving keeps what it showed. */
-private class Held<T : Any> {
-    var value: T? = null
-}
-
-/** [value], or the last value it had while it is null. */
-@Composable
-private fun <T : Any> latest(value: T?): T? {
-    val held = remember { Held<T>() }
-    if (value != null) held.value = value
-    return held.value
 }
 
 @Composable

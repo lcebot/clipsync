@@ -4,12 +4,10 @@ package io.github.lcebot.clipsync.ui.share
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -19,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -31,12 +28,12 @@ import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -55,9 +52,12 @@ import io.github.lcebot.clipsync.ui.common.LIST_TEXT_INSET
 import io.github.lcebot.clipsync.ui.common.ModalSheet
 import io.github.lcebot.clipsync.ui.common.PAGE_BOTTOM
 import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
+import io.github.lcebot.clipsync.ui.common.Reveal
+import io.github.lcebot.clipsync.ui.common.lastNonNull
 import io.github.lcebot.clipsync.ui.common.SECTION_GAP
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.rememberSheetCloser
+import io.github.lcebot.clipsync.ui.common.segmentColors
 import io.github.lcebot.clipsync.ui.common.segmentShape
 import io.github.lcebot.clipsync.ui.share.ShareJob.Choice
 import io.github.lcebot.clipsync.ui.share.ShareJob.Ui
@@ -78,9 +78,7 @@ import java.util.Locale
 internal fun ShareSheet(onAnswer: (Choice) -> Unit, onBackground: () -> Unit, onClosed: () -> Unit) {
     val state by ShareJob.state.collectAsStateWithLifecycle()
     // The last state held while the sheet slides away, so it leaves showing what it showed.
-    val held = remember { arrayOfNulls<Ui>(1) }
-    state?.let { held[0] = it }
-    val ui = held[0] ?: return
+    val ui = lastNonNull(state) ?: return
     val haptics = rememberHaptics()
     val closer = rememberSheetCloser(onClosed)
 
@@ -158,26 +156,17 @@ internal fun ShareSheet(onAnswer: (Choice) -> Unit, onBackground: () -> Unit, on
                 )
             }
 
-            val copying = ui as? Ui.Copying
-            Part(visible = copying != null) {
-                val shown = remember { arrayOfNulls<Ui.Copying>(1) }
-                copying?.let { shown[0] = it }
-                shown[0]?.let { Progress(it) }
+            Reveal(value = ui as? Ui.Copying) { copying ->
+                Progress(copying)
             }
 
-            val devices = (ui as? Ui.SomeOver)?.devices.orEmpty()
-            Part(visible = devices.isNotEmpty()) {
-                val shown = remember { arrayOfNulls<List<ShareJob.Device>>(1) }
-                if (devices.isNotEmpty()) shown[0] = devices
-                Devices(shown[0].orEmpty())
+            Reveal(value = (ui as? Ui.SomeOver)?.devices?.ifEmpty { null }) { devices ->
+                Devices(devices)
             }
 
-            val acts = acts(ui)
-            Part(visible = acts.isNotEmpty()) {
-                val shown = remember { arrayOfNulls<List<Act>>(1) }
-                if (acts.isNotEmpty()) shown[0] = acts
+            Reveal(value = acts(ui).ifEmpty { null }) { buttons ->
                 CrossfadeLabel(
-                    targetState = shown[0].orEmpty(),
+                    targetState = buttons,
                     alignment = Alignment.CenterEnd,
                     label = "share-actions",
                     modifier = Modifier.fillMaxWidth().padding(top = SECTION_GAP),
@@ -298,43 +287,37 @@ private fun Devices(devices: List<ShareJob.Device>) {
         modifier = Modifier.padding(top = SECTION_GAP),
     ) {
         devices.forEachIndexed { i, d ->
-            Surface(
-                shape = segmentShape(i, devices.size),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(LINE_PADDING),
-                ) {
-                    if (d.relayed) {
+            SegmentedListItem(
+                shapes = ListItemDefaults.shapes(shape = segmentShape(i, devices.size)),
+                colors = segmentColors(),
+                contentPadding = LINE_PADDING,
+                verticalAlignment = Alignment.CenterVertically,
+                leadingContent = if (!d.relayed) null else {
+                    {
                         Icon(
                             painterResource(R.drawable.ic_subdirectory_arrow_right),
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(end = CONTROL_GAP),
                         )
                     }
-                    Text(
-                        d.name,
-                        style = MaterialTheme.typography.bodyLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Tag(
-                        stringResource(if (d.lan) R.string.share_lan else R.string.share_internet),
-                        MaterialTheme.colorScheme.secondaryContainer,
-                        MaterialTheme.colorScheme.onSecondaryContainer,
-                        Modifier.padding(start = CONTROL_GAP),
-                    )
-                    Tag(
-                        stringResource(R.string.share_limit, size(d.limit)),
-                        if (d.over) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                        if (d.over) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        Modifier.padding(start = 8.dp),
-                    )
-                }
+                },
+                trailingContent = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Tag(
+                            stringResource(if (d.lan) R.string.share_lan else R.string.share_internet),
+                            MaterialTheme.colorScheme.secondaryContainer,
+                            MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Tag(
+                            stringResource(R.string.share_limit, size(d.limit)),
+                            if (d.over) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            if (d.over) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            Modifier.padding(start = 8.dp),
+                        )
+                    }
+                },
+            ) {
+                Text(d.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -342,22 +325,9 @@ private fun Devices(devices: List<ShareJob.Device>) {
 
 @Composable
 private fun Tag(text: String, container: Color, content: Color, modifier: Modifier = Modifier) {
-    Surface(shape = RoundedCornerShape(8.dp), color = container, contentColor = content, modifier = modifier) {
+    Surface(shape = MaterialTheme.shapes.small, color = container, contentColor = content, modifier = modifier) {
         Text(text, style = MaterialTheme.typography.labelMedium, maxLines = 1,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-    }
-}
-
-/** A part of the sheet that opens and closes in place as the copy moves on. */
-@Composable
-private fun Part(visible: Boolean, content: @Composable () -> Unit) {
-    val motion = MaterialTheme.motionScheme
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(motion.slowEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
-        exit = fadeOut(motion.fastEffectsSpec()) + shrinkVertically(motion.defaultSpatialSpec()),
-    ) {
-        content()
     }
 }
 

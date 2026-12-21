@@ -131,15 +131,24 @@ class PairController(
 
     // ------------------------------------------------------------------ offering
 
-    /** Offers this device's key. A device without one has nothing to offer and is told so. */
+    /** Offers this device's key. */
     fun offer() {
+        set(PairUi.Opening)
+        launchIo { offerStored() }
+    }
+
+    /**
+     * Opens a window on the key in the config file, read here, off the main thread. A device without
+     * one has nothing to offer and is told so.
+     */
+    private fun offerStored() {
         val p = Config.raw(app)
         val psk = p.getProperty("psk", "")
         if (Config.checkPsk(psk) != null) {
             finish(offering = true, message = app.getString(R.string.pair_no_key))
             return
         }
-        startOffering(psk, p.getProperty("port", "").trim().toIntOrNull() ?: 0)
+        openWindow(psk, p.getProperty("port", "").trim().toIntOrNull() ?: 0)
     }
 
     /**
@@ -161,34 +170,32 @@ class PairController(
             }
             events.keyChanged()
             SyncService.startOrReload(app)
-            if (!isClosed()) offer()
+            if (!isClosed()) offerStored()
         }
     }
 
-    private fun startOffering(pskHex: String, port: Int) {
-        set(PairUi.Opening)
-        launchIo {
-            val opened = try {
-                PairProvider(app, pskHex, port, providerListener)
-            } catch (e: Exception) {
-                Logger.w("pairing: cannot open a window: $e")
-                finish(offering = true, message = app.getString(R.string.pair_cannot_open, e.message ?: e.javaClass.simpleName))
-                return@launchIo
-            }
-            val adopted = synchronized(lock) {
-                if (closed) false else {
-                    provider = opened
-                    true
-                }
-            }
-            if (!adopted) {
-                // The sheet went away while the window was opening: nobody is looking at a code, so
-                // nobody may be handed a key through it.
-                opened.close()
-                return@launchIo
-            }
-            set(PairUi.Offering(opened.code, opened.closesAt, emptyList()))
+    /** Opens the window that hands out [pskHex]. Blocks, so it runs on the session's IO job. */
+    private fun openWindow(pskHex: String, port: Int) {
+        val opened = try {
+            PairProvider(app, pskHex, port, providerListener)
+        } catch (e: Exception) {
+            Logger.w("pairing: cannot open a window: $e")
+            finish(offering = true, message = app.getString(R.string.pair_cannot_open, e.message ?: e.javaClass.simpleName))
+            return
         }
+        val adopted = synchronized(lock) {
+            if (closed) false else {
+                provider = opened
+                true
+            }
+        }
+        if (!adopted) {
+            // The sheet went away while the window was opening: nobody is looking at a code, so
+            // nobody may be handed a key through it.
+            opened.close()
+            return
+        }
+        set(PairUi.Offering(opened.code, opened.closesAt, emptyList()))
     }
 
     // Parameters nullable on purpose: they are the peer's own claims, straight off the network via

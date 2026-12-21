@@ -232,11 +232,16 @@ internal object ShareJob {
         val cd = ClipData.newUri(ctx.contentResolver, refs[0].name, refs[0].uri)
         for (f in refs.drop(1)) cd.addItem(ctx.contentResolver, ClipData.Item(f.uri))
         val clipboard = ctx.getSystemService(ClipboardManager::class.java)
+        // Published before the clipboard holds the clip, so the service's listener can never meet
+        // the clip without knowing it is a share: it would read and hash the files again, and drop
+        // the user's answer about the limits.
+        val shared = ClipboardBridge.Shared(refs, waived, cd)
+        ClipboardBridge.shared = shared
         withContext(Dispatchers.Main) { clipboard?.setPrimaryClip(cd) }
         // Read back for the system's stamp, which lets the clipboard code tell this delivery from the
         // listener's; only an app in front may read, so a sheet already sent away keeps its own.
         val held = try { clipboard?.primaryClip } catch (e: Exception) { null }
-        ClipboardBridge.shared = ClipboardBridge.Shared(refs, waived, held ?: cd)
+        if (held != null) shared.clip = held
         // The id the copy goes out under: a single file is offered as itself, several as a group.
         val sha = if (refs.size == 1) refs[0].sha256 else Files.groupId(refs.map { it.sha256 })
 

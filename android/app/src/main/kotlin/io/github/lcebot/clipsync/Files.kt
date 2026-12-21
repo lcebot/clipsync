@@ -130,7 +130,7 @@ object Files {
      */
     fun groupId(shas: List<String>): String {
         val md = MessageDigest.getInstance("SHA-256")
-        return hex(md.digest(shas.joinToString("\n").toByteArray(StandardCharsets.US_ASCII)))
+        return Crypto.toHex(md.digest(shas.joinToString("\n").toByteArray(StandardCharsets.US_ASCII)))
     }
 
     /**
@@ -174,7 +174,7 @@ object Files {
             val done = ContentValues()
             done.put(MediaStore.MediaColumns.IS_PENDING, 0)
             r.update(dst, done, null, null)
-            return Ref(dst, name, mime, total, hex(md.digest()))
+            return Ref(dst, name, mime, total, Crypto.toHex(md.digest()))
         } catch (e: Exception) {
             try { r.delete(dst, null, null) } catch (ignored: Exception) {}
             throw e
@@ -260,7 +260,7 @@ object Files {
                     md.update(buf, 0, n)
                 }
             }
-            return Ref(uri, n0, finalMime, total, hex(md.digest()))
+            return Ref(uri, n0, finalMime, total, Crypto.toHex(md.digest()))
         } catch (e: SecurityException) {
             Logger.i("uri: no permission (" + e.message + "): " + uri)
         } catch (e: Exception) {
@@ -386,6 +386,22 @@ object Files {
         private var pfd: ParcelFileDescriptor? = null
         private var ch: FileChannel? = null
         private var unsaved = 0
+        /**
+         * Chunks a [write] is putting on disk outside the monitor, so a second writer of the same
+         * chunk waits for the first instead of writing it again beside it.
+         */
+        private val writing: BitSet = BitSet(n)
+        /**
+         * Writers between claiming their chunk and finishing with it, map included: the channel is
+         * closed, and the map deleted, only once this is back to zero.
+         */
+        private var inFlight = 0
+        /** The newest map snapshot taken, under the monitor; see [writeMap]. */
+        private var mapGen = 0L
+        /** Held while the map file is written, which happens outside the monitor. Guards [savedGen]. */
+        private val mapLock = Any()
+        /** The newest snapshot on disk, so an older one finishing late cannot replace it. */
+        private var savedGen = 0L
         private var finalized = false
         /** See [claimFirstChunk]. */
         private var firstChunkClaimed = false
@@ -521,7 +537,7 @@ object Files {
          * every one of them can see an empty BitSet before any of them has filled it. Whoever it is
          * answered true then sends the relay's early OFFER, so "two threads both saw zero" means one
          * waiter gets N identical OFFERs for one file. Folding the test and the flag into one
-         * method on the monitor that `write` already holds makes that unrepresentable.
+         * method on the monitor that `write` keeps its bookkeeping under makes that unrepresentable.
          *
          * Both the push and pull paths call this one method, the pull side from [Transfer]'s
          * chunk callback, so the guard is enforced identically regardless of which direction the
@@ -539,24 +555,57 @@ object Files {
             return true
         }
 
+        /**
+         * Store chunk `idx`.
+         *
+         * The disk write runs outside the monitor, which [hasChunk], [claimFirstChunk] and the
+         * relay's readers all need: chunks occupy disjoint ranges, so parallel streams of one file
+         * can write at once, and only the bookkeeping on either side of the write is serialised.
+         * [writing] keeps two writers off one chunk and [inFlight] keeps the channel open under
+         * every writer.
+         */
         @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-        @Synchronized
         @Throws(IOException::class)
         fun write(idx: Int, data: ByteArray, off: Int, len: Int) {
-            if (idx < 0 || idx >= n) throw IOException("chunk $idx out of range")
-            val expect: Long = if (idx < n - 1) CHUNK.toLong() else size - idx.toLong() * CHUNK
-            if (len.toLong() != expect) throw IOException("chunk $idx: $len bytes, expected $expect")
-            if (have.get(idx)) return
-            openChannel()
-            val c = ch ?: throw NullPointerException("channel not open")
-            val bb = ByteBuffer.wrap(data, off, len)
-            var pos = idx.toLong() * CHUNK
-            while (bb.hasRemaining()) pos += c.write(bb, pos)
-            have.set(idx)
-            // wake the threads forwarding this file to a LAN peer, which block per chunk until the
-            // chunk they owe it has landed here
-            (this as java.lang.Object).notifyAll()
-            if (++unsaved >= 8) saveMap()
+            val c: FileChannel = synchronized(this) {
+                if (idx < 0 || idx >= n) throw IOException("chunk $idx out of range")
+                val expect: Long = if (idx < n - 1) CHUNK.toLong() else size - idx.toLong() * CHUNK
+                if (len.toLong() != expect) throw IOException("chunk $idx: $len bytes, expected $expect")
+                try {
+                    while (writing.get(idx)) (this as java.lang.Object).wait()
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw java.io.InterruptedIOException("chunk $idx")
+                }
+                if (have.get(idx)) return
+                openChannel()
+                val open = ch ?: throw NullPointerException("channel not open")
+                writing.set(idx)
+                inFlight++
+                open
+            }
+            var snapshot: Pair<Long, String>? = null
+            try {
+                val bb = ByteBuffer.wrap(data, off, len)
+                var pos = idx.toLong() * CHUNK
+                while (bb.hasRemaining()) pos += c.write(bb, pos)
+                synchronized(this) {
+                    have.set(idx)
+                    // Wakes the threads forwarding this file to a LAN peer, which block per chunk
+                    // until the chunk they owe it has landed here, without making them wait for the
+                    // map below as well.
+                    (this as java.lang.Object).notifyAll()
+                    if (++unsaved >= 8) snapshot = mapSnapshot()
+                }
+                snapshot?.let { writeMap(it.first, it.second) }
+            } finally {
+                synchronized(this) {
+                    writing.clear(idx)
+                    inFlight--
+                    // Wakes a writer waiting for this chunk and a close waiting for the writers.
+                    (this as java.lang.Object).notifyAll()
+                }
+            }
         }
 
         /** Whether chunk `idx` has been received. Thread-safe. */
@@ -573,12 +622,12 @@ object Files {
          * chunks occupy disjoint ranges, so a chunk that [hasChunk] reports as present is safe
          * to read.  Opens a separate read descriptor each call; not the fastest path, but correct
          * without sharing the write channel's fd ownership, and the overhead is negligible next to
-         * the 512 KiB chunk on the wire.
+         * the 512 KiB chunk on the wire. The read runs outside the monitor, for the same reason
+         * [write]'s does: a chunk once present is never written again.
          */
-        @Synchronized
         @Throws(IOException::class)
         fun readChunk(idx: Int, buf: ByteArray): Int {
-            if (!have.get(idx)) throw IOException("chunk $idx not received yet")
+            if (!hasChunk(idx)) throw IOException("chunk $idx not received yet")
             val pos = idx.toLong() * CHUNK
             val want = Math.min(CHUNK.toLong(), size - pos).toInt()
             ctx.contentResolver.openFileDescriptor(uri, "r").use { rpfd ->
@@ -592,8 +641,16 @@ object Files {
             return want
         }
 
+        /** Write the chunk map now. Under the monitor, or before the Partial is shared. */
         @Throws(IOException::class)
         private fun saveMap() {
+            val (gen, s) = mapSnapshot()
+            writeMap(gen, s)
+        }
+
+        /** The chunk map as it stands, numbered; taken under the monitor, written by [writeMap]. */
+        @Throws(IOException::class)
+        private fun mapSnapshot(): Pair<Long, String> {
             val a = JSONArray()
             var i = have.nextSetBit(0)
             while (i >= 0) {
@@ -606,12 +663,26 @@ object Files {
             } catch (e: Exception) {
                 throw IOException(e)
             }
-            val tmp = File(map.path + ".tmp")
-            FileOutputStream(tmp).use { out ->
-                out.write(s.toByteArray(StandardCharsets.UTF_8))
-            }
-            if (!tmp.renameTo(map)) throw IOException("cannot save chunk map")
             unsaved = 0
+            return Pair(++mapGen, s)
+        }
+
+        /**
+         * Put a snapshot on disk. Needs only [mapLock], so a writer can do it after leaving the
+         * monitor; snapshots from several writers can then arrive out of order, and one older than
+         * what is already on disk is dropped.
+         */
+        @Throws(IOException::class)
+        private fun writeMap(gen: Long, s: String) {
+            synchronized(mapLock) {
+                if (gen <= savedGen) return
+                val tmp = File(map.path + ".tmp")
+                FileOutputStream(tmp).use { out ->
+                    out.write(s.toByteArray(StandardCharsets.UTF_8))
+                }
+                if (!tmp.renameTo(map)) throw IOException("cannot save chunk map")
+                savedGen = gen
+            }
         }
 
         /** Verify the whole file, publish the row, drop the map. Returns the final URI. */
@@ -630,7 +701,7 @@ object Files {
                     md.update(buf, 0, k)
                 }
             }
-            if (hex(md.digest()) != sha256) {
+            if (Crypto.toHex(md.digest()) != sha256) {
                 discard()
                 throw IOException("hash mismatch after reassembly")
             }
@@ -645,8 +716,8 @@ object Files {
         /** Stop for now; everything stays on disk for a later resume. */
         @Synchronized
         fun keep() {
+            closeChannel()                 // first, so the map below has every writer's chunk in it
             try { if (!finalized) saveMap() } catch (ignored: IOException) {}
-            closeChannel()
             firstChunkClaimed = false      // a resumed transfer may announce its first chunk again
         }
 
@@ -657,7 +728,18 @@ object Files {
             map.delete()
         }
 
+        /**
+         * Under the monitor. Waits out the writers first, so none has the channel closed under it
+         * or saves its map after this Partial is finished with. Interrupted, it closes at once, and
+         * a writer still at work fails its chunk, which is then asked for again like any other.
+         */
+        @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
         private fun closeChannel() {
+            try {
+                while (inFlight > 0) (this as java.lang.Object).wait()
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
             try { ch?.close() } catch (ignored: Exception) {}
             try { pfd?.close() } catch (ignored: Exception) {}
             ch = null
@@ -677,11 +759,5 @@ object Files {
             if (m != null) return m
         }
         return "application/octet-stream"
-    }
-
-    internal fun hex(d: ByteArray): String {
-        val sb = StringBuilder(d.size * 2)
-        for (x in d) sb.append(String.format("%02x", x))
-        return sb.toString()
     }
 }

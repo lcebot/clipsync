@@ -3,15 +3,20 @@ package io.github.lcebot.clipsync.ui.common
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.AnimationVector2D
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.VectorizedAnimationSpec
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
@@ -82,7 +87,7 @@ internal fun <S> CrossfadeLabel(
  * sits at [alignment] within the size reported, so content centred in a container stays centred
  * while the container takes its new size.
  *
- * The size follows each new one through a [SpringFollower], from where it has got to and as fast as
+ * The size follows each new one through a [SizeSpring], from where it has got to and as fast as
  * it moves, so a size that changes again on the way moves on in its next frame rather than holding
  * for one while a new animation starts. It moves in fractions of a pixel and is rounded only where it is
  * reported.
@@ -114,7 +119,7 @@ private class SizeAnimationNode(
     var spec: FiniteAnimationSpec<Size>,
     var alignment: Alignment,
 ) : Modifier.Node(), LayoutModifierNode {
-    private var size: SpringFollower<Size, AnimationVector2D>? = null
+    private var size: SizeSpring? = null
     private var target = IntSize.Zero
     private var following: Job? = null
 
@@ -153,19 +158,19 @@ private class SizeAnimationNode(
             return layout(measured.width, measured.height) { placeable.place(0, 0) }
         }
         val goal = lookahead ?: measured
-        val shown = size ?: SpringFollower(Animatable(goal.toSize(), Size.VectorConverter)).also {
+        val shown = size ?: SizeSpring(goal.toSize()).also {
             size = it
             target = goal
         }
         if (goal != target) {
-            val from = shown.value.value.rounded()
+            val from = shown.value.rounded()
             target = goal
             widthReached = from.width >= goal.width
             heightReached = from.height >= goal.height
             following?.cancel()
             following = coroutineScope.launch { shown.follow(goal.toSize(), spec) }
         }
-        val now = shown.value.value.rounded()
+        val now = shown.value.rounded()
         if (now.width >= target.width) widthReached = true
         if (now.height >= target.height) heightReached = true
         val width = if (widthReached) max(now.width, target.width) else now.width
@@ -180,3 +185,122 @@ private class SizeAnimationNode(
 
 /** On whole pixels, and never below none, since a spring shrinking a size to nothing runs past it. */
 private fun Size.rounded() = IntSize(width.roundToInt().coerceAtLeast(0), height.roundToInt().coerceAtLeast(0))
+
+/**
+ * A size that springs to each new target from wherever it has got to, with the velocity it has.
+ *
+ * The spring is stepped one frame at a time rather than started anew on each target: a size that
+ * changes on every frame would restart an animation on every frame, and an animation started anew
+ * never leaves its first frame, which only records when it began. A follow cancelled for a new
+ * target leaves the spring and its velocity in place, so the next one carries on from them. Each
+ * step covers the time [FrameSteps] gives it, so a follow moves the size on in its first frame as in
+ * every later one.
+ *
+ * [value] is snapshot state, so a layout that reads it is measured again as it moves.
+ */
+private class SizeSpring(start: Size) {
+    var value by mutableStateOf(start)
+        private set
+
+    private var source: AnimationSpec<Size>? = null
+    private var spring: VectorizedAnimationSpec<AnimationVector2D>? = null
+    private var velocity = AnimationVector2D(0f, 0f)
+    private val frames = FrameSteps()
+
+    /** Moves to [target] through [spec], frame by frame until it arrives. */
+    suspend fun follow(target: Size, spec: AnimationSpec<Size>) {
+        if (spring == null && value == target) return
+        if (spec != source) {
+            source = spec
+            spring = spec.vectorize(Size.VectorConverter)
+        }
+        while (step(target, withFrameNanos { it })) {
+            // Each step has waited for its frame.
+        }
+    }
+
+    /**
+     * Moves the size on by the frame at [now] toward [target], and says whether it is still on its
+     * way. Once it arrives the spring ends, at rest.
+     */
+    private fun step(target: Size, now: Long): Boolean {
+        val running = spring ?: run {
+            value = target
+            return false
+        }
+        val elapsed = frames.elapsed(now)
+        if (elapsed == 0L) return true
+        if (frames.resumed) velocity = AnimationVector2D(0f, 0f)
+        val from = AnimationVector2D(value.width, value.height)
+        val to = AnimationVector2D(target.width, target.height)
+        if (running.getDurationNanos(from, to, velocity) <= elapsed) {
+            source = null
+            spring = null
+            velocity = AnimationVector2D(0f, 0f)
+            frames.restart()
+            value = target
+            return false
+        }
+        val next = running.getValueFromNanos(elapsed, from, to, velocity)
+        // The spec hands back vectors it fills again on its next call, so both are read out at once.
+        val speed = running.getVelocityFromNanos(elapsed, from, to, velocity)
+        velocity = AnimationVector2D(speed.v1, speed.v2)
+        value = Size(next.v1, next.v2)
+        return true
+    }
+}
+
+/**
+ * Frames further apart than this mean the following was paused in between, as while the page is
+ * hidden, rather than that a frame or two was dropped. Material's springs run on time, so a dropped
+ * frame is stepped over in full, which keeps the motion at its pace; a pause is not, since stepping
+ * over all of it would land the value on its target at once.
+ */
+private const val PAUSE_NANOS = 100_000_000L
+
+/** How long a frame is taken to last until two frames in a row have shown how long: a frame at 60 Hz. */
+private const val FIRST_FRAME_NANOS = 16_666_667L
+
+/**
+ * How much longer than the frame length kept a gap may be and still be taken for a frame. A longer
+ * gap is a hitch, which is stepped over in full but says nothing about how long frames last, so
+ * the next first step does not cover the hitch again.
+ */
+private const val FRAME_GAP_FACTOR = 2
+
+/**
+ * The time each frame steps a [SizeSpring] by. A frame steps the time since the frame before it,
+ * and the first one, with no frame before it, a frame's length, so the motion moves on in its first
+ * frame as in every later one. A gap longer than [PAUSE_NANOS] was a pause, which steps only a
+ * frame's length as well.
+ */
+private class FrameSteps {
+    private var lastFrame = 0L
+    private var frameNanos = FIRST_FRAME_NANOS
+
+    /** Whether the frame last stepped came after a pause, across which the motion's speed does not hold. */
+    var resumed = false
+        private set
+
+    /** The next frame steps a frame's length, as the first does. */
+    fun restart() {
+        lastFrame = 0L
+    }
+
+    /** How long the frame at [now] steps, in nanoseconds, or 0 for a frame already stepped. */
+    fun elapsed(now: Long): Long {
+        val gap = now - lastFrame
+        resumed = false
+        val elapsed = when {
+            lastFrame == 0L -> frameNanos
+            gap <= 0L -> return 0L
+            gap > PAUSE_NANOS -> {
+                resumed = true
+                frameNanos
+            }
+            else -> gap.also { if (it <= FRAME_GAP_FACTOR * frameNanos) frameNanos = it }
+        }
+        lastFrame = now
+        return elapsed
+    }
+}

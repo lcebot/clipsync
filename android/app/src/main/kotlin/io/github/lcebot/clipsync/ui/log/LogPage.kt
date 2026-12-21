@@ -87,12 +87,13 @@ fun LogPage(
             try {
                 launch {
                     while (true) {
-                        withContext(Dispatchers.IO) { Logger.refresh() }
                         val _ = wake.trySend(Unit)
                         delay(POLL_MS)
                     }
                 }
                 for (ignored in wake) {
+                    // Every line reaches the buffer through the file, this process's own included.
+                    withContext(Dispatchers.IO) { Logger.refresh() }
                     // Sampled before the append: a reader at the bottom keeps following, a reader
                     // who scrolled up to read something is left where they are.
                     // An empty log is at its end by definition: a cleared log must follow the

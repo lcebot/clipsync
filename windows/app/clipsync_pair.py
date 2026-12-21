@@ -35,13 +35,12 @@ from clipsync_proto import (PROTOCOL_VERSION, T_HELLO, T_PAIR_ASK, T_PAIR_KEY, S
 # advertise N=2.
 SERVICE_TYPE = "_clipsync-pair._tcp.local."
 TXT_SALT = b"s"
-# The advertised protocol version.  Both providers have always published it and nobody read it,
-# which made it look like a mechanism when it was decoration.  `find` reads it now, and the reason
-# is specific to *pairing*: on an ordinary link a version mismatch costs a connection nobody was
-# watching, but here it costs the user reading nine digits off another screen, typing them, and
-# waiting out a key derivation, only to be told "wrong code, or the window has closed" about a code
-# that was right.  Skipping the device before it is ever offered is the only place that failure can
-# be turned into something true.
+# The advertised protocol version.  `find` reads it, and the reason is specific to *pairing*: on
+# an ordinary link a version mismatch costs a connection nobody was watching, but here it costs the
+# user reading nine digits off another screen, typing them, and waiting out a key derivation, only
+# to be told "wrong code, or the window has closed" about a code that was right.  Skipping the
+# device before it is ever offered is the only place that failure can be turned into something
+# true.
 TXT_VERSION = b"v"
 
 # scrypt, and these four numbers must be BIT-FOR-BIT the same as Pairing.SCRYPT_N / SCRYPT_R /
@@ -298,7 +297,7 @@ def join(addrs, salt: bytes, code: str, device: str) -> dict:
             # those fields drive.
             ch.send_json(T_HELLO, {"v": PROTOCOL_VERSION, "role": "pair", "device": device, "type": "pc"})
             ch.send(T_PAIR_ASK)
-            # The wait for PAIR_KEY is a person, not a network. The provider now shows its user who
+            # The wait for PAIR_KEY is a person, not a network. The provider shows its user who
             # is asking before it sends the key, so five seconds, fine for a handshake, would
             # time this end out while somebody was still reading a device name off a dialog, and the
             # failure would be reported to them as a wrong code. ASK_TIMEOUT is how long that can

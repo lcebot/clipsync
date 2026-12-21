@@ -162,12 +162,16 @@ class Connection : AutoCloseable {
         private const val READ_TIMEOUT_MS = 90_000
 
         /**
-         * How long an accepted socket may stay silent before it has said who it is.
+         * How long a socket may stay silent before the peer has said who it is.
          *
          * Much shorter than [READ_TIMEOUT_MS] on purpose. An authenticated peer is allowed to
          * be quiet for a heartbeat interval; before that, silence is either a stuck network or something
-         * that is not a peer at all, and either way it is holding one of a bounded number of accept
-         * workers. Raised to the session timeout the moment the HELLO lands.
+         * that is not a peer at all. On an accepted socket it is holding one of a bounded number of
+         * accept workers; on one we opened it is holding a dialler, which may be parked in a busy
+         * peer's listen backlog, where nothing answers the nonce until a slot frees.
+         * Raised to the session timeout the moment the HELLO lands, or straight after the nonce
+         * exchange on a connection whose first answer waits on work rather than on a handshake
+         * (see [data] and [pairTo]).
          */
         private const val HANDSHAKE_TIMEOUT_MS = 15_000
 
@@ -206,8 +210,25 @@ class Connection : AutoCloseable {
          * which is the only sense in which alternatives exist here.
          */
         fun toPeer(ctx: Context, cfg: Config, peer: String, net: Network?): Connection {
-            return Connection(cfg.psk, cfg.maxFrame(), cfg.port,
-                arrayOf<Any?>(connectDirect(peer, cfg.port, net), "direct", peer), ctx, net, false)
+            return closingOnFailure(connectDirect(peer, cfg.port, net)) { s ->
+                Connection(cfg.psk, cfg.maxFrame(), cfg.port,
+                    arrayOf<Any?>(s, "direct", peer), ctx, net, false)
+            }
+        }
+
+        /**
+         * Finish opening a connection on a socket we connected, closing the socket if any of it fails.
+         *
+         * Until [open] returns there is no Connection for a caller to close, so a handshake that
+         * throws would otherwise leave the socket open, and the peer's accept worker with it.
+         */
+        private inline fun closingOnFailure(s: Socket, open: (Socket) -> Connection): Connection {
+            try {
+                return open(s)
+            } catch (e: Throwable) {
+                try { s.close() } catch (ignored: IOException) {}
+                throw e
+            }
         }
 
         /**
@@ -265,8 +286,10 @@ class Connection : AutoCloseable {
             if (found.isEmpty()) throw IOException("mdns: " + inst.name + " advertised no usable address")
             val cands = OnLink.sort(ctx, net, found)
             val w = race(cands, MDNS_CONNECT_TIMEOUT_MS, net)
-            return Connection(cfg.psk, cfg.maxFrame(), cfg.port,
-                arrayOf<Any?>(w.s, "mdns", inst.name), ctx, net, false)
+            return closingOnFailure(w.s) { s ->
+                Connection(cfg.psk, cfg.maxFrame(), cfg.port,
+                    arrayOf<Any?>(s, "mdns", inst.name), ctx, net, false)
+            }
         }
 
         /**
@@ -280,22 +303,28 @@ class Connection : AutoCloseable {
             // they are the same number; on one we accepted, the control socket's is the ephemeral source
             // port of the peer's dial and connecting to it reaches nothing at all.
             val to = InetSocketAddress(control.remote.address, control.peerPort)
-            val c = Connection(cfg.psk, cfg.maxFrame(), cfg.port,
-                arrayOf<Any?>(
-                    connectTo(to, if (control.lanPeer) MDNS_CONNECT_TIMEOUT_MS else CONNECT_TIMEOUT_MS,
-                        control.network),
-                    control.via, "data"), null, control.network, false)
-            // Copied from the control connection rather than left to the constructor's guess. A data
-            // connection is built with ctx == null, so the constructor can only fall back to "did the
-            // link come up over mDNS", which says true for an mdns link and false for a `direct` or
-            // `inbound` one even when the peer is a hop away on the same LAN. Nothing reads it on a data
-            // connection today, and a wrong answer waiting for its first reader is worse than no answer:
-            // the control connection settled this during its handshake, so take its verdict.
-            c.lanPeer = control.lanPeer
-            // The id is here so an accepting peer can tell whose transfer this is; the sha names which
-            // file. Everything a peer link declares is deliberately absent: see Hello.data.
-            c.sendJson(T_HELLO, Hello.data(Node.id(), device, sha256).toJson())
-            return c
+            val s = connectTo(to, if (control.lanPeer) MDNS_CONNECT_TIMEOUT_MS else CONNECT_TIMEOUT_MS,
+                control.network)
+            return closingOnFailure(s) {
+                val c = Connection(cfg.psk, cfg.maxFrame(), cfg.port,
+                    arrayOf<Any?>(s, control.via, "data"), null, control.network, false)
+                // The handshake is over once the nonces are swapped: the peer sends no HELLO back,
+                // and its first frame waits on the file, a chunk read from wherever it lives, which
+                // is no reason to call it silent.
+                c.setSoTimeout(READ_TIMEOUT_MS)
+                // Copied from the control connection rather than left to the constructor's guess. A
+                // data connection is built with ctx == null, so the constructor can only fall back to
+                // "did the link come up over mDNS", which says true for an mdns link and false for a
+                // `direct` or `inbound` one even when the peer is a hop away on the same LAN. Nothing
+                // reads it on a data connection today, and a wrong answer waiting for its first reader
+                // is worse than no answer: the control connection settled this during its handshake,
+                // so take its verdict.
+                c.lanPeer = control.lanPeer
+                // The id is here so an accepting peer can tell whose transfer this is; the sha names
+                // which file. Everything a peer link declares is deliberately absent: see Hello.data.
+                c.sendJson(T_HELLO, Hello.data(Node.id(), device, sha256).toJson())
+                c
+            }
         }
 
         /**
@@ -314,9 +343,14 @@ class Connection : AutoCloseable {
             // Bound to the network the browse ran on, like every other connect here: the address came
             // from a LAN advertisement, and a phone whose default route is cellular would otherwise send
             // a private address out of the modem and wait for the timeout.
-            return Connection(key, PAIR_MAX_FRAME, 0,
-                arrayOf<Any?>(connectTo(addr, MDNS_CONNECT_TIMEOUT_MS, net), "pair", addr.toString()),
-                null, net, false)
+            return closingOnFailure(connectTo(addr, MDNS_CONNECT_TIMEOUT_MS, net)) { s ->
+                val c = Connection(key, PAIR_MAX_FRAME, 0,
+                    arrayOf<Any?>(s, "pair", addr.toString()), null, net, false)
+                // The provider's answer waits on a person reading a dialog (PairProvider.ASK_TIMEOUT_MS),
+                // so the short leash ends with the nonce exchange.
+                c.setSoTimeout(READ_TIMEOUT_MS)
+                c
+            }
         }
 
         fun pairAccept(s: Socket, key: ByteArray): Connection {
@@ -792,7 +826,9 @@ class Connection : AutoCloseable {
         peer = "$peerName [$remote]"
         lanPeer = "mdns" == via || OnLink.isPrivate(socket.inetAddress) ||
                 (ctx != null && OnLink.isOnLink(ctx, net, socket.inetAddress))
-        socket.setSoTimeout(if (inbound) HANDSHAKE_TIMEOUT_MS else READ_TIMEOUT_MS)
+        // Either direction: the nonce exchange below is the first read, and a peer that never
+        // answers it is no more a peer because we dialled it.
+        socket.setSoTimeout(HANDSHAKE_TIMEOUT_MS)
         socket.setTcpNoDelay(true)
         // A hint to the kernel and nothing more: Android's default idle time before the first probe
         // is two hours, which is far past every timeout here, and it is not settable from this API.
@@ -990,6 +1026,18 @@ class Connection : AutoCloseable {
         }
     }
 
+    /**
+     * The receiving side's two buffers: the ciphertext as read, and the plaintext it opens to.
+     *
+     * Held for the life of the connection so that a frame costs one allocation, its payload,
+     * rather than three. Both are touched only by the single thread that reads this connection
+     * (the same rule that keeps [rx] safe), and nothing outside [recv] ever sees them: the
+     * payload handed out is always a fresh copy. They grow to the largest frame received and no
+     * further, so a control connection that only ever carries short frames keeps short buffers.
+     */
+    private var recvCipher = ByteArray(0)
+    private var recvPlain = ByteArray(0)
+
     /** Blocks until a frame arrives. Returns {type, payload}. */
     fun recv(): Frame {
         if (!peerAuthenticated) {
@@ -1007,17 +1055,24 @@ class Connection : AutoCloseable {
         // ever tighten a limit, never raise one.
         val cap = if (peerAuthenticated) maxFrame else Math.min(maxFrame, PRE_AUTH_MAX_FRAME)
         if (len < 17 || len > cap) throw IOException("bad frame length $len")
-        val ct = ByteArray(len)
-        `in`.readFully(ct)
+        if (recvCipher.size < len) {
+            recvCipher = ByteArray(len)
+            recvPlain = ByteArray(len)          // the plaintext is 16 bytes shorter, so this always fits
+        }
+        val ct = recvCipher
+        val pt = recvPlain
+        `in`.readFully(ct, 0, len)
         if (!peerAuthenticated && android.os.SystemClock.elapsedRealtime() > handshakeDeadline)
             throw IOException("handshake did not finish in " + HANDSHAKE_TIMEOUT_MS / 1000 + "s")
 
         if (!keyResolved) {
-            // Trial-decrypt with each candidate. The first that succeeds is the peer's key.
+            // Trial-decrypt with each candidate. The first that succeeds is the peer's key. A
+            // candidate that fails may leave anything in pt, which the next one overwrites.
             val openers = candidateOpeners ?: throw NullPointerException("candidateOpeners")
             for (i in 0 until openers.size) {
                 try {
-                    val pt = (openers[i] ?: throw NullPointerException("candidateOpeners[$i]")).open(ct)
+                    val n = (openers[i] ?: throw NullPointerException("candidateOpeners[$i]"))
+                        .openInto(ct, 0, len, pt, 0)
                     // Commit to this channel. The winning Opener has already advanced past this
                     // frame and the losers have not advanced at all, so nothing needs correcting.
                     rx = openers[i]
@@ -1028,9 +1083,7 @@ class Connection : AutoCloseable {
                     candidateOpeners = null
                     candidateSealers = null
                     candidateSecrets = null
-                    val payload = ByteArray(pt.size - 1)
-                    System.arraycopy(pt, 1, payload, 0, payload.size)
-                    return Frame(pt[0].toInt() and 0xff, payload)
+                    return frameOf(pt, n)
                 } catch (ignored: GeneralSecurityException) {
                     // Wrong key: try the next candidate.
                 }
@@ -1038,11 +1091,14 @@ class Connection : AutoCloseable {
             throw IOException("no accepted key could authenticate this peer")
         }
 
-        val pt = (rx ?: throw NullPointerException("rx")).open(ct)
+        val n = (rx ?: throw NullPointerException("rx")).openInto(ct, 0, len, pt, 0)
         peerAuthenticated = true       // it decrypted under a key we accept; that is the proof
-        val payload = ByteArray(pt.size - 1)
-        System.arraycopy(pt, 1, payload, 0, payload.size)
-        return Frame(pt[0].toInt() and 0xff, payload)
+        return frameOf(pt, n)
+    }
+
+    /** The frame in the first `n` bytes of `pt`, with its payload copied out of the shared buffer. */
+    private fun frameOf(pt: ByteArray, n: Int): Frame {
+        return Frame(pt[0].toInt() and 0xff, pt.copyOfRange(1, n))
     }
 
     override fun close() {

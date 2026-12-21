@@ -4,12 +4,7 @@ package io.github.lcebot.clipsync.ui.settings
 
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -84,7 +79,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.clipsync.Config
 import io.github.lcebot.clipsync.ConfigProblem
@@ -105,6 +99,7 @@ import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
 import io.github.lcebot.clipsync.ui.common.PAGE_TOP
 import io.github.lcebot.clipsync.ui.common.PAIR_ICON
 import io.github.lcebot.clipsync.ui.common.ROW_PADDING
+import io.github.lcebot.clipsync.ui.common.Reveal
 import io.github.lcebot.clipsync.ui.common.SECTION_GAP
 import io.github.lcebot.clipsync.ui.common.SECTION_TOP
 import io.github.lcebot.clipsync.ui.common.SETUP_ICON
@@ -149,8 +144,9 @@ internal fun SettingsPage(
 ) {
     val haptics = rememberHaptics()
     val problem = settings.saveProblem
-    var confirmReplace by remember { mutableStateOf(false) }
-    var explainRotation by remember { mutableStateOf(false) }
+    // Saveable, so a question still open is still asked after a rotation or a theme change.
+    var confirmReplace by rememberSaveable { mutableStateOf(false) }
+    var explainRotation by rememberSaveable { mutableStateOf(false) }
 
     // An edit anywhere retires a refused save: the message was about values that are gone.
     LaunchedEffect(settings) {
@@ -170,7 +166,7 @@ internal fun SettingsPage(
     ) {
         ServiceSwitch(on = serviceOn, busy = serviceBusy, onChange = onService)
         Spacer(Modifier.height(SECTION_TOP))
-        Notice(visible = lanBlocked) {
+        Notice(value = Unit.takeIf { lanBlocked }) {
             NoticeRow(
                 title = stringResource(R.string.settings_lan_title),
                 detail = stringResource(R.string.settings_lan_blocked),
@@ -179,11 +175,7 @@ internal fun SettingsPage(
                 onAction = onLocalNetworkFix,
             )
         }
-        Notice(visible = battery != StatusUi.Battery.HIDDEN) {
-            // The last state shown stays while the notice leaves, so it does not change on its way out.
-            val last = remember { arrayOf(battery) }
-            if (battery != StatusUi.Battery.HIDDEN) last[0] = battery
-            val shown = last[0]
+        Notice(value = battery.takeIf { it != StatusUi.Battery.HIDDEN }) { shown ->
             val frozen = shown == StatusUi.Battery.STILL_FROZEN
             NoticeRow(
                 title = stringResource(R.string.settings_battery_title),
@@ -297,7 +289,7 @@ internal fun SettingsPage(
             }
         }
         // Under the section rather than on either switch, because neither is wrong on its own.
-        Folding(visible = validation.noPath) {
+        Reveal(visible = validation.noPath) {
             Text(
                 text = stringResource(R.string.paths_none),
                 style = MaterialTheme.typography.bodyMedium,
@@ -411,29 +403,16 @@ private fun SettingsState.newPsk() {
 
 private fun SaveProblem?.on(key: String): ConfigProblem? = this?.takeIf { it.key == key }?.problem
 
-/** A block that opens and closes in place, on the same springs as a section's conditional rows. */
-@Composable
-private fun Folding(visible: Boolean, content: @Composable () -> Unit) {
-    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<IntSize>()
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(effects) + expandVertically(spatial),
-        exit = fadeOut(effects) + shrinkVertically(spatial),
-    ) {
-        content()
-    }
-}
-
 /**
- * A notice above the sections, a block of its own with the section gap under it. The two come and
- * go together, so the sections below move once, by the whole of it.
+ * A notice above the sections, a block of its own with the section gap under it, shown while
+ * [value] is not null. The two come and go together, so the sections below move once, by the whole
+ * of it, and the notice keeps the last value it showed on its way out.
  */
 @Composable
-private fun Notice(visible: Boolean, content: @Composable () -> Unit) {
-    Folding(visible) {
+private fun <T : Any> Notice(value: T?, content: @Composable (T) -> Unit) {
+    Reveal(value = value) { shown ->
         Column {
-            content()
+            content(shown)
             Spacer(Modifier.height(SECTION_TOP))
         }
     }

@@ -163,8 +163,8 @@ class _Bounded:
 
     Echo suppression needs more than a single remembered hash per direction, because with three or
     more nodes a clip can circulate, A's, then B's, before A's own copy comes back around, and a
-    single slot would no longer recognise it as ours and would write it back over the clip the user
-    just made. Remembering a handful (16) instead is far more than any real round trip needs and
+    single slot would have forgotten it by then and would write it back over the clip the user just
+    made. Remembering a handful (16) instead is far more than any real round trip needs and
     still bounded.
 
     Re-adding a hash moves it to the newest end, so something still circulating does not age out
@@ -316,6 +316,12 @@ def ranges_of(indexes) -> list:
 
 def expand(ranges) -> list:
     return [i for a, b in ranges for i in range(int(a), int(b))]
+
+
+def same_peer(a, b) -> bool:
+    """Whether two links reach one device. By node id as well as by identity, because a link
+    displaced by a newer one to the same peer still names the transfers it started."""
+    return a is b or (a is not None and b is not None and bool(a.node_id) and a.node_id == b.node_id)
 
 
 class Partial:
@@ -1163,7 +1169,8 @@ class SyncState:
         self.member_group: dict[str, str] = {}
         self.last_announce = 0.0     # monotonic time of the last T_KEYS broadcast (rate limit)
         self.last_announced_keys = None   # (psk, since, next) of it; only exact repeats are damped
-        self.aborted = {}            # maps a sha to the time of its last ABORT (pull loops check it)
+        self.aborted = {}            # maps a sha to the time every transfer of it here was called off
+        self.stopped = {}            # maps (sha, peer id) to the time that peer called off what we send it
         self.pushing = set()         # shas we are currently pushing over our own data connections
         # Shas with a debounced re-ask already armed (see _schedule_reask). One timer per file at a
         # time: eight streams of one transfer can end within microseconds of each other, and one
@@ -1204,7 +1211,7 @@ class SyncState:
         **Including cfg.** `cfg` is otherwise a start-up snapshot, but the three key fields are the
         ones the connection paths read on every accept and every dial, so a rotation that only wrote
         the new key to disk without updating them would leave every live connection path using a key
-        the file no longer agrees with. Android gets the same effect by reloading Config after the
+        the file has replaced. Android gets the same effect by reloading Config after the
         save; this is the equivalent, and the contract is written down on Cfg itself.
 
         Done inside the lock so nobody can observe a psk from before the swap together with an
@@ -1309,17 +1316,38 @@ class SyncState:
                 self.indirect.pop(ch.node_id, None)
         if held:
             # The remaining peers need to know this one is gone, or their own `to` lists go on
-            # naming a device that cannot be reached through us any more.
+            # naming a device they cannot reach through us.
             broadcast_peers(self)
             # If a relay we were waiting on disconnected, walk to the next candidate rather than
             # falling back to the origin; see _ask_relay.
             for rw in list(self.relay_waits.values()):
                 if ch.node_id == self._current_relay_for(rw) and self._advance(rw, ch.node_id):
                     self._ask_relay(rw)
-        # Remove this channel from relay-accepted waiter sets.
+            # A file we relay from this peer with no stream running has nothing left to end it.
+            # The re-ask finds the origin gone and gives up, which tells our waiters.
+            for sha, pt in list(self.cache.partials.items()):
+                if pt.origin is ch and not pt.finalized and pt.streams == 0 \
+                        and sha in self.relay_accepted:
+                    self._schedule_reask(pt)
+        elif ch.superseded:
+            # The peer stays, on the link that displaced this one, but the relay dropped our wait
+            # with this link and stopped what it sent over it. A wait already fetching through it
+            # has no clock and nobody left to say no, so it asks the same relay again. Only a wait
+            # fetched over this very link: one carried by the link that won the race is still
+            # running, and asking again would displace it.
+            for rw in list(self.relay_waits.values()):
+                pt = self.cache.partials.get(rw.sha256)
+                if ch.node_id == self._current_relay_for(rw) and rw.fetching \
+                        and pt is not None and pt.origin is ch:
+                    self._ask_relay(rw)
+        # Remove this channel from relay-accepted waiter sets, and a set it leaves empty with it: a
+        # sha in relay_accepted is what sends serve_pull down the streaming path.
         with self.lock:
-            for waiters in self.relay_accepted.values():
+            for sha, waiters in list(self.relay_accepted.items()):
                 waiters.discard(ch)
+                if not waiters:
+                    del self.relay_accepted[sha]
+            self.relay_waived &= set(self.relay_accepted)
 
     def holds(self, node: str) -> bool:
         """Is some link to that node still up?  Dial-time duplicate suppression asks this."""
@@ -1372,12 +1400,27 @@ class SyncState:
         with self.lock:
             return sha in self.aborted
 
-    def abort(self, sha: str, reason: str, notify=None, keep=True):
-        """Stop every transfer of `sha`: pull loops exit, an inbound Partial is kept for resume."""
+    def is_stopped(self, sha: str, peer) -> bool:
+        """Whether to stop sending `sha` to `peer`: every transfer of it here was called off, or
+        that peer called off its own."""
         with self.lock:
-            now = time.time()
-            self.aborted = {k: v for k, v in self.aborted.items() if now - v < 3600}
-            self.aborted[sha] = now
+            return sha in self.aborted or (sha, peer or "") in self.stopped
+
+    @staticmethod
+    def _stamp(table: dict, key):
+        """Note `key` in `table` at the current time; caller holds the lock. An entry only has to
+        outlive the transfer it ends, so the ones over an hour old are dropped on the way."""
+        now = time.time()
+        for k in [k for k, v in table.items() if now - v >= 3600]:
+            del table[k]
+        table[key] = now
+
+    def abort(self, sha: str, reason: str, notify=None, keep=True):
+        """Stop every transfer of `sha`: pull loops exit, an inbound Partial is kept for resume.
+        Only for what this device decides, or for the peer it fetches `sha` from calling that
+        fetch off (see on_abort)."""
+        with self.lock:
+            self._stamp(self.aborted, sha)
             targets = list(notify) if notify else []
         pt = self.cache.partials.get(sha)
         if pt is not None:
@@ -1392,10 +1435,50 @@ class SyncState:
             except Exception:
                 pass
         log.info("transfer %s aborted: %s", sha[:12], reason)
+        self._relay_failed(sha)
 
-    def clear_abort(self, sha: str):
+    def _relay_failed(self, sha: str):
+        """Our own fetch of `sha` ended without the file and nothing here will try again, so tell
+        every waiter that asked us to relay it. A waiter that has our OFFER keeps its wait open
+        until the file is here, and without this it would wait on us until our link dropped."""
+        with self.lock:
+            waiters = self.relay_accepted.pop(sha, None) or ()
+            self.relay_waived.discard(sha)
+            targets = [c for c in waiters if c in self.clients]
+        for c in targets:
+            try:
+                c.send_json(T_RELAY_NO, {"sha256": sha, "reason": "failed"})
+                log.info("relay: told %s that %s failed here", c.device, sha[:12])
+            except Exception:
+                pass
+
+    def on_abort(self, sha: str, reason: str, ch: "SecureChannel"):
+        """
+        An ABORT speaks for the transfers between `ch` and this device, and for nothing else. What
+        we send that peer stops. A waiter that stopped pulling leaves the waiter list while our own
+        fetch and every other waiter carry on; only the peer this device fetches the file from can
+        call off that fetch, which is what tells the other waiters.
+        """
+        with self.lock:
+            self._stamp(self.stopped, (sha, ch.node_id or ""))
+            waiters = self.relay_accepted.get(sha)
+            if waiters is not None:
+                waiters -= {c for c in waiters if same_peer(c, ch)}
+                if not waiters:
+                    del self.relay_accepted[sha]
+                    self.relay_waived.discard(sha)
+        pt = self.cache.partials.get(sha)
+        if pt is None or pt.finalized or pt.complete() or not same_peer(pt.origin, ch):
+            log.info("%s stopped %s: %s", ch.device, sha[:12], reason)
+            return
+        self.abort(sha, f"{ch.device}: {reason}")
+
+    def clear_abort(self, sha: str, peer=None):
+        """A fresh start for `sha`. A WANT from `peer` also takes back what that peer called off."""
         with self.lock:
             self.aborted.pop(sha, None)
+            if peer is not None:
+                self.stopped.pop((sha, peer or ""), None)
 
     # -- frames --
     def header(self, item: Item, *, forwarded: bool = False, from_id: str = "",
@@ -1485,8 +1568,8 @@ class SyncState:
             ts, from_id, sha = self.clip_ts, self.clip_from, self.clip_sha
         # Files take part too, same as Android's catchUp(). announce() sends them as an OFFER, and
         # a peer that already has the bytes answers HAVE, so the cost of offering something it
-        # does not need is one frame, while the cost of *not* offering was that a device which went
-        # offline before the transfer finished could never get the file without a fresh copy.
+        # does not need is one frame, while *not* offering would leave a device that went offline
+        # before the transfer finished unable to get the file without a fresh copy.
         if item is None:
             return
         # Same content, so there is nothing to send.
@@ -1639,8 +1722,9 @@ class SyncState:
         if from_relay:
             # This OFFER is from the relay we asked, so skip election and WANT directly. Its size
             # was checked against our link to it when it was chosen. The wait stays until the file
-            # is here, so that a relay lost halfway still moves the walk on and in the end back to
-            # the origin, where the partial file resumes.
+            # is here, so that a relay lost halfway, or one whose own fetch fails (its RELAY_NO
+            # "failed"), still moves the walk on and in the end back to the origin, where the
+            # partial file resumes.
             with self.lock:
                 again = rw.fetching
                 rw.fetching = True
@@ -1663,7 +1747,8 @@ class SyncState:
         A file over this link's limit is not refused outright when a LAN peer could fetch it for us
         over links that take it; the walk then ends in a SKIP to the origin instead of a WANT, since
         we may not fetch it ourselves. Every way a relay can fail (declining, timing out, its link
-        dropping) moves the walk on, so a stale view of who reaches whom costs time, never the file.
+        dropping, or reporting that its own fetch failed) moves the walk on, so a stale view of who
+        reaches whom costs time, never the file.
         """
         sha = str(hdr.get("sha256", ""))
         name = safe_name(str(hdr.get("name", "clip")))
@@ -1689,6 +1774,7 @@ class SyncState:
         origin.send_json(T_SKIP, {"sha256": sha, "reason": f"{size} bytes > {origin.limit} ({'lan' if origin.lan else 'internet'} link)"})
         log.info("offer from %s: %s (%d bytes) skipped, over the %s limit and no relay can take it",
                  origin.device, name, size, "lan" if origin.lan else "internet")
+        self._relay_failed(sha)
 
     # -- a peer offers a group of files --
     def _on_group_offer(self, hdr: dict, origin: SecureChannel):
@@ -1865,6 +1951,7 @@ class SyncState:
                 # frame that means "not this file", and it leaves the link up.
                 log.warning("cannot open a file for %s: %s", name, e)
                 origin.send_json(T_SKIP, {"sha256": sha, "reason": "cannot open a file for it"})
+                self._relay_failed(sha)
                 return
             self.cache.partials[sha] = pt
         pt.origin = origin
@@ -1890,15 +1977,15 @@ class SyncState:
         if path is None:
             # Streaming relay: a file we accepted to relay is still arriving, so it is in `partials`
             # and by definition not in the cache, but we can forward it chunk by chunk as it lands,
-            # which is what serve_relay_pull does. ABORTing here on the control connection killed
-            # that before the data connection ever got the chance, so the relay degraded to
-            # store-and-forward and doubled the end-to-end time for every relayed file.
+            # which is what serve_relay_pull does. An ABORT here on the control connection would
+            # end that before the data connection got the chance, degrading the relay to
+            # store-and-forward and doubling the end-to-end time for every relayed file.
             pt = self.cache.partials.get(sha)
             if not (pt is not None and sha in self.relay_accepted):
                 log.warning("%s wants %s but it is not in the cache any more", origin.device, sha[:12])
                 origin.send_json(T_ABORT, {"sha256": sha, "reason": "not available any more"})
                 return
-        self.clear_abort(sha)
+        self.clear_abort(sha, origin.node_id or "")
         if not origin.drives_transfer():
             # The other end opens the streams on this link: it will PULL, and serve_pull answers.
             log.info("%s wants %s: waiting for its data connections", origin.device, sha[:12])
@@ -2001,12 +2088,13 @@ class SyncState:
 
     def _finalize(self, pt: Partial, ch: SecureChannel):
         """Verify, publish and apply a complete file. Called from a stream ending and from an offer
-        of something already on disk, which is why it is not inline in on_push_close any more."""
+        of something already on disk, so it is a method of its own rather than inline in either."""
         try:
             path = pt.finalize()
         except ValueError as e:
             log.warning("transfer from %s rejected: %s", ch.device, e)
             self.cache.partials.pop(pt.sha, None)
+            self._relay_failed(pt.sha)
             return
         self.cache.partials.pop(pt.sha, None)
         self.relay_waits.pop(pt.sha, None)     # here, whichever way it came
@@ -2061,6 +2149,7 @@ class SyncState:
                 pass
         else:
             log.info("%s incomplete (%s); kept for resume", pt.name, pt)
+            self._relay_failed(pt.sha)
 
     # -- data connection: phone pulls chunks of a file we have --
     def serve_pull(self, sha: str, ranges, ch: SecureChannel):
@@ -2083,7 +2172,7 @@ class SyncState:
             for idx in expand(ranges):
                 if idx < 0 or idx >= n:
                     continue
-                if self.is_aborted(sha):
+                if self.is_stopped(sha, ch.node_id):
                     ch.send_json(T_ABORT, {"sha256": sha, "reason": "aborted"})
                     return
                 f.seek(idx * CHUNK)
@@ -2110,9 +2199,12 @@ class SyncState:
         try:
             sock.settimeout(10)
             sock.connect(addr)
-            sock.settimeout(READ_TIMEOUT)
+            sock.settimeout(HANDSHAKE_READ_TIMEOUT)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             ch = SecureChannel(sock, psk, self.cfg.max_frame, initiator=True)
+            # The nonces are in. The first frame on a data connection waits for the peer to read
+            # the file, so the short handshake leash ends here.
+            sock.settimeout(READ_TIMEOUT)
         except Exception:
             try:
                 sock.close()
@@ -2168,8 +2260,10 @@ class SyncState:
             elif not pt.finalized:
                 pt.keep()
                 log.info("%s incomplete (%s); kept for resume", pt.name, pt)
+                self._relay_failed(sha)
         except Exception as e:
             log.warning("pull of %s failed: %s", pt.name, e)
+            self._relay_failed(sha)
 
     def _pull_worker(self, control: SecureChannel, pt: Partial, mine: list):
         ch, fh, counted = None, None, False
@@ -2192,11 +2286,11 @@ class SyncState:
                 typ, payload = ch.recv()
                 if typ == T_CHUNK:
                     (idx,) = struct.unpack(">I", payload[:4])
-                    # Streaming relay, the half this end was missing: when *we* drive the download
-                    # the write happens here rather than in data_thread, so nothing was watching the
-                    # first chunk land and the early OFFER was never sent, so a PC relay that pulled
-                    # silently degraded to store-and-forward and doubled the end-to-end time for
-                    # every file crossing it. This is the symmetric half of Java's
+                    # Streaming relay, when *we* drive the download: the write happens here
+                    # rather than in data_thread, so this is where the first chunk has to be
+                    # watched for and the early OFFER sent; otherwise a PC relay that pulls silently
+                    # degrades to store-and-forward and doubles the end-to-end time for every file
+                    # crossing it. This is the symmetric half of Java's
                     # FileExchange.startDownload, which hangs Transfer.onFirstChunk on the download
                     # for exactly this; `claim_first_chunk` is the one shared judgement of "first",
                     # used by the push path (data_thread) and by Java's `claimFirstChunk` on both of
@@ -2277,7 +2371,7 @@ class SyncState:
             ch = self._data_connect(control, sha)
             with open(path, "rb") as f:
                 for idx in mine:
-                    if self.is_aborted(sha):
+                    if self.is_stopped(sha, control.node_id):
                         return
                     f.seek(idx * CHUNK)
                     ch.send(T_CHUNK, struct.pack(">I", idx) + f.read(CHUNK))
@@ -2290,7 +2384,7 @@ class SyncState:
             except Exception:
                 pass
         except Exception as e:
-            if not self.is_aborted(sha):
+            if not self.is_stopped(sha, control.node_id):
                 log.info("push stream for %s failed: %s", sha[:12], e)
         finally:
             if ch is not None:
@@ -2312,8 +2406,9 @@ class SyncState:
         norm_ts = remote_ts - offset
 
         # Seen-set check. The digest is part of the key, not just (ts, from): two different clips
-        # from one sender can land in the same millisecond, and the second one was being dropped
-        # without trace. The same key shape is used for files, where `seq` stands in for `ts`.
+        # from one sender can land in the same millisecond, and a key without it would drop the
+        # second one without trace. The same key shape is used for files, where `seq` stands in for
+        # `ts`.
         seen_key = f"{remote_ts}:{remote_from}:{h}"
         with self.lock:
             if seen_key in self.seen_set:
@@ -2646,14 +2741,18 @@ class SyncState:
         self._arm_relay_timeout(rw, origin.node_id, RELAY_START_TIMEOUT_S)
 
     def on_relay_no(self, msg: dict, origin: SecureChannel):
-        """Relay declined; walk to the next candidate."""
+        """The relay we are asking declined, or its own fetch of the file failed: walk to the next
+        candidate, in whatever stage the wait is. Only the current relay can move the walk; a late
+        answer from one already passed over says nothing about the step in place."""
         sha = str(msg.get("sha256", ""))
         reason = str(msg.get("reason", ""))
         rw = self.relay_waits.get(sha)
-        if rw is None:
+        if rw is None or not origin.node_id or origin.node_id != self._current_relay_for(rw):
             return
         log.info("relay: %s declined %s: %s", short_id(origin.node_id), sha[:12], reason)
-        if reason == "busy" and not rw.retried:
+        # A busy relay may be about to take the file on, which is worth one retry; that is a
+        # question only while asking, and a relay already passing the file on is not busy.
+        if reason == "busy" and not rw.fetching and not rw.retried:
             rw.retried = True
             jitter = 0.5 + struct.unpack(">H", os.urandom(2))[0] / 65535.0
 
@@ -2680,7 +2779,7 @@ class SyncState:
             t = threading.Timer(jitter, _retry)
             t.daemon = True
             t.start()
-        elif origin.node_id and self._advance(rw, origin.node_id):
+        elif self._advance(rw, origin.node_id):
             self._ask_relay(rw)
 
     def offer_to_waiters(self, sha: str, *, seq: int = 0, from_id: str = ""):
@@ -2767,7 +2866,7 @@ class SyncState:
         for idx in expand(ranges):
             if idx < 0 or idx >= pt.n:
                 continue
-            if self.is_aborted(sha):
+            if self.is_stopped(sha, ch.node_id):
                 ch.send_json(T_ABORT, {"sha256": sha, "reason": "aborted"})
                 return
             deadline = time.monotonic() + 60
@@ -2801,8 +2900,8 @@ def parse_clip(payload: bytes, cfg: Cfg):
     # The digest is always over the LF-normalised text, on both platforms and at every point that
     # computes one (Item.sha256 does the same). Line endings are a property of the clipboard the
     # text passed through, not of the clip: Windows hands back CRLF for text that arrived as LF, so
-    # hashing what we hold made the two ends disagree about a clip they both had, so every reconnect
-    # re-sent it, and each catch-up decided the peer was behind again.
+    # hashing what we hold would make the two ends disagree about a clip they both have, every
+    # reconnect would re-send it, and each catch-up would decide the peer was behind again.
     text = text.replace("\r\n", "\n")
     if msg.get("sha256") != hashlib.sha256(text.encode("utf-8")).hexdigest():
         log.warning("hash mismatch, dropping")
@@ -2977,8 +3076,8 @@ def serve(ch: SecureChannel, cfg: Cfg, state: SyncState):
             # Answering is the whole of this end's part. The offset is computed from the PONG to
             # *our own* PING below, where all four timestamps are known; a one-way estimate taken
             # from someone else's PING is not merely coarser, it is an estimate that includes the
-            # network delay with the wrong sign. Setting it here overwrote the correct value every
-            # heartbeat, so the correct one was never in effect for long.
+            # network delay with the wrong sign. Setting it here would overwrite the correct value
+            # on every heartbeat.
         elif typ == T_KEYS:
             on_keys(ch, json.loads(payload.decode("utf-8")), state)
         elif typ == T_CLIP:
@@ -2996,7 +3095,7 @@ def serve(ch: SecureChannel, cfg: Cfg, state: SyncState):
             log.info("%s skipped %s: %s", ch.device, m.get("sha256", "")[:12], m.get("reason", ""))
         elif typ == T_ABORT:
             m = json.loads(payload.decode("utf-8"))
-            state.abort(str(m.get("sha256", "")), f"{ch.device}: {m.get('reason', '')}")
+            state.on_abort(str(m.get("sha256", "")), str(m.get("reason", "")), ch)
         elif typ == T_RELAY_ASK:
             state.on_relay_ask(json.loads(payload.decode("utf-8")), ch)
         elif typ == T_RELAY_OK:
@@ -3073,7 +3172,6 @@ def client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
             raise ConnectionError("that is this device")
         ch.lan = bool(hello.get("lan", False))
         # The accepter answers with its own declaration, so both ends know who they are talking to.
-        # Before protocol 2 this was one-way and only the PC learned anything.
         # clip_ts/clip_sha carry the local clip version so the peer can decide whether to catch us up.
         with state.lock:
             my_clip_ts, my_clip_sha = state.clip_ts, state.clip_sha
@@ -3097,8 +3195,8 @@ def client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
         # The return value is not decoration on this path either. The goodbye that says "I am going
         # to sleep" very often arrives here, on a link the peer dialled, while the thread that would
         # otherwise redial it is the one in dial_thread, which never sees this frame. Dropping the
-        # result on the floor meant the dialler went on waking a phone that had just settled, with
-        # no way to find out it had said so.
+        # result on the floor would leave the dialler waking a phone that has just settled, with no
+        # way to find out it had said so.
         state.note_bye(ch, serve(ch, cfg, state))
     except Exception as e:
         log.info("client %s (%s) dropped: %s", addr[0], ch.device if ch else "?", e)
@@ -3155,6 +3253,8 @@ def data_thread(ch: SecureChannel, hello: dict, state: SyncState):
                 if pt is None:
                     pt = state.on_push_open(sha, ch)
                 if state.is_aborted(sha):
+                    # Our own fetch of it was called off. The answer goes to this pusher alone, and
+                    # it speaks only for what this pusher sends us.
                     ch.send_json(T_ABORT, {"sha256": sha, "reason": "aborted"})
                     break
                 if fh is None:
@@ -3209,12 +3309,12 @@ def exclusive_bind(sock: socket.socket):
     use by another socket", after which "the behavior for all sockets bound to that port is
     indeterminate", and that "no special privileges are required to use this option"
     (https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse).
-    The hijack needs the *first* binder to have opted in, which is exactly what the old
-    `setsockopt(SO_REUSEADDR, 1)` here did; on Windows Server 2003 and later the same table shows
-    first=SO_REUSEADDR/wildcard, second=SO_REUSEADDR/wildcard as "Success". So this service was
-    holding the door open for the thing the comment was worried about. CPython reached the same
-    conclusion and cites the same page: `socket.create_server` sets SO_REUSEADDR only when
-    `os.name not in ('nt', 'cygwin')` (Lib/socket.py).
+    The hijack needs the *first* binder to have opted in, which is exactly what
+    `setsockopt(SO_REUSEADDR, 1)` here would do; on Windows Server 2003 and later the same table
+    shows first=SO_REUSEADDR/wildcard, second=SO_REUSEADDR/wildcard as "Success", so setting it
+    would hold the door open for that hijack. CPython reaches the same conclusion and cites the
+    same page: `socket.create_server` sets SO_REUSEADDR only when `os.name not in ('nt', 'cygwin')`
+    (Lib/socket.py).
 
     SO_EXCLUSIVEADDRUSE is not merely the Windows spelling of SO_REUSEADDR; it is stronger than
     doing nothing. With no option at all, a second bind to *our* port on a *specific* interface
@@ -3496,21 +3596,6 @@ MDNS_TYPE = "_clipsync._tcp.local."
 MDNS_SCAN = 5              # seconds between local-address rescans (local only, cheap)
 
 
-# owns_a_listed_name(), its DNS-and-TCP probe, the 60-second thread that drove it and the de-duplicated
-# logger it needed are gone. The probe existed to stop two PCs on one LAN both claiming to be *the*
-# hub, by guessing, from DNS, which of them a shared configuration named. Two things removed the
-# need for it at once:
-#
-#   * a node now declares its own addresses in `own_addresses`, so the question "is this name mine?"
-#     is answered from the configuration instead of resolved over the network; and
-#   * with many peers there is no hub to be, so several PCs advertising on one LAN is the normal
-#     case rather than the conflict the probe was arbitrating.
-#
-# What it cost while it existed is worth recording: a resolver timeout on the advertising path, a
-# stale-record heuristic that could not be right in every case, and a warning that repeated once a
-# minute forever unless suppressed.
-
-
 def local_addresses():
     """All non-loopback unicast addresses of this host (IPv4 + IPv6), packed."""
     out = []
@@ -3556,13 +3641,13 @@ def mdns_thread(cfg: Cfg):
         return
     host = node_name()
     # The device name, and nothing added to it. Android advertises Build.MODEL, the same string it
-    # puts in HELLO's `device`, while this end advertised "ClipSync on HOSTNAME", so one LAN showed
-    # two naming conventions and the browse results did not look like they came from one product.
+    # puts in HELLO's `device`, so one LAN shows one naming convention and the browse results look
+    # like they come from one product.
     #
-    # Unadorned is also the correct half of the disagreement to keep. The service type already says
-    # what the service is, so "ClipSync on" was repeating it in the one field that exists to say
-    # *which* device; and the instance name is what the peer sheet shows and what the dialler keys a
-    # target by, so it wants to read like a device, not like a sentence.
+    # Unadorned is also the right convention to share. The service type already says what the
+    # service is, so a prefix such as "ClipSync on" would repeat it in the one field that exists to
+    # say *which* device; and the instance name is what the peer sheet shows and what the dialler
+    # keys a target by, so it wants to read like a device, not like a sentence.
     name = host
     # `v` is published and, on THIS service type, read by nobody, so it is stated plainly rather than
     # left as a field that looks like a negotiation.  This end never browses _clipsync._tcp at all
@@ -3686,15 +3771,15 @@ def rotation_thread(state: SyncState):
 def heartbeat_thread(state: SyncState):
     """PING every link every HEARTBEAT_INTERVAL, and run the folder housekeeping while we are here.
 
-    Two things were missing and they are the same thing. This end answered PINGs and never sent
-    any, so the four-timestamp offset calculation in the PONG branch of `serve()` could not run at
-    all; between two PCs the clock offset was permanently zero, and version comparison then simply
-    believes whichever machine's clock is ahead. And a link that dies without closing (a cable
-    pulled, a laptop lid shut) was only noticed when READ_TIMEOUT expired ninety seconds later; a
-    ping that fails is a dead link found in thirty.
+    Sending PINGs, and not only answering them, is what lets the four-timestamp offset calculation
+    in the PONG branch of `serve()` run; without it the clock offset between two PCs stays zero,
+    and version comparison then simply believes whichever machine's clock is ahead. And a link that
+    dies without closing (a cable pulled, a laptop lid shut) would otherwise be noticed only when
+    READ_TIMEOUT expires ninety seconds later; a ping that fails is a dead link found in thirty.
 
-    prune rides along because it had exactly one caller, receiving a file, so a PC that only ever
-    sends kept everything for ever, and `keep_hours` was a setting that did nothing on it.
+    prune rides along because its only other caller is receiving a file, so a PC that only ever
+    sends would keep everything for ever, and `keep_hours` would be a setting that does nothing on
+    it.
     """
     while True:
         time.sleep(HEARTBEAT_INTERVAL)
@@ -3743,8 +3828,8 @@ def single_instance() -> bool:
     window's Apply, and a person double-clicking it, and two of them running at once is not
     harmless. Both register a clipboard listener, so every copy is read twice and broadcast twice;
     both build a FileCache over the same folder, so each one's prune deletes the other's `.part`
-    files mid-transfer. The listening socket is no longer enough of a guard now that it is
-    exclusive, because the loser would simply exit having already done the damage.
+    files mid-transfer. The exclusive bind of the listening socket is not enough of a guard,
+    because the loser would only exit after it had already done the damage.
 
     Returns False when another instance holds it. A failure to create one at all is not treated as
     a refusal: being unable to tell is not a reason not to run.
@@ -3759,12 +3844,12 @@ def single_instance() -> bool:
     error_access_denied = 5                     # ERROR_ACCESS_DENIED
     kernel32.CreateMutexW.restype = wt.HANDLE
     kernel32.CreateMutexW.argtypes = [wt.LPVOID, wt.BOOL, wt.LPCWSTR]
-    # `Global\`, with no `Local\` fallback. The previous fallback was written for a privilege check
-    # that does not apply here: SeCreateGlobalPrivilege gates "the creation of a file-mapping object
+    # `Global\`, with no `Local\` fallback. Such a fallback is for a privilege check that does not
+    # apply here: SeCreateGlobalPrivilege gates "the creation of a file-mapping object
     # or symbolic link object in the global namespace", and "the privilege check is limited to the
     # creation of these objects"
     # (https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces). A mutex is
-    # neither, so an ordinary interactive user can create one in Global\ and the fallback could only
+    # neither, so an ordinary interactive user can create one in Global\ and a fallback could only
     # ever fire for some *other* reason, in which case dropping to a per-session name would answer a
     # different question than the one being asked. And the question is machine-wide: the port is, the
     # config file is, files_dir is. Two sessions on one PC (fast user switching) are exactly the case
@@ -3803,11 +3888,11 @@ def single_instance() -> bool:
 def startup_report(cfg: Cfg, state: SyncState):
     """One line naming the facts that otherwise fail silently.
 
-    Every one of these has been a bug that presented as "it just does not work, and there is
-    nothing in the log": a key whose age was unknown so rotation never fired, a ring entry nothing
-    could parse, a `data_out` nobody honoured, two PCs on one LAN invisible to each other because
-    this end advertises but does not browse, a files_dir that grew for ever because prune had one
-    caller. Printing them costs a directory scan at start-up.
+    Every one of these presents as "it just does not work, and there is nothing in the log": a key
+    whose age is unknown so rotation never fires, a ring entry nothing can parse, a `data_out`
+    nobody honours, two PCs on one LAN invisible to each other because this end advertises but does
+    not browse, a files_dir that grows for ever when nothing prunes it. Printing them costs a
+    directory scan at start-up.
     """
     s = state.schedule
     now = int(time.time() * 1000)
@@ -3847,8 +3932,9 @@ def main():
     log.info("ClipSync %s, node %s (protocol %d)", node_name(), short_id(node_id()), PROTOCOL_VERSION)
 
     # A key with no recorded start date is 55 years old by arithmetic and zero seconds old by
-    # intent, and schedule_from_raw resolves that to "now" in memory only, so every restart reset
-    # the clock and a rotation window that needs 48 hours was never reached. Write it down once.
+    # intent, and schedule_from_raw resolves that to "now" in memory only, so every restart would
+    # reset the clock and a rotation window that needs 48 hours would never be reached. Write it
+    # down once.
     # Here and not in clipsync_config, which must stay free of side effects.
     if cfg.psk_hex and int(read_config().get("psk_since", 0) or 0) == 0:
         state.persist_schedule(cfg.keys)      # cfg.keys.since is already now

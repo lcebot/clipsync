@@ -56,9 +56,10 @@ internal class ClipboardBridge internal constructor(
      * Files the share sheet has just put on the clipboard, already copied and hashed, and whether
      * the user lifted the size limits for them.
      *
-     * @param clip the clip as the clipboard holds it, read back so it carries the system's stamp
+     * @param clip the clip as the sheet built it, until the sheet reads back the one the clipboard
+     *             holds, which carries the system's stamp
      */
-    internal class Shared(val refs: List<Files.Ref>, val waived: Boolean, val clip: ClipData) {
+    internal class Shared(val refs: List<Files.Ref>, val waived: Boolean, @Volatile var clip: ClipData) {
         /** Taken by the first of the clip's deliveries to reach [handleClip]. */
         val taken = java.util.concurrent.atomic.AtomicBoolean(false)
     }
@@ -196,6 +197,17 @@ internal class ClipboardBridge internal constructor(
     @Volatile private var clipText: String? = null
     @Volatile private var clipFile: Files.Ref? = null
     @Volatile private var clipGroup: Files.Group? = null
+
+    /**
+     * Make `content` (text, a file, a group, or null for a file this device cannot name) the current
+     * clip's, under [lock]. One assignment for all three fields, so a new clip of one kind always
+     * clears the other two, and retention never keeps a group that has left the clipboard.
+     */
+    private fun holdContent(content: Any?) {
+        clipText = content as? String
+        clipFile = content as? Files.Ref
+        clipGroup = content as? Files.Group
+    }
 
     /** The file hashes of the current clip, which retention must not delete. */
     internal fun currentShas(): Set<String> {
@@ -410,9 +422,7 @@ internal class ClipboardBridge internal constructor(
                 clipTs = System.currentTimeMillis()
                 clipFrom = Node.id()
                 clipSha = h
-                clipText = if (found is String) found else null
-                clipFile = if (found is Files.Ref) found else null
-                clipGroup = if (found is Files.Group) found else null
+                holdContent(found)
             }
             Logger.i("clip ($source): " + (if (found is String) "text " + found.length + " chars" else found.toString()))
             // copying something new while a file is still moving: stop that transfer first, and
@@ -504,8 +514,7 @@ internal class ClipboardBridge internal constructor(
             clipTs = normTs
             clipFrom = remoteFrom
             clipSha = h
-            clipText = text        // kept so a third peer that reconnects behind can be given it
-            clipFile = null
+            holdContent(text)      // kept so a third peer that reconnects behind can be given it
         }
         clipboard.setPrimaryClip(ClipData.newPlainText("clipsync", text))
         Logger.i("applied remote clip locally (" + text.length + " chars" +
@@ -573,9 +582,7 @@ internal class ClipboardBridge internal constructor(
                 clipFrom = from?.peerId() ?: ""
             }
             clipSha = p.sha256
-            clipText = null
-            clipFile = ref
-            clipGroup = null
+            holdContent(ref)
         }
         clipboard.setPrimaryClip(ClipData.newUri(ctx.contentResolver, p.name, uri))
         Logger.i("saved remote file locally (" + p.mime + " " + p.name + " " + p.size + " bytes) as " + uri)
@@ -600,9 +607,7 @@ internal class ClipboardBridge internal constructor(
                 clipFrom = fromId.ifEmpty { from?.peerId() ?: "" }
             }
             clipSha = group.sha256
-            clipText = null
-            clipFile = null
-            clipGroup = group
+            holdContent(group)
         }
         val cd = ClipData.newUri(ctx.contentResolver, first.name, first.uri)
         for (m in group.members.drop(1)) cd.addItem(ctx.contentResolver, ClipData.Item(m.uri))

@@ -87,7 +87,7 @@ def declaration(cfg=None) -> dict:
     """
     return {
         "id": NODE_ID,
-        # `device` and not a new `name`: the friendly name already had a field, and two fields
+        # `device` and not a new `name`: the friendly name already has a field, and two fields
         # meaning one thing is how they end up disagreeing.
         "device": node_name(),
         "type": "pc",

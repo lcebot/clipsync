@@ -2,12 +2,7 @@
 
 package io.github.lcebot.clipsync.ui.settings
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,7 +18,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,11 +30,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.IntSize
 import io.github.lcebot.clipsync.ConfigProblem
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
 import io.github.lcebot.clipsync.ui.common.NoLineBreaks
+import io.github.lcebot.clipsync.ui.common.Reveal
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 
 /**
@@ -69,8 +63,6 @@ fun AddressListEditor(
 ) {
     val haptics = rememberHaptics()
     val switchName = stringResource(R.string.switch_direct)
-    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<IntSize>()
     // Rows shown when the editor appears are simply there; only rows added later open.
     val initial = remember(state) { state.rows.map { it.id }.toSet() }
     val leaving = remember(state) { mutableStateListOf<Long>() }
@@ -89,11 +81,7 @@ fun AddressListEditor(
                 }
                 val problem = problems.getOrNull(i)?.let { text(it, switchName) }
                     ?: firstRowOverride?.takeIf { i == 0 }?.let { problemText(it) }
-                AnimatedVisibility(
-                    visibleState = shown,
-                    enter = fadeIn(effects) + expandVertically(spatial),
-                    exit = fadeOut(effects) + shrinkVertically(spatial),
-                ) {
+                Reveal(visibleState = shown) {
                     Column {
                         OutlinedTextField(
                             state = row.field,

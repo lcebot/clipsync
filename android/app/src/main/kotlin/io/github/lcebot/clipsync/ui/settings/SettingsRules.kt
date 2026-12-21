@@ -103,30 +103,24 @@ object SettingsRules {
     }
 
     /**
-     * The values as config properties.
+     * The values as config properties, for [Config.save] to merge over the file.
      *
-     * A key typed or generated here is a NEW key, so its clock starts now; otherwise rotation would
-     * retire it early on the strength of how long the key it replaces had been in use. Only when the
-     * key differs from [storedPsk], because applying an edited limit must not keep resetting the age
-     * of a key that has been in service for a day.
+     * The key and its rotation state are written only when the key differs from [loadedPsk], the key
+     * the form was loaded with or last saved. Otherwise they are left out, and the merge keeps the
+     * file's: the service rotates the key on its own, and a form loaded before a rotation would
+     * write the retired key back and empty the ring of keys its peers still use. A key typed or
+     * generated here is a new key, written through [Config.freshKey] with a rotation state of its own.
      */
-    fun toProperties(v: SettingsValues, storedPsk: String, now: Long): Properties {
+    fun toProperties(v: SettingsValues, loadedPsk: String): Properties {
         val p = Properties()
         p.setProperty("discovery", v.discovery.toString())
         p.setProperty("direct", v.direct.toString())
         p.setProperty("peers", Config.storePeers(AddressRules.values(v.peers)))
         p.setProperty("own_addresses", Config.storePeers(AddressRules.values(v.ownAddresses)))
         p.setProperty("port", v.port)
-        p.setProperty("psk", v.psk)
         p.setProperty("psk_rotate", v.pskRotate.toString())
         p.setProperty("relay_opt_out", v.relayOptOut.toString())
-        if (!v.psk.equals(storedPsk.trim(), ignoreCase = true)) {
-            p.setProperty("psk_since", now.toString())
-            p.setProperty("psk_next", "")
-            p.setProperty("psk_old", "")
-            p.setProperty("psk_retire", "0")
-            p.setProperty("psk_agreed", "0")
-        }
+        if (keyEdited(v.psk, loadedPsk)) Config.freshKey(p, v.psk)
         p.setProperty("mdns_timeout_ms", snap(Config.BROWSE_STEPS_MS, v.browseIndex).toString())
         p.setProperty("threads", snap(Config.THREAD_STEPS, v.threadsIndex).toString())
         p.setProperty("max_bytes", scaled(v.textKb, 1024))
@@ -137,6 +131,9 @@ object SettingsRules {
         p.setProperty("keep_max_mb", blankAsUnlimited(v.keepMb))
         return p
     }
+
+    /** Whether [field] names another key than [loaded], as the file compares keys: trimmed, in any case. */
+    private fun keyEdited(field: String, loaded: String): Boolean = !field.trim().equals(loaded.trim(), ignoreCase = true)
 
     fun validate(v: SettingsValues): Validation {
         // The own list first: the peer list is checked against it. Both follow the direct switch.

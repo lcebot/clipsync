@@ -206,12 +206,16 @@ class Hello private constructor(
          *
          * Every argument is a value the caller looked up; nothing here touches Android. `clipSha`
          * may be null, and then the key is left out rather than sent empty; see [HELLO_OPTIONAL].
+         *
+         * Records the election fields with [Node.declare], because this is where they become what
+         * peers believe about this device.
          */
         fun control(
             id: String?, device: String, type: String, persistent: Boolean,
             battery: String, clipTs: Long, clipSha: String?, lan: Boolean, port: Int,
             maxFile: Long, maxFileLocal: Long,
         ): Hello {
+            Node.declare(persistent, type, battery)
             val keys: MutableSet<String> = LinkedHashSet()
             Collections.addAll(keys, K_V, K_ID, K_DEVICE, K_TYPE, K_PERSISTENT, K_BATTERY, K_CLIP_TS)
             if (clipSha != null) keys.add(K_CLIP_SHA)

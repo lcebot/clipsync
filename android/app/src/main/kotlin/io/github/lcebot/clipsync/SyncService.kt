@@ -432,20 +432,33 @@ class SyncService : Service() {
         Status.write(this, lastState, lastDetail, suspendedOnce, peers, indirectPeers, targets, relaying)
     }
 
-    /** Everything a status write would say except the timestamp, flattened for comparison. */
+    /**
+     * Everything a status write would say except the timestamp, flattened for comparison.
+     *
+     * Field for field what [Status.write] persists, so that a change the share sheet
+     * would act on, such as a peer's limit or roster, is never held back as "nothing new". A field
+     * added to the file belongs here too.
+     */
     private fun signature(peers: List<Status.Peer>, indirect: List<Status.IndirectPeer>,
                           targets: List<Status.Target>, relaying: Int): String {
         val sb = StringBuilder()
-        sb.append(lastState).append('\u001f').append(lastDetail).append('\u001f')
-                .append(suspendedOnce).append('\u001f').append(relaying)
-        for (p in peers)
-            sb.append('\u001e').append(p.id).append('|').append(p.name).append('|').append(p.type)
-                    .append('|').append(p.via).append('|').append(p.addr).append('|').append(p.lan)
-        for (p in indirect)
-            sb.append('\u001e').append(p.id).append('|').append(p.name).append('|').append(p.type)
-                    .append('|').append(p.via)
-        for (t in targets)
-            sb.append('\u001e').append(t.target).append('|').append(t.reason).append('|').append(t.why)
+        fun put(v: Any?) { sb.append(v).append('\u001f') }
+        fun record(kind: Char) { sb.append('\u001e').append(kind) }
+        put(lastState); put(lastDetail); put(suspendedOnce); put(relaying)
+        for (p in peers) {
+            record('p')
+            put(p.id); put(p.name); put(p.type); put(p.via); put(p.addr); put(p.lan)
+            put(p.limit); put(p.persistent); put(p.battery)
+            for (k in p.links) { put(k.id); put(k.lan); put(k.limit) }
+        }
+        for (p in indirect) {
+            record('i')
+            put(p.id); put(p.name); put(p.type); put(p.via)
+        }
+        for (t in targets) {
+            record('t')
+            put(t.target); put(t.reason); put(t.why); put(t.peerId)
+        }
         return sb.toString()
     }
 
@@ -952,7 +965,7 @@ class SyncService : Service() {
             Connection.T_WANT -> files.onWant(c, Frames.json(f))
             Connection.T_HAVE -> files.onHave(c, Frames.json(f))
             Connection.T_SKIP -> files.onSkip(c, Frames.json(f))
-            Connection.T_ABORT -> files.onAbort(Frames.json(f))
+            Connection.T_ABORT -> files.onAbort(l, Frames.json(f))
             Connection.T_KEYS -> onKeys(l, Frames.json(f))
             Connection.T_PING -> Frames.pong(c, Frames.json(f))
             Connection.T_PONG -> {
@@ -1364,12 +1377,15 @@ class SyncService : Service() {
      * us on looking alive until its read times out.
      */
     private fun dropConnection(gone: Network?) {
-        for (e in byPeer.entries) {
-            val l = e.value
+        // Every link closed before any is released, so the roster each release() broadcasts goes
+        // only to the links that stay, not to the ones about to close.
+        val dropped = ArrayList<Link>()
+        for (l in byPeer.values) {
             if (spared(l, gone)) continue
             l.close()
-            byPeer.remove(e.key, l)
+            dropped.add(l)
         }
+        for (l in dropped) release(l)
         for (d in snapshotDialers()) {
             val l = d.live
             if (l == null || spared(l, gone)) continue
@@ -1469,16 +1485,22 @@ class SyncService : Service() {
                 }
             }, "clipsync-listen").start()
         }
-        republishAdvert(null)
     }
 
-    /** One try at binding for start [gen]; true when done, which includes a newer start having taken over. */
+    /**
+     * One try at binding for start [gen]; true when done, which includes a newer start having taken over.
+     *
+     * Advertises on success, whichever try that was: an advertisement for a port nobody is
+     * listening on would send every peer that finds it into a refused connect, and one made only
+     * after the first try would leave a device whose bind succeeded on a retry unfindable.
+     */
     private fun listen(gen: Int, last: Boolean): Boolean {
         synchronized(listenLock) {
             if (gen != listenGen) return true
             return try {
                 server = Server.start(this, serverHandler, cfg.port)
                 Logger.i("listening on [::]:" + cfg.port)
+                republishAdvert(null)
                 true
             } catch (e: Exception) {
                 if (last) Logger.w("cannot listen on port " + cfg.port + ": " + e +
@@ -1504,24 +1526,29 @@ class SyncService : Service() {
      *            "listening on …" has already said everything
      */
     private fun republishAdvert(why: String?) {
-        val a = advert
-        advert = null
-        a?.close()
-        if (!cfg.discovery || server == null) return
-        advert = Mdns.advertise(this, Node.name(), cfg.port)
-        if (why != null) Logger.i("mDNS re-advertising $why")
+        // Under the listener's lock, so the advertisement always belongs to the server of the
+        // current start: a network change and a bind landing on a retry cannot interleave and
+        // leave two registrations, or one for a server that has just been stopped.
+        synchronized(listenLock) {
+            val a = advert
+            advert = null
+            a?.close()
+            if (!cfg.discovery || server == null) return
+            advert = Mdns.advertise(this, Node.name(), cfg.port)
+            if (why != null) Logger.i("mDNS re-advertising $why")
+        }
     }
 
     private fun stopListening() {
-        val s = synchronized(listenLock) {
+        val (s, a) = synchronized(listenLock) {
             listenGen++
             val old = server
+            val ad = advert
             server = null
-            old
+            advert = null
+            Pair(old, ad)
         }
         s?.close()
-        val a = advert
-        advert = null
         a?.close()
     }
 
@@ -1549,9 +1576,7 @@ class SyncService : Service() {
             if (winner != null) return      // a duplicate; register() has already said goodbye
             l.run()
         } finally {
-            l.close()
-            val pid = l.peerId()
-            teardown(l, pid != null && byPeer.remove(pid, l))
+            teardown(l)
             refreshStatus()
         }
     }
@@ -1751,11 +1776,7 @@ class SyncService : Service() {
                         if (lp != null) idlePeers.remove(lp)
                     }
                 } finally {
-                    if (l != null) {
-                        l.close()
-                        val pid = l.peerId()
-                        teardown(l, pid != null && byPeer.remove(pid, l))
-                    }
+                    if (l != null) teardown(l)
                     live = null
                     // A link that ended without an exception ended cleanly: the peer closed, or a
                     // burst finished. Without a reason here the target shows in the sheet with a
@@ -1885,31 +1906,45 @@ class SyncService : Service() {
     }
 
     /**
-     * After a link goes: stop whatever it was carrying, tell the remaining peers, and keep what can
-     * be resumed.
+     * Take a closed link out of the peer map, and if it was the one holding its peer, let the peer go.
      *
-     * Three pieces of clean-up in a fixed order, and the order is the readable part: stop the
-     * transfers that were riding this link before anything else can observe a half-dead one; then
-     * correct the roster, because a peer that has gone must stop appearing in everyone else's
-     * two-hop view; then let the relay walk past it and put the undelivered file back.
+     * The removal and the peer's clean-up are one step because several parties notice a link die
+     * (the heartbeat, a network change, the link's own owner) and whichever comes first has to do
+     * both: the conditional remove succeeds for exactly one of them, so the peer is let go exactly
+     * once, by whoever took it out of the map. A link that lost a duplicate race, or was replaced
+     * by a newer one, is not in the map under its peer, so the peer that stays connected through
+     * the other link keeps its roster and its relay waits.
+     *
+     * Letting go means dropping the roster it reported and telling the remaining peers, so it stops
+     * appearing in their two-hop view, and walking any relay wait that was counting on it.
      */
-    /**
-     * @param held whether [l] was the link holding its peer. A link that lost a duplicate race ends
-     *             here too while the peer stays connected through the other, so only what ran on
-     *             this link ends with it.
-     */
-    private fun teardown(l: Link, held: Boolean) {
-        val unanswered: Any? = files.stopTransfersOn(l)
-        val pid = if (held) l.peerId() else null
-        // Drop what this peer told us about its peers, and tell remaining peers it is gone.
-        if (pid != null) {
-            CopyProgress.drop(pid)
-            indirect.remove(pid)
-            broadcastPeers()
-        }
-        // If a relay we were waiting on disconnected, walk to the next candidate; and stop counting
-        // this link as a waiter for anything we were relaying to it.
+    private fun release(l: Link) {
+        val pid = l.peerId() ?: return
+        if (!byPeer.remove(pid, l)) return
+        CopyProgress.drop(pid)
+        indirect.remove(pid)
+        broadcastPeers()
         files.relay().onLinkGone(l, pid)
+    }
+
+    /**
+     * After a link's owner is done with it: stop whatever it was carrying, release it, and keep what
+     * can be resumed.
+     *
+     * Called once per link, from the `finally` of the one thread that owns it, which is what makes
+     * the per-link part run exactly once. Usually in this order: stop the transfers that were riding
+     * this link, then let the peer go if nobody has yet, then put the undelivered file back. A
+     * heartbeat or a network change may have let the peer go already, before the transfers here
+     * were stopped; nothing in that clean-up depends on them.
+     */
+    private fun teardown(l: Link) {
+        l.close()
+        val unanswered: Any? = files.stopTransfersOn(l)
+        files.fetchLinkGone(l)
+        release(l)
+        // Stop counting this link as a waiter for anything we were relaying to it. A release() that
+        // let the peer go, here or earlier, has done this already, and a second pass finds nothing.
+        files.relay().onLinkGone(l, null)
         // Back into the pending slot only if nothing newer has taken it: a clip the user copied
         // while the transfer was dying is the one that should win.
         if (unanswered != null) clip.requeue(unanswered)
@@ -2041,18 +2076,17 @@ class SyncService : Service() {
             clip.reportStalePending()
             checkRotation()
             touchStatus()
-            for (e in byPeer.entries) {
-                val l = e.value
-                if (!l.isOpen()) { byPeer.remove(e.key, l); continue }
-                // A failed ping is a dead link. Closing it is what makes its own dialer's blocking
-                // recv() return, which is what gets it retried, so this is the path that notices a
-                // peer that went away without closing, and it must also drop it from the map here
-                // rather than leave it looking connected until the dialer's finally runs.
+            for (l in byPeer.values) {
+                if (!l.isOpen()) { release(l); continue }
+                // A failed ping is a dead link. Closing it is what makes its owner's blocking recv()
+                // return, which is what gets a dialled one retried, so this is the path that notices
+                // a peer that went away without closing, and it must also release it here rather
+                // than leave it looking connected until the owner's finally runs.
                 try {
                     l.ping()
                 } catch (ex: Exception) {
                     l.close()
-                    byPeer.remove(e.key, l)
+                    release(l)
                 }
             }
         }

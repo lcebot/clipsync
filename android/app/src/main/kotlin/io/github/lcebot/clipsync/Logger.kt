@@ -6,9 +6,10 @@ import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileWriter
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStreamReader
+import java.io.OutputStreamWriter
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.nio.charset.StandardCharsets
@@ -69,8 +70,8 @@ object Logger {
 
     // ------------------------------------------------------------------ the open writer
     /**
-     * Guards [out], [writtenLen] and [flushedLen]; the file side of this
-     * class, and nothing else.
+     * Guards [out], [writtenLen] and the flush schedule; the file side of this class, and nothing
+     * else.
      *
      * A second lock rather than reusing the class lock, because they protect different things and
      * one of them touches the disk. Holding the class lock across the whole append would block every
@@ -78,7 +79,7 @@ object Logger {
      * write and a close. So the class lock covers only the in-memory ring, and this one covers the
      * writer.
      *
-     * **Lock order is always class lock first, then this one** ([flushNow] and [clear] are the
+     * **Lock order is always class lock first, then this one** ([refresh] and [clear] are the
      * places that hold both). Nothing under this lock ever asks for the class lock.
      */
     private val FILE_LOCK = Any()
@@ -88,10 +89,12 @@ object Logger {
      * broadcast, that is the main thread.
      */
     private var out: BufferedWriter? = null
-    /** Bytes handed to [out] since the file was opened or rotated. */
+    /**
+     * The file's length when [out] was opened plus the bytes this process has written since. Only
+     * the rotation threshold: the other process appends to the same file, so this is not an offset
+     * into it.
+     */
     private var writtenLen = 0L
-    /** Of those, how many have reached the disk. [loadedLen] may only follow this. */
-    private var flushedLen = 0L
     /**
      * How long a line may sit in the writer's buffer.
      *
@@ -108,6 +111,7 @@ object Logger {
     private var flushPending = false
     private var lastFlushAt = 0L
 
+    /** How far into the file the ring has read. Every entry comes from the file, so this is exact. */
     private var loadedLen = -1L
     private var added = 0L          // entries ever pushed; never reset except by a rebuild
     private var evicted = 0L        // entries dropped off the head
@@ -184,15 +188,19 @@ object Logger {
     }
 
     /**
-     * The service writes the log from its own process (":sync"); the UI polls this to pick up new
-     * lines. Only the bytes appended since the last call are read, so a new line costs one small
-     * read and one entry, so readers can then append rather than rebuild. A file that shrank was
-     * rotated or cleared, and is the one case that still reloads wholesale.
+     * The service writes the log from its own process (":sync") and the UI from its own, both
+     * appending to one file; the UI polls this to pick up new lines. Entries enter the ring only
+     * here and in [reload], so the ring holds the file's lines in the file's order, this process's
+     * own included, which is why they are flushed first. Only the bytes appended since the last call
+     * are read, so a new line costs one small read and one entry, so readers can then append rather
+     * than rebuild. A file that shrank was rotated or cleared, and is the one case that still reloads
+     * wholesale.
      *
      * Returns true when anything was added.
      */
     fun refresh(): Boolean {
         synchronized(classLock) {
+            flushNow()
             val f = file ?: return false
             val len = if (f.exists()) f.length() else 0L
             if (len == loadedLen) return false
@@ -235,12 +243,8 @@ object Logger {
             sb.append('\n').append(sw.toString().trim { it <= ' ' })
         }
         val line = sb.toString()
-        // The ring first, and on its own lock. A reader that is only after the in-memory tail is
-        // then never held up by the disk, which matters because one of the callers of this method
-        // is the screen-on broadcast, on the main thread.
-        synchronized(classLock) {
-            push(line)
-        }
+        // Only to the file: the ring reads it back from there in [refresh]. Pushing it here as well
+        // would place it by this process's clock, out of order with the other process's lines.
         appendFile(line)
         for (l in listeners) l.onLine(line)
     }
@@ -255,65 +259,40 @@ object Logger {
     }
 
     private fun appendFile(line: String) {
-        var flushDue = false
         synchronized(FILE_LOCK) {
             if (file == null) return
             try {
                 // Against our own counter, not file.length(): a stat per line is exactly the kind of
-                // syscall the open writer exists to stop making, and the counter is authoritative
-                // anyway, since we are the only writer of this file in this process.
+                // syscall the open writer exists to stop making. The counter is only the rotation
+                // threshold, so missing the other process's lines merely rotates a little late.
                 if (out == null || writtenLen > MAX_FILE_BYTES) openWriter()
                 val w = out ?: return
                 w.write(line)
                 w.write('\n'.code)
-                // UTF-8 is variable width, so this over- or under-counts for non-ASCII. It is a
-                // rotation threshold and a "has anything new been flushed" marker, not an offset
-                // into anything, and both tolerate being approximate. length rather than an
-                // encode is the trade being made knowingly.
-                writtenLen += (line.length + 1).toLong()
+                writtenLen += (line.toByteArray(StandardCharsets.UTF_8).size + 1).toLong()
             } catch (e: IOException) {
                 closeWriter()                  // a broken writer stays broken; reopen on the next line
                 return
             }
             val now = System.currentTimeMillis()
             if (now - lastFlushAt >= FLUSH_MS) {
-                flushDue = true
+                flushNow()
             } else if (!flushPending) {
                 flushPending = true
                 scheduleFlush(FLUSH_MS - (now - lastFlushAt))
             }
         }
-        // Outside the lock it needs, because it takes the class lock first and this method must
-        // never be holding FILE_LOCK when that happens. See FILE_LOCK's note on lock order.
-        if (flushDue) flushNow()
     }
 
-    /**
-     * Get the buffered lines onto the disk, and let [refresh] know they are ours.
-     *
-     * The second half is the subtle one. `refresh()` reads whatever the file has grown by
-     * and pushes it into the ring, which is right for the :sync process's lines and wrong for our
-     * own, since [write] has already pushed those. Advancing `loadedLen` past the bytes
-     * we just flushed is what stops every line this process logs from appearing twice.
-     *
-     * Only as far as `flushedLen`, never as far as `writtenLen`: a `loadedLen`
-     * ahead of the real file length reads as "the file shrank", which `refresh()` correctly
-     * treats as a rotation and answers with a full reload.
-     */
+    /** Gets the buffered lines onto the disk, where [refresh] and the other process can read them. */
     private fun flushNow() {
-        synchronized(classLock) {
-            synchronized(FILE_LOCK) {
-                flushPending = false
-                lastFlushAt = System.currentTimeMillis()
-                val w = out ?: return
-                try {
-                    w.flush()
-                    flushedLen = writtenLen
-                } catch (e: IOException) {
-                    closeWriter()
-                    return
-                }
-                if (loadedLen < flushedLen) loadedLen = flushedLen
+        synchronized(FILE_LOCK) {
+            flushPending = false
+            lastFlushAt = System.currentTimeMillis()
+            try {
+                out?.flush()
+            } catch (e: IOException) {
+                closeWriter()
             }
         }
     }
@@ -339,7 +318,7 @@ object Logger {
      *
      * `loadedLen` is deliberately left alone across a rotation: leaving it above the new
      * file's length is exactly how [refresh] notices, and a reload is the right answer
-     * there: the buffer's oldest entries are now in a file nothing reads any more.
+     * there: the buffer's oldest entries are in a file nothing reads.
      */
     @Throws(IOException::class)
     private fun openWriter() {
@@ -350,9 +329,9 @@ object Logger {
             old.delete()
             f.renameTo(old)
         }
-        out = BufferedWriter(FileWriter(f, true))
+        // UTF-8 named explicitly, since writtenLen counts in it and refresh() decodes with it
+        out = BufferedWriter(OutputStreamWriter(FileOutputStream(f, true), StandardCharsets.UTF_8))
         writtenLen = f.length()
-        flushedLen = writtenLen
     }
 
     private fun closeWriter() {
@@ -382,7 +361,7 @@ object Logger {
                     // truncation its next line lands at the start of the emptied file, where
                     // refresh() finds it.
                     try {
-                        java.io.FileOutputStream(f, false).use {
+                        FileOutputStream(f, false).use {
                             // opening without append is the truncation
                         }
                     } catch (e: IOException) {
@@ -392,7 +371,6 @@ object Logger {
                 }
                 loadedLen = 0
                 writtenLen = 0
-                flushedLen = 0
             }
         }
     }

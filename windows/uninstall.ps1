@@ -12,7 +12,7 @@ param()
 
 # Stop at the first failure. Unlike the installer there is nothing to roll back here, but there is
 # something worse to avoid: deleting install-state.json at the end of a run that did not actually
-# remove what the file records, which would leave rules nothing knows about any more.
+# remove what the file records, which would leave rules that nothing then knows about.
 $ErrorActionPreference = 'Stop'
 
 # --- elevation (see install.ps1 for why this is first) -----------------------------------------
@@ -40,9 +40,10 @@ if (-not (Test-Path $stateFile)) {
     # No record, so the names install.ps1 uses are reconstructed instead, from config.json, which
     # is where the port in two of the three names came from in the first place.
     #
-    # Named exactly, never 'ClipSync *'. That wildcard was this script's one unbounded action: a
-    # rule somebody else created called "ClipSync Remote Desktop", or one an earlier ClipSync made
-    # for a port this folder has nothing to do with, matched it and was deleted without being shown.
+    # Named exactly, never 'ClipSync *'. That wildcard would be this script's one unbounded action:
+    # a rule somebody else created called "ClipSync Remote Desktop", or one an earlier ClipSync made
+    # for a port this folder has nothing to do with, would match it and be deleted without being
+    # shown.
     # A fallback path is the wrong place to be generous, because it runs precisely when there is no
     # record of what this installation owns.
     $port = 47521
@@ -91,7 +92,7 @@ foreach ($p in $procs) {
 }
 
 # --- firewall rules ----------------------------------------------------------------------------
-# One path now: recorded or reconstructed, the names are exact either way.
+# One path: recorded or reconstructed, the names are exact either way.
 $rules = @($state.rules) | Where-Object { $_ } |
          ForEach-Object { Get-NetFirewallRule -DisplayName $_ -ErrorAction SilentlyContinue }
 foreach ($r in $rules) {

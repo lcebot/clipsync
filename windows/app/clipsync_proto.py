@@ -308,9 +308,9 @@ class SecureChannel:
     One TCP connection with per-direction AEAD keys and nonce counters.
 
     `initiator` says which half of the nonce exchange to perform. The two key labels are named for
-    who opened the connection, not for who is a server, because this PC now dials as well as accepts, and a
-    channel it dialled is the "c" side of its own link. Getting this backwards does not fail at the
-    handshake, which exchanges plaintext nonces; it fails at the first frame, as a decrypt error.
+    who opened the connection, not for who is a server, because this PC dials as well as accepts,
+    and a channel it dialled is the "c" side of its own link. Getting this backwards does not fail at
+    the handshake, which exchanges plaintext nonces; it fails at the first frame, as a decrypt error.
 
     `psk` is whatever secret this channel is keyed on, and it is not always the PSK: a pairing
     channel passes a key derived from the nine-digit code instead, and everything below (the nonces,
@@ -470,8 +470,10 @@ class SecureChannel:
         # The cap before anything has authenticated is the small one: the length prefix is the first
         # thing an unauthenticated caller controls, and max_frame is sized for a 512 KiB chunk.
         cap = min(self.max_frame, PRE_AUTH_MAX_FRAME) if self._unauthenticated() else self.max_frame
-        if length > cap:
-            raise ConnectionError(f"frame too large ({length} bytes, cap {cap})")
+        # The floor is the 16-byte tag plus the type byte: a shorter frame could at best decrypt to
+        # an empty plaintext, which has no type to dispatch on.
+        if length < 17 or length > cap:
+            raise ConnectionError(f"bad frame length ({length} bytes, cap {cap})")
         ct = self._recv_exact(length)
 
         if self._candidates is not None:

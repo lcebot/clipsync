@@ -131,7 +131,7 @@ foreach ($rule in @(
 # Rules an earlier install made for a DIFFERENT port. The port is part of the rule name, so a port
 # changed in the settings window leaves the old rule behind, allowing a port nothing listens on,
 # forever, with a ClipSync name on it. Recorded names that are not in the set above are the ones
-# this installation created and no longer wants, which is exactly the set that is safe to remove.
+# this installation created and has stopped wanting, which is exactly the set that is safe to remove.
 foreach ($name in @($old.rules)) {
     if ($name -and ($name -notin $state.rules) -and
         (Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)) {
@@ -163,7 +163,7 @@ foreach ($name in @($old.rules)) {
 #     S-1-5-18 is SYSTEM, S-1-5-32-544 is the local Administrators group.
 #   * /inheritancelevel:r is the documented spelling of "disables inheritance and removes only
 #     inherited ACEs"; /grant:r replaces rather than adds to any explicit ACE already there. The two
-#     together are the whole of what the four-line Get-Acl dance was doing.
+#     together do the whole of what a four-line Get-Acl sequence would.
 #
 # configurator.py does the same thing after every Apply, and that is not a duplicate: see the note
 # there: an atomic write replaces the file, and NTFS moves a file's ACL with it unchanged.
@@ -186,7 +186,7 @@ $action   = New-ScheduledTaskAction -Execute $exe -Argument '--service' -Working
 # as being "in the form DOMAIN\USERNAME"
 # (https://learn.microsoft.com/en-us/dotnet/api/system.security.principal.windowsidentity.name), and
 # on a workgroup machine the domain part is the computer name, which is exactly what Task Scheduler
-# wants. It replaces a bare $env:USERNAME, which was wrong twice over: Task Scheduler resolves an
+# wants. A bare $env:USERNAME would be wrong twice over: Task Scheduler resolves an
 # unqualified name against whatever it takes to be the default authority, and inside an elevated
 # copy that name may be an administrator who is not the user at all. Either way the trigger waits
 # for a logon that never happens, and the only symptom is that ClipSync does not start.

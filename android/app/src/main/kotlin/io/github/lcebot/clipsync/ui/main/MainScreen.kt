@@ -4,12 +4,7 @@ package io.github.lcebot.clipsync.ui.main
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +49,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -69,6 +65,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.ui.common.OUTER_CORNER
 import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
+import io.github.lcebot.clipsync.ui.common.Reveal
 import io.github.lcebot.clipsync.ui.common.fadeThrough
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.rememberKeyboardAway
@@ -126,6 +123,7 @@ fun MainScreen(
     val dirty by remember(settings) { derivedStateOf { settings.dirty } }
     val topBar = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val keyboardAway = rememberKeyboardAway()
+    val scope = rememberCoroutineScope()
 
     // A newer message takes the place of the one showing rather than waiting behind it.
     LaunchedEffect(vm) {
@@ -217,10 +215,10 @@ fun MainScreen(
                                 if (!on) {
                                     haptics.toggle(false)
                                     vm.stop()
-                                } else if (vm.apply(start = true)) {
-                                    haptics.toggle(true)
                                 } else {
-                                    haptics.reject()
+                                    scope.launch {
+                                        if (vm.apply(start = true)) haptics.toggle(true) else haptics.reject()
+                                    }
                                 }
                             },
                             scroll = settingsScroll,
@@ -237,7 +235,7 @@ fun MainScreen(
                             contentPadding = padding,
                             onClear = {
                                 haptics.tap()
-                                vm.log.clear()
+                                scope.launch { vm.log.clear() }
                             },
                             onCopy = {
                                 haptics.confirm()
@@ -259,11 +257,13 @@ fun MainScreen(
                     vm.revert()
                 },
                 onApply = {
-                    if (vm.apply()) {
-                        haptics.confirm()
-                        keyboardAway.putAway()
-                    } else {
-                        haptics.reject()
+                    scope.launch {
+                        if (vm.apply()) {
+                            haptics.confirm()
+                            keyboardAway.putAway()
+                        } else {
+                            haptics.reject()
+                        }
                     }
                 },
             )
@@ -298,8 +298,8 @@ private fun combine(inner: PaddingValues, cutout: PaddingValues): PaddingValues 
 
 /**
  * Revert and Apply, docked above the navigation bar while the form differs from the file, under a
- * label that names what the two act on. It opens and closes on the default springs, and the page
- * above gives up its height as it opens, so no field is ever behind it. Apply is disabled while a
+ * label that names what the two act on. It opens and closes as a [Reveal], and the page above gives
+ * up its height as it opens, so no field is ever behind it. Apply is disabled while a
  * field holds an error; Revert still works then, since putting the saved values back is one way out
  * of an error.
  */
@@ -311,13 +311,8 @@ private fun ApplyBar(
     onRevert: () -> Unit,
     onApply: () -> Unit,
 ) {
-    val motion = MaterialTheme.motionScheme
     val dir = LocalLayoutDirection.current
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(motion.defaultEffectsSpec()) + expandVertically(motion.defaultSpatialSpec()),
-        exit = fadeOut(motion.defaultEffectsSpec()) + shrinkVertically(motion.defaultSpatialSpec()),
-    ) {
+    Reveal(visible = visible) {
         Surface(
             shape = RoundedCornerShape(OUTER_CORNER),
             color = MaterialTheme.colorScheme.surfaceContainerHighest,

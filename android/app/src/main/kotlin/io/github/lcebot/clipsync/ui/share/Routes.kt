@@ -23,7 +23,9 @@ internal object Routes {
     data class Route(val peer: Status.Peer, val via: String?, val limit: Long, val over: Boolean)
 
     fun plan(ctx: Context, peers: List<Status.Peer>, size: Long): List<Route> {
-        val me = Candidate(Node.id(), Node.persistent(ctx), Node.type(ctx), Node.battery(ctx))
+        // Rated by what it declared to its peers, as they and RelayCoordinator rate it.
+        val d = Node.declared(ctx)
+        val me = Candidate(Node.id(), d.persistent, d.type, d.battery)
         return peers.mapNotNull { p ->
             if (p.id == null) return@mapNotNull null
             // The way it takes as things stand, and otherwise the way it would take with the limits

@@ -24,8 +24,8 @@ import javax.crypto.spec.SecretKeySpec
  * counter, expose no way to set it, and advance it only on success, so the one invariant that
  * matters is enforced by the type rather than by a comment.
  *
- * They also cache their [Cipher]: a data connection seals one 512 KiB frame after another, and a
- * provider lookup per frame is a cost with nothing to show for it.
+ * They also cache their [Cipher]: a data connection seals or opens one 512 KiB frame after
+ * another, and a provider lookup per frame is a cost with nothing to show for it.
  *
  * ## What the platform actually provides (checked, do not re-check)
  *
@@ -287,11 +287,26 @@ object Crypto {
             this.cipher = Cipher.getInstance("ChaCha20-Poly1305")
         }
 
-        fun open(ciphertext: ByteArray): ByteArray {
+        /**
+         * Open `len` bytes of `ct` at `off` straight into `out` at `outOff`.
+         *
+         * Write-through for the same reason as [Sealer.sealInto]: [Connection] reads every frame
+         * into one buffer and opens it into another, both held for the life of the connection, so
+         * a 512 KiB chunk costs no ciphertext or plaintext array of its own. The same
+         * `OpenSSLAeadCipher.engineDoFinal` override serves decryption, and its space check is
+         * `max(0, len - 16)` here, so `out` needs room for the plaintext and nothing more.
+         * `ct` and `out` must be distinct arrays, as for sealing.
+         *
+         * A failed open may have written into `out`; the caller treats its contents as undefined
+         * unless this returns.
+         *
+         * @return the number of plaintext bytes written (the ciphertext less its 16-byte tag)
+         */
+        fun openInto(ct: ByteArray, off: Int, len: Int, out: ByteArray, outOff: Int): Int {
             cipher.init(Cipher.DECRYPT_MODE, key, IvParameterSpec(nonce(counter)))
-            val pt = cipher.doFinal(ciphertext)
+            val n = cipher.doFinal(ct, off, len, out, outOff)
             counter++
-            return pt
+            return n
         }
     }
 

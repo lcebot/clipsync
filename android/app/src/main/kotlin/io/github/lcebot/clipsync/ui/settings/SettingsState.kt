@@ -83,9 +83,11 @@ class AddressListState(initial: List<String>, val keepsOne: Boolean = true) {
  * Validation is not stored. [validate] reads snapshot state, so a caller wrapping it in
  * `derivedStateOf` gets a result that updates on every keystroke and only then; Apply's enabled
  * state, every field's error and the own-addresses rule all come from that one pass.
+ *
+ * Empty until the first [load]; the screen is not shown before it.
  */
 @Stable
-class SettingsState(initial: SettingsValues) {
+class SettingsState {
     val port = TextFieldState()
     val psk = TextFieldState()
     val textKb = TextFieldState()
@@ -140,8 +142,19 @@ class SettingsState(initial: SettingsValues) {
         saved = v
     }
 
-    init {
-        load(initial)
+    /** The key the form was loaded with or last saved: what Apply compares the key field against. */
+    val loadedPsk: String get() = saved?.psk.orEmpty()
+
+    /**
+     * Follows a key the service rotated in the file, so the field never shows a retired key. Only
+     * while the field still holds the key it was loaded with: a key the user has typed or generated
+     * is theirs until they apply or revert it.
+     */
+    fun followStoredKey(stored: String) {
+        val s = saved ?: return
+        if (psk.text.toString() != s.psk || stored == s.psk) return
+        psk.setTextAndPlaceCursorAtEnd(stored)
+        saved = s.copy(psk = stored)
     }
 
     /**

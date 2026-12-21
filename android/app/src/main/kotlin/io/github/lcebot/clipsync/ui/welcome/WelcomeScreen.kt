@@ -5,7 +5,6 @@ package io.github.lcebot.clipsync.ui.welcome
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -265,13 +264,15 @@ private fun Art(modifier: Modifier) {
 
 /**
  * The staggered entrance: each item rises a short way while it fades in, a sixth of the motion
- * after the one before, so the page assembles top to bottom instead of appearing at once. Springs
- * from the motion scheme, so it moves like every other part of the app.
+ * after the one before, so the page assembles top to bottom instead of appearing at once. The rise
+ * and the growth move on the slow spatial spring and the fade on the slow effects spring, so the
+ * movement may overshoot while the opacity never does, and both run at the pace of a full window.
  */
-private class Rise(private val items: List<Animatable<Float, AnimationVector1D>>, private val risePx: Float) {
+private class Rise(private val items: List<RiseItem>, private val risePx: Float) {
     fun modifier(index: Int, scaleFrom: Float = 1f): Modifier = Modifier.graphicsLayer {
-        val t = items[index].value
-        alpha = t
+        val item = items[index]
+        alpha = item.fade.value
+        val t = item.move.value
         translationY = (1f - t) * risePx
         val s = scaleFrom + (1f - scaleFrom) * t
         scaleX = s
@@ -279,19 +280,29 @@ private class Rise(private val items: List<Animatable<Float, AnimationVector1D>>
     }
 }
 
+/** One item's share of the entrance: its opacity and its movement, each from 0 to 1. */
+private class RiseItem(start: Float) {
+    val fade = Animatable(start)
+    val move = Animatable(start)
+}
+
 @Composable
 private fun rememberRise(count: Int, animate: Boolean, onDone: () -> Unit): Rise {
-    val items = remember { List(count) { Animatable(if (animate) 0f else 1f) } }
+    val items = remember { List(count) { RiseItem(if (animate) 0f else 1f) } }
     val risePx = with(LocalDensity.current) { RISE.toPx() }
-    val spec = MaterialTheme.motionScheme.slowSpatialSpec<Float>()
+    val fade = MaterialTheme.motionScheme.slowEffectsSpec<Float>()
+    val move = MaterialTheme.motionScheme.slowSpatialSpec<Float>()
     LaunchedEffect(Unit) {
         if (!animate) return@LaunchedEffect
-        items.forEachIndexed { i, a ->
+        items.forEachIndexed { i, item ->
             launch {
                 delay(i * STAGGER_MS)
-                a.animateTo(1f, spec)
+                launch { item.fade.animateTo(1f, fade) }
+                item.move.animateTo(1f, move)
             }
         }
+        // Marked as soon as it starts, not when it ends: a rotation partway through shows the page
+        // in place rather than playing the entrance again.
         onDone()
     }
     return remember(items, risePx) { Rise(items, risePx) }
