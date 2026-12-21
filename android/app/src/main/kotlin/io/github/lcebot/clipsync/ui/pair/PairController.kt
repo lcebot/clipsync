@@ -79,7 +79,7 @@ sealed interface PairUi {
 
 /** A caller proved it knows the code and now waits for a person to say yes. */
 @Immutable
-class PairAsk internal constructor(val device: String, val type: String, internal val answer: CompletableDeferred<Boolean>)
+class PairAsk internal constructor(val name: String, val type: String, internal val answer: CompletableDeferred<Boolean>)
 
 /**
  * One pairing session, either side, with no views.
@@ -203,12 +203,11 @@ class PairController(
     // Java, and a non-null Kotlin parameter would turn a missing name into an exception on the
     // provider's thread instead of a "?" on screen.
     private val providerListener = object : PairProvider.Listener {
-        override fun onPaired(device: String?, type: String?) {
-            val name = device ?: "?"
-            update { ui -> if (ui is PairUi.Offering) ui.copy(given = ui.given + name) else ui }
+        override fun onPaired(name: String?, type: String?) {
+            update { ui -> if (ui is PairUi.Offering) ui.copy(given = ui.given + (name ?: "?")) else ui }
         }
 
-        override fun onAskUser(device: String?, type: String?): Boolean = askUser(device ?: "?", type.orEmpty())
+        override fun onAskUser(name: String?, type: String?): Boolean = askUser(name ?: "?", type.orEmpty())
 
         override fun onClosed(burned: Boolean) {
             val given = (_ui.value as? PairUi.Offering)?.given.orEmpty()
@@ -231,8 +230,8 @@ class PairController(
      * serves one caller at a time. No answer within [PairProvider.ASK_TIMEOUT_MS] is a no, and the
      * question leaves the screen with it, so a dialog can never outlive the caller waiting on it.
      */
-    private fun askUser(device: String, type: String): Boolean {
-        val ask = PairAsk(device, type.ifEmpty { "?" }, CompletableDeferred())
+    private fun askUser(name: String, type: String): Boolean {
+        val ask = PairAsk(name, type.ifEmpty { "?" }, CompletableDeferred())
         synchronized(lock) {
             if (closed) return false
             _ask.value = ask
@@ -287,7 +286,7 @@ class PairController(
                 // over the one just paired.
                 events.keyChanged()
                 SyncService.startOrReload(app)
-                finish(offering = false, message = app.getString(R.string.pair_join_done, r.device))
+                finish(offering = false, message = app.getString(R.string.pair_join_done, r.name))
             } catch (e: Exception) {
                 Logger.i("pairing: $e")
                 set(PairUi.EnteringCode(device, failureText(e)))

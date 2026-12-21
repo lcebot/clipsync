@@ -22,7 +22,7 @@ import java.security.MessageDigest
  * key's list.
  *
  * Stored per key, under a key id ([keyId]) so the file holds no key material and needs no
- * protection. At most [MAX_IDS] devices per key, the least recently recorded going first. A key's
+ * protection. At most [MAX_DEVICES] devices per key, the least recently recorded going first. A key's
  * list goes when the key leaves the schedule.
  *
  * Only the sync service reads and writes it, so the file is read once and then followed by this
@@ -37,7 +37,7 @@ internal class TrustList private constructor(private val file: File) {
 
     private val lock = Any()
 
-    /** Key id to device ids, least recently recorded first. */
+    /** Key id to devices, least recently recorded first. */
     private var lists: MutableMap<String, MutableList<String>> = HashMap()
 
     /** Until the first [load]. */
@@ -57,10 +57,10 @@ internal class TrustList private constructor(private val file: File) {
             while (it.hasNext()) {
                 val k = it.next()
                 val arr = o.optJSONArray(k) ?: continue
-                val ids = ArrayList<String>(arr.length())
-                for (i in 0 until arr.length()) ids.add(arr.optString(i))
-                while (ids.size > MAX_IDS) ids.removeAt(0)
-                lists[k] = ids
+                val devices = ArrayList<String>(arr.length())
+                for (i in 0 until arr.length()) devices.add(arr.optString(i))
+                while (devices.size > MAX_DEVICES) devices.removeAt(0)
+                lists[k] = devices
             }
         } catch (e: Exception) {
             // Starting empty costs a pairing for a device that comes back on an old key, and only
@@ -74,7 +74,7 @@ internal class TrustList private constructor(private val file: File) {
     private fun write() {
         try {
             val o = JSONObject()
-            for ((k, ids) in lists) o.put(k, JSONArray(ids))
+            for ((k, devices) in lists) o.put(k, JSONArray(devices))
             val s = JSONObject().put("v", 1).put("keys", o).toString(1) + "\n"
             Files.atomicWrite(file) { out -> out.write(s.toByteArray(StandardCharsets.UTF_8)) }
         } catch (e: Exception) {
@@ -114,10 +114,10 @@ internal class TrustList private constructor(private val file: File) {
         val kid = keyId(key)
         synchronized(lock) {
             load()
-            val ids = lists.getOrPut(kid) { ArrayList() }
-            val known = ids.remove(device)
-            ids.add(device)
-            while (ids.size > MAX_IDS) ids.removeAt(0)
+            val devices = lists.getOrPut(kid) { ArrayList() }
+            val known = devices.remove(device)
+            devices.add(device)
+            while (devices.size > MAX_DEVICES) devices.removeAt(0)
             if (!known) write()
         }
     }
@@ -137,7 +137,7 @@ internal class TrustList private constructor(private val file: File) {
 
     companion object {
         const val FILE = "trust.json"
-        private const val MAX_IDS = 32
+        private const val MAX_DEVICES = 32
 
         private val KEY_ID_LABEL = "clipsync key id".toByteArray(StandardCharsets.US_ASCII)
 

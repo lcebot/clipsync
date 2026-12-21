@@ -85,7 +85,7 @@
     <string name="peer_same_as">与 %1$s 为同一设备</string>
     <string name="peer_disconnected">已断开</string>
     <string name="peer_idle">设备屏幕已关闭，处于空闲状态</string>
-    <string name="field_id">ID</string>
+    <string name="field_device">设备 ID</string>
     <string name="field_session">会话</string>
     <string name="field_type">类型</string>
     <string name="field_address">地址</string>

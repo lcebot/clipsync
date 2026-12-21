@@ -379,7 +379,7 @@ class Config private constructor(p: Properties) {
             // read or checked then.
             if (direct) fail("own_addresses", checkAddresses(p.getProperty("own_addresses", ""), true, java.util.Set.of()))
             // Checked against the own list, so this device's own name pasted into the peer list is
-            // refused here rather than dialled, connected, handshaken and discarded. The id comparison
+            // refused here rather than dialled, connected, handshaken and discarded. The session comparison
             // in HELLO stays the authority: a second name for the same host looks like any other name.
             if (direct) fail(
                 "peers",

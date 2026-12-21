@@ -65,7 +65,7 @@ data class StatusUi(
 
 @Immutable
 data class PeerUi(
-    val id: String?,
+    val device: String?,
     val session: String?,
     val name: String?,
     val type: String?,
@@ -74,7 +74,7 @@ data class PeerUi(
 )
 
 @Immutable
-data class IndirectPeerUi(val id: String?, val session: String?, val name: String?, val type: String?, val via: String?)
+data class IndirectPeerUi(val device: String?, val session: String?, val name: String?, val type: String?, val via: String?)
 
 @Immutable
 data class TargetUi(val target: String?, val reason: String?, val why: Status.Why, val peerSession: String?)
@@ -105,10 +105,10 @@ object StatusRules {
             "idle" -> R.string.state_idle
             else -> R.string.state_stopped
         }
-        val self = if (killed || stopped) null else PeerUi(s.id, s.session, s.name, s.type, null, lan = false)
-        val peers = if (killed) emptyList() else s.peers.map { PeerUi(it.id, it.session, it.name, it.type, it.addr, it.lan) }
+        val self = if (killed || stopped) null else PeerUi(s.device, s.session, s.name, s.type, null, lan = false)
+        val peers = if (killed) emptyList() else s.peers.map { PeerUi(it.device, it.session, it.name, it.type, it.addr, it.lan) }
         val indirect = if (killed) emptyList() else s.indirectPeers.map {
-            IndirectPeerUi(it.id, it.session, it.name, it.type, it.via)
+            IndirectPeerUi(it.device, it.session, it.name, it.type, it.via)
         }
         // A target that turned out to be this device is left out, so it can neither fill the
         // "not connected" group on its own nor keep the sheet from saying nothing is connected.

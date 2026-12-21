@@ -130,7 +130,7 @@ internal class StatusPublisher(
             // Its roster too, which is what the share sheet works out the relays from.
             val links = ArrayList<Status.Leg>()
             for (e in peers.roster(c.peerSession) ?: emptyList()) links.add(Status.leg(e.session, e.lan, e.limit))
-            peerList.add(Status.peer(c.peerSession, c.peerDeviceId, c.peerLabel, c.peerType, c.via,
+            peerList.add(Status.peer(c.peerSession, c.peerDevice, c.peerLabel, c.peerType, c.via,
                     c.remote.toString().replaceFirst(Regex("^[^/]*/"), ""), c.lanPeer,
                     FileExchange.limitFor(device.config(), c), c.peerPersistent, c.peerBattery, links))
         }
@@ -155,7 +155,7 @@ internal class StatusPublisher(
                 val pid = entry.session
                 if (pid.isEmpty() || directSessions.contains(pid) || pid == Node.session()) continue
                 if (!seenIndirect.add(pid)) continue   // dedup across reporters
-                indirectPeers.add(Status.indirectPeer(pid, entry.id.ifEmpty { null }, entry.name, entry.type, reporterName))
+                indirectPeers.add(Status.indirectPeer(pid, entry.device.ifEmpty { null }, entry.name, entry.type, reporterName))
             }
         }
         // Everything configured that is not up, with its last reason. Three addresses of which one
@@ -203,7 +203,7 @@ internal class StatusPublisher(
         if (sig == lastStatusSig && now - lastStatusAt < STATUS_MAX_QUIET_MS) return
         lastStatusSig = sig
         lastStatusAt = now
-        Status.write(ctx, Node.deviceId(), Node.session(), Node.name(), Node.type(ctx), lastState, lastDetail,
+        Status.write(ctx, Node.device(), Node.session(), Node.name(), Node.type(ctx), lastState, lastDetail,
                 suspendedOnce, peerList, indirectPeers, targets, relaying)
     }
 
@@ -219,17 +219,17 @@ internal class StatusPublisher(
         val sb = StringBuilder()
         fun put(v: Any?) { sb.append(v).append('\u001f') }
         fun record(kind: Char) { sb.append('\u001e').append(kind) }
-        put(Node.deviceId()); put(Node.session()); put(Node.name()); put(Node.type(ctx))
+        put(Node.device()); put(Node.session()); put(Node.name()); put(Node.type(ctx))
         put(lastState); put(lastDetail); put(suspendedOnce); put(relaying)
         for (p in peers) {
             record('p')
-            put(p.session); put(p.id); put(p.name); put(p.type); put(p.via); put(p.addr); put(p.lan)
+            put(p.session); put(p.device); put(p.name); put(p.type); put(p.via); put(p.addr); put(p.lan)
             put(p.limit); put(p.persistent); put(p.battery)
             for (k in p.links) { put(k.session); put(k.lan); put(k.limit) }
         }
         for (p in indirect) {
             record('i')
-            put(p.session); put(p.id); put(p.name); put(p.type); put(p.via)
+            put(p.session); put(p.device); put(p.name); put(p.type); put(p.via)
         }
         for (t in targets) {
             record('t')

@@ -46,8 +46,8 @@ internal class PeerRoute private constructor(c: Connection) {
     }
 
     /** One data connection to this peer, for one stripe of one file. */
-    internal fun data(cfg: Config, sha256: String, device: String): Connection {
-        return Connection.data(cfg, control, sha256, device)
+    internal fun data(cfg: Config, sha256: String, name: String): Connection {
+        return Connection.data(cfg, control, sha256, name)
     }
 
     /**

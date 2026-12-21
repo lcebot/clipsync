@@ -252,7 +252,7 @@ def find(timeout: float = 4.0) -> list:
     return list(found.values())
 
 
-def join(addrs, salt: bytes, code: str, device: str) -> dict:
+def join(addrs, salt: bytes, code: str, name: str) -> dict:
     """
     Ask one provider for the key.
 
@@ -265,7 +265,7 @@ def join(addrs, salt: bytes, code: str, device: str) -> dict:
 
     :param addrs: every address of ONE device, tried in turn.  Not raced: an attempt that reaches
                   the far end with the wrong code costs one of its five.
-    :return: the PAIR_KEY payload, with keys {"psk", "port", "device", "type"}
+    :return: the PAIR_KEY payload, with keys {"psk", "port", "name", "type"}
     """
     # Checked here as well as in the window that collected it: a code of the wrong length cannot be
     # right, and finding that out from the provider would spend one of its five attempts on a typo.
@@ -303,8 +303,8 @@ def join(addrs, salt: bytes, code: str, device: str) -> dict:
                                pair_key=lambda e: channel_key(code, salt, e))
             # role=pair, and nothing a configured node would claim: no session, no cursor, no
             # capability flags.  A device without a key has no business enrolling itself into the
-            # machinery those fields drive, and its device id is in the handshake already.
-            ch.send_json(T_HELLO, {"v": PROTOCOL_VERSION, "role": "pair", "device": device, "type": "pc"})
+            # machinery those fields drive, and its `device` is in the handshake already.
+            ch.send_json(T_HELLO, {"v": PROTOCOL_VERSION, "role": "pair", "name": name, "type": "pc"})
             ch.send(T_PAIR_ASK)
             # The wait for PAIR_KEY is a person, not a network. The provider shows its user who
             # is asking before it sends the key, so five seconds, fine for a handshake, would
@@ -363,18 +363,18 @@ class Provider:
     connection is what makes a flood cost nothing but a queue.
     """
 
-    def __init__(self, psk_hex: str, base_port: int, device: str, on_ask, on_paired, on_closed,
+    def __init__(self, psk_hex: str, base_port: int, name: str, on_ask, on_paired, on_closed,
                  on_attempt=None):
         """
         Opens the window.  Blocking, because reading the identity key, binding and advertising
         take a moment between them, so call it off the UI thread.
 
-        :param on_ask: (device, type) -> bool, called on the provider's thread BEFORE the key is
+        :param on_ask: (name, type) -> bool, called on the provider's thread BEFORE the key is
                        sent, and blocking until the person at this PC answers.  Knowing the code is
                        not consent: a caller that has guessed it, or one the user did not mean to
                        pair, gets as far as a device name on screen and no further.  Returning False,
                        which is also what a timeout must return, is a refusal.
-        :param on_paired: (device, type) -> None, ONCE PER DEVICE, since handing the key over does
+        :param on_paired: (name, type) -> None, ONCE PER DEVICE, since handing the key over does
                           not end the window.
         :param on_closed: burned: bool -> None, once, when the window is over
         :param on_attempt: (outcome, detail) -> None for every connection that did not end in a
@@ -389,7 +389,7 @@ class Provider:
 
         self._psk = psk_hex
         self._port = base_port          # the SERVICE port, handed over with the key
-        self._device = device
+        self._name = name
         self._on_ask = on_ask
         self._on_paired = on_paired
         self._on_closed = on_closed
@@ -419,10 +419,10 @@ class Provider:
 
         self._zc = Zeroconf(ip_version=IPVersion.All)
         self._info = ServiceInfo(
-            SERVICE_TYPE, "%s.%s" % (device, SERVICE_TYPE),
+            SERVICE_TYPE, "%s.%s" % (name, SERVICE_TYPE),
             addresses=_local_addresses(), port=self.port,
             properties={b"v": str(PROTOCOL_VERSION).encode(), TXT_SALT: salt.hex().encode()},
-            server="%s.local." % device)
+            server="%s.local." % name)
         self._zc.register_service(self._info, allow_name_change=True)
 
         # Stamped here, immediately before the loop starts counting: everything above has already
@@ -555,17 +555,17 @@ class Provider:
             # The last gate, and the only one a correct code does not open: the person at this PC
             # sees who is asking before the key leaves it, because the code is a channel key, not an
             # authorisation.
-            if not self._on_ask(ch.device, ch.node_type):
-                return ATTEMPT_DECLINED, "%s was refused at this PC" % ch.device
+            if not self._on_ask(ch.name, ch.node_type):
+                return ATTEMPT_DECLINED, "%s was refused at this PC" % ch.name
             # The question can outlast the window, and a yes counts only while it is open.
             if self._closed or time.monotonic() >= self.closes_at:
-                return ATTEMPT_DECLINED, "the window closed before %s was let in" % ch.device
+                return ATTEMPT_DECLINED, "the window closed before %s was let in" % ch.name
             # The port goes with the key: it is the other half of being able to connect at all, and
             # the one setting a joiner cannot discover or negotiate.  Two devices that agree on the
             # key and disagree on the port never meet.
             ch.send_json(T_PAIR_KEY, {"psk": self._psk, "port": self._port,
-                                      "device": self._device, "type": "pc"})
-            self._on_paired(ch.device, ch.node_type)
+                                      "name": self._name, "type": "pc"})
+            self._on_paired(ch.name, ch.node_type)
             return ATTEMPT_OK, ""
         except OSError as e:
             return ATTEMPT_NETWORK, str(e)

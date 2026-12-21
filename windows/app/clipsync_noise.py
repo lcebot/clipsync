@@ -108,7 +108,7 @@ def dh(private: bytes, public: bytes) -> bytes:
 
 
 def fingerprint(public: bytes) -> str:
-    """A device id: the first 16 bytes of SHA-256 over the identity public key, as 32 hex digits."""
+    """A `device`: the first 16 bytes of SHA-256 over the identity public key, as 32 hex digits."""
     return hashlib.sha256(public).digest()[:16].hex()
 
 

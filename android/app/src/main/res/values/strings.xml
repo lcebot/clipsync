@@ -68,7 +68,7 @@
     <string name="peer_is_self">Points to this device</string>
     <!-- This device's own addresses: the names and IPs by which OTHER devices reach this one, used
          to recognise a listed address as this device. Shown and used only with direct connections
-         on, since discovery tells this device apart by its id. No switch: an empty list already
+         on, since discovery tells this device apart by its session. No switch: an empty list already
          means "this device has no name of its own". -->
     <string name="section_own">This device\'s addresses</string>
     <!-- No full stop: nothing else on this page ends a supporting line with one. -->
@@ -171,7 +171,8 @@
          the column is as wide as the longest of them. No trailing colon: the gap between the two
          columns is what separates a label from its value, and a colon in front of that gap reads as
          punctuation left over from a sentence that is not there. -->
-    <string name="field_id">ID</string>
+    <!-- Not just "Device", which beside Type would read as the kind of device. -->
+    <string name="field_device">Device ID</string>
     <string name="field_session">Session</string>
     <string name="field_type">Type</string>
     <string name="field_address">Address</string>

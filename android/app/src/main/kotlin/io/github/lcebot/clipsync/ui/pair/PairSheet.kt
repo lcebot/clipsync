@@ -149,8 +149,8 @@ private fun PairSheet(c: PairController, onDismiss: () -> Unit) {
         TonedAlertDialog(
             onDismissRequest = { c.answer(a, yes = false) },
             icon = R.drawable.ic_pair,
-            title = { Text(stringResource(R.string.pair_ask_give_title, a.device)) },
-            text = { Text(stringResource(R.string.pair_ask_detail, a.device, a.type)) },
+            title = { Text(stringResource(R.string.pair_ask_give_title, a.name)) },
+            text = { Text(stringResource(R.string.pair_ask_detail, a.name, a.type)) },
             confirmButton = {
                 TextButton(
                     onClick = {

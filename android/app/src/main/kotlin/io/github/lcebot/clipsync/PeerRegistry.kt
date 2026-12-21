@@ -25,16 +25,16 @@ internal class PeerRegistry(
     private val onPeerGone: (String) -> Unit,
 ) {
     /**
-     * One peer a direct peer reported: its session and device id, what it calls itself, and that
+     * One peer a direct peer reported: its session and `device`, what it calls itself, and that
      * peer's link to it.
      *
      * [lan] and [limit] describe the reporter's link, not ours, which is what lets this device tell
-     * whether the reporter could fetch a file for that peer, and how large. [id] is as the reporter
+     * whether the reporter could fetch a file for that peer, and how large. [device] is as the reporter
      * learned it from that peer's handshake; this device can only take its word for it.
      */
     internal class RosterEntry(
         val session: String,
-        val id: String,
+        val device: String,
         val name: String,
         val type: String,
         val persistent: Boolean,
@@ -44,7 +44,7 @@ internal class PeerRegistry(
     ) {
         /** The entry as T_PEERS carries it. The one place the frame's fields are written. */
         fun toJson(): JSONObject {
-            return JSONObject().put("session", session).put("id", id).put("name", name).put("type", type)
+            return JSONObject().put("session", session).put("device", device).put("name", name).put("type", type)
                     .put("persistent", persistent).put("battery", battery)
                     .put("lan", lan).put("limit", limit)
         }
@@ -52,7 +52,7 @@ internal class PeerRegistry(
         companion object {
             /** The one place the frame's fields are read, with the defaults a missing field takes. */
             fun of(o: JSONObject): RosterEntry {
-                return RosterEntry(o.optString("session", ""), o.optString("id", ""), o.optString("name", "?"),
+                return RosterEntry(o.optString("session", ""), o.optString("device", ""), o.optString("name", "?"),
                         o.optString("type", "?"), o.optBoolean("persistent", false),
                         o.optString("battery", "medium"), o.optBoolean("lan", false),
                         o.optLong("limit", 0))
@@ -308,7 +308,7 @@ internal class PeerRegistry(
                 if (peer.isOpen() && pid != null && pid != c.peerSession) {
                     // Our link to that peer, which is what lets the receiver of this roster tell
                     // whether we could fetch a file for it, and how large.
-                    entries.add(RosterEntry(pid, pc.peerDeviceId, pc.peerLabel, pc.peerType, pc.peerPersistent,
+                    entries.add(RosterEntry(pid, pc.peerDevice, pc.peerLabel, pc.peerType, pc.peerPersistent,
                             pc.peerBattery, pc.lanPeer, FileExchange.limitFor(config(), pc)))
                 }
             }

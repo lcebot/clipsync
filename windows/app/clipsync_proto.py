@@ -31,9 +31,9 @@ The shape of the thing, once, so the constants below have somewhere to hang:
   key, and a connection whose third handshake message does not authenticate under a key this end
   accepts from that identity is a stranger and is closed.  Which old keys are accepted from whom is
   the trust list's business (clipsync_trust).
-* **Sessions for links, device ids for devices.** A node's session is generated per process and
+* **`session` for links, `device` for devices.** A node's session is generated per process and
   stored nowhere, and every use of it compares sessions that arrived in a HELLO on a connection that
-  is open right now.  Its device id is the fingerprint of its identity key, which the handshake
+  is open right now.  Its `device` is the fingerprint of its identity key, which the handshake
   proves and HELLO must name (see clipsync_node).
 * **Nothing is negotiated.** `PROTOCOL_VERSION` must match exactly and a mismatch is refused with a
   plain message; capabilities (`persistent`, `data_out`, `port`) are *declared* in HELLO and each
@@ -175,10 +175,10 @@ T_CHUNK, T_PULL, T_END, T_ABORT = 11, 12, 13, 14
 #   Order      The joiner dials and writes the first handshake message, then derives the channel
 #              key from the code, the advertised salt and the ephemeral key in that message; the
 #              provider derives the same key once it has read it.  After the handshake the joiner
-#              sends HELLO {v, role: "pair", device, type} and PAIR_ASK, and waits for PAIR_KEY for
+#              sends HELLO {v, role: "pair", name, type} and PAIR_ASK, and waits for PAIR_KEY for
 #              at least ASK_TIMEOUT, because a person is deciding.  The provider reads
 #              HELLO and PAIR_ASK, asks the person in front of it, and on a yes sends PAIR_KEY
-#              {psk, port, device, type}.  It sends no other frame, so every other ending is the
+#              {psk, port, name, type}.  It sends no other frame, so every other ending is the
 #              socket closing.
 #   Window     It opens with a fresh code and salt and lasts WINDOW_S from the moment the provider
 #              starts accepting.  It ends at that deadline, when the person closes it, or once
@@ -226,7 +226,7 @@ T_PAIR_ASK, T_PAIR_KEY = 15, 16
 # waiter's walk on like any other failure, while `aborted` says the source called the file off,
 # and ends the wait with no fallback, because the origin would only serve a superseded file.
 T_RELAY_ASK, T_RELAY_OK, T_RELAY_NO = 17, 18, 19
-# Peer roster exchange: {peers: [{session, id, name, type, persistent, battery, lan, limit}]}, sent
+# Peer roster exchange: {peers: [{session, device, name, type, persistent, battery, lan, limit}]}, sent
 # after HELLO and again whenever a direct peer connects, disconnects or changes a relay-relevant
 # property.
 #
@@ -272,7 +272,7 @@ T_PEERS = 20
 # `total`, and any offer may carry `limit_waived`. A version-5 peer would take every member for a
 # clip of its own, so each would replace the one before on its clipboard; refusing it is better.
 # Every connection opens with the Noise handshake in clipsync_noise, and HELLO carries `session` and
-# `id`; nothing that predates them speaks 6.
+# `device`; nothing that predates them speaks 6.
 PROTOCOL_VERSION = 6
 READ_TIMEOUT = 90          # seconds without any frame before the client is dropped
 # An absolute deadline for the whole handshake, in both directions, not a per-read timeout.  A
@@ -296,9 +296,9 @@ PAIR_PROLOGUE = b"clipsync pair"
 # Keep these in lockstep with the HELLO that clipsync.py builds (both the dialling and the accepting
 # path) and with read_hello() below. Costs one set lookup per session and catches that class of bug
 # at the moment it is introduced rather than the week a file will not transfer.
-HELLO_SENT = frozenset({"v", "session", "id", "device", "type", "persistent", "battery",
+HELLO_SENT = frozenset({"v", "session", "device", "name", "type", "persistent", "battery",
                         "clip_ts", "clip_sha", "lan", "port", "data_out", "max_file", "max_file_local"})
-HELLO_READ = frozenset({"v", "session", "id", "device", "type", "persistent", "battery",
+HELLO_READ = frozenset({"v", "session", "device", "name", "type", "persistent", "battery",
                         "port", "data_out", "lan", "role", "clip_ts", "clip_sha", "sha256",
                         "max_file", "max_file_local"})
 # Genuinely optional: a field whose absence is a legitimate state rather than an omission.
@@ -345,7 +345,7 @@ def audit_hello(ch: "SecureChannel", theirs: dict) -> None:
     missing = sorted((HELLO_READ - HELLO_OPTIONAL) - got)
     if ignored or missing:
         log.warning("hello audit with %s: peer sent but we ignore %s; we expect but peer omits %s",
-                    ch.device, ignored or "[]", missing or "[]")
+                    ch.name, ignored or "[]", missing or "[]")
 
 
 class AuthError(ConnectionError):
@@ -376,7 +376,7 @@ class SecureChannel:
       provider once it has read that message, so both derivations run at the same time.
 
     `static` is this installation's identity key (clipsync_node.identity). After the handshake,
-    `remote_static` and `device_id` name the peer's, as proved, and `matched_secret` is the key the
+    `remote_static` and `device` name the peer's, as proved, and `matched_secret` is the key the
     handshake used, which is how the caller tells a peer on the current key or the successor from
     one on an old key.
 
@@ -393,7 +393,7 @@ class SecureChannel:
         self.sock = sock
         self.max_frame = max_frame
         self.initiator = initiator
-        self.device = "?"
+        self.name = "?"
         self.session = None            # the peer's session, set from HELLO
         self.node_type = "?"
         self.persistent = False
@@ -440,7 +440,7 @@ class SecureChannel:
         self._deadline = time.monotonic() + HANDSHAKE_TIMEOUT
 
         # Decided by the channel and never by what the peer later says about itself, so a HELLO on a
-        # link cannot claim the pairing exemption from the id check in read_hello.
+        # link cannot claim the pairing exemption from the `device` check in read_hello.
         self.pairing = pair_key is not None
         hs = Handshake(initiator, static, PAIR_PROLOGUE if pair_key else LINK_PROLOGUE, psk)
         try:
@@ -460,7 +460,7 @@ class SecureChannel:
             raise AuthError(str(e)) from None
         self._deadline = None
         self.remote_static = hs.remote_static
-        self.device_id = fingerprint(hs.remote_static)
+        self.device = fingerprint(hs.remote_static)
         self.matched_secret = hs.psk
         i2r, r2i = hs.split()
         self.tx = ChaCha20Poly1305(i2r if initiator else r2i)
@@ -479,9 +479,9 @@ class SecureChannel:
         """
         The first frame on a connection, and the only one read before anything is trusted.
 
-        Its `id` has to be the fingerprint of the identity key the handshake proved, or a device
+        Its `device` has to be the fingerprint of the identity key the handshake proved, or a device
         could claim another's place on the trust list just by naming it. A pairing HELLO may leave
-        `id` out, because the handshake already names the device.
+        `device` out, because the handshake has already proved it.
         """
         self._reading_hello = True
         try:
@@ -494,11 +494,11 @@ class SecureChannel:
         if hello.get("v") != PROTOCOL_VERSION:
             raise ConnectionError("protocol version mismatch (peer speaks %s, we speak %d)"
                                   % (hello.get("v"), PROTOCOL_VERSION))
-        claimed = hello.get("id")
-        if (claimed is not None or not self.pairing) and claimed != self.device_id:
+        claimed = hello.get("device")
+        if (claimed is not None or not self.pairing) and claimed != self.device:
             raise ConnectionError("HELLO names device %s but the handshake proved %s"
-                                  % (claimed, self.device_id))
-        self.device = str(hello.get("device", "?"))
+                                  % (claimed, self.device))
+        self.name = str(hello.get("name", "?"))
         self.session = hello.get("session")
         self.node_type = str(hello.get("type", "?"))
         self.persistent = bool(hello.get("persistent", False))

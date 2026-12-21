@@ -39,9 +39,9 @@ object PairJoiner {
     }
 
     /** The key, the port it is used on, and who gave them. */
-    class Result internal constructor(pskHex: String, port: Int, device: String, type: String) {
+    class Result internal constructor(pskHex: String, port: Int, name: String, type: String) {
         val pskHex: String = pskHex
-        val device: String = device
+        val name: String = name
         val type: String = type
 
         /** The provider's service port, or 0 if it did not say, in which case ours is left alone. */
@@ -148,10 +148,10 @@ object PairJoiner {
                 var port = m.optInt("port", 0)
                 if (Config.checkPort(port.toString()) != null) port = 0
                 Logger.i(
-                    "pairing: got the key from " + m.optString("device", "?") +
+                    "pairing: got the key from " + m.optString("name", "?") +
                         (if (port > 0) " (port $port)" else ""),
                 )
-                return Result(psk, port, m.optString("device", "?"), m.optString("type", "?"))
+                return Result(psk, port, m.optString("name", "?"), m.optString("type", "?"))
             } catch (e: Exception) {
                 // Not split by exception type: a wrong code, a refusal and a closed window all reach
                 // this end as the socket closing during the handshake or before PAIR_KEY, so they are

@@ -25,11 +25,11 @@ object Status {
 
     /**
      * A live link, as the UI needs to show it. [session] is its run, which everything that routes
-     * keys on; [id] is its device id, as its handshake proved it.
+     * keys on; [device] is its installation, as its handshake proved it.
      */
     class Peer internal constructor(
         val session: String?,
-        val id: String?,
+        val device: String?,
         val name: String?,
         val type: String?,
         val via: String?,
@@ -100,11 +100,11 @@ object Status {
 
     /**
      * A peer this device knows about only because a direct peer listed it in its roster (T_PEERS),
-     * so it is two hops away rather than connected. [id] is its device id as the reporter gave it.
+     * so it is two hops away rather than connected. [device] is its installation as the reporter gave it.
      */
     class IndirectPeer internal constructor(
         val session: String?,
-        val id: String?,
+        val device: String?,
         val name: String?,
         val type: String?,
         val via: String?,
@@ -123,8 +123,8 @@ object Status {
     }
 
     class Snapshot internal constructor(
-        /** This device's id, from its identity key; null when the service has not said. */
-        val id: String?,
+        /** This installation's `device`, from its identity key; null when the service has not said. */
+        val device: String?,
         /** The service process's session, which the UI process cannot know from its own. */
         val session: String?,
         /** This device's name and type as its peers see them. */
@@ -174,17 +174,17 @@ object Status {
     }
 
     // Factories rather than public constructors: the service builds these, the UI only reads them.
-    fun peer(session: String?, id: String?, name: String?, type: String?, via: String?, addr: String?,
+    fun peer(session: String?, device: String?, name: String?, type: String?, via: String?, addr: String?,
              lan: Boolean, limit: Long, persistent: Boolean, battery: String, links: List<Leg>): Peer {
-        return Peer(session, id, name, type, via, addr, lan, limit, persistent, battery, links)
+        return Peer(session, device, name, type, via, addr, lan, limit, persistent, battery, links)
     }
 
     fun leg(session: String, lan: Boolean, limit: Long): Leg {
         return Leg(session, lan, limit)
     }
 
-    fun indirectPeer(session: String?, id: String?, name: String?, type: String?, via: String?): IndirectPeer {
-        return IndirectPeer(session, id, name, type, via)
+    fun indirectPeer(session: String?, device: String?, name: String?, type: String?, via: String?): IndirectPeer {
+        return IndirectPeer(session, device, name, type, via)
     }
 
     fun target(target: String?, reason: String?, why: Why?, peerSession: String? = null): Target {
@@ -212,7 +212,7 @@ object Status {
      * the service instead of reloading it. A per-thread tmp name would also work; serialising is
      * cheaper to be sure of.
      */
-    fun write(ctx: Context, id: String?, session: String?, name: String?, type: String?,
+    fun write(ctx: Context, device: String?, session: String?, name: String?, type: String?,
               state: String?, detail: String?, suspended: Boolean,
               peers: List<Peer>, indirectPeers: List<IndirectPeer>,
               targets: List<Target>, relayCount: Int) {
@@ -222,7 +222,7 @@ object Status {
                 for (p in peers) {
                     val links = JSONArray()
                     for (k in p.links) links.put(JSONObject().put("session", k.session).put("lan", k.lan).put("limit", k.limit))
-                    ps.put(JSONObject().put("session", str(p.session)).put("id", str(p.id))
+                    ps.put(JSONObject().put("session", str(p.session)).put("device", str(p.device))
                             .put("name", str(p.name)).put("type", str(p.type))
                             .put("via", str(p.via)).put("addr", str(p.addr)).put("lan", p.lan)
                             .put("limit", p.limit).put("persistent", p.persistent).put("battery", p.battery)
@@ -230,7 +230,7 @@ object Status {
                 }
                 val ips = JSONArray()
                 for (ip in indirectPeers) {
-                    ips.put(JSONObject().put("session", str(ip.session)).put("id", str(ip.id)).put("name", str(ip.name))
+                    ips.put(JSONObject().put("session", str(ip.session)).put("device", str(ip.device)).put("name", str(ip.name))
                             .put("type", str(ip.type)).put("via", str(ip.via)))
                 }
                 val ts = JSONArray()
@@ -238,7 +238,7 @@ object Status {
                     ts.put(JSONObject().put("target", str(t.target)).put("reason", str(t.reason))
                             .put("why", t.why.name).put("peer", str(t.peerSession)))
                 }
-                val s = JSONObject().put("id", str(id)).put("session", str(session)).put("name", str(name))
+                val s = JSONObject().put("device", str(device)).put("session", str(session)).put("name", str(name))
                         .put("type", str(type)).put("state", state).put("detail", str(detail))
                         .put("ts", System.currentTimeMillis()).put("suspended", suspended)
                         .put("peers", ps).put("indirect_peers", ips)
@@ -273,7 +273,7 @@ object Status {
                             val e = ks!!.optJSONObject(k) ?: continue
                             links.add(Leg(e.optString("session"), e.optBoolean("lan"), e.optLong("limit")))
                         }
-                        peers.add(Peer(get(p, "session"), get(p, "id"), get(p, "name"), get(p, "type"),
+                        peers.add(Peer(get(p, "session"), get(p, "device"), get(p, "name"), get(p, "type"),
                                 get(p, "via"), get(p, "addr"), p.optBoolean("lan"), p.optLong("limit"),
                                 p.optBoolean("persistent"), p.optString("battery", "medium"), links))
                     }
@@ -285,7 +285,7 @@ object Status {
                 while (ips != null && i < ips.length()) {
                     val ip = ips.optJSONObject(i)
                     if (ip != null) {
-                        indirectPeers.add(IndirectPeer(get(ip, "session"), get(ip, "id"), get(ip, "name"),
+                        indirectPeers.add(IndirectPeer(get(ip, "session"), get(ip, "device"), get(ip, "name"),
                                 get(ip, "type"), get(ip, "via")))
                     }
                     i++
@@ -300,7 +300,7 @@ object Status {
                     }
                     i++
                 }
-                return Snapshot(get(o, "id"), get(o, "session"), get(o, "name"), get(o, "type"),
+                return Snapshot(get(o, "device"), get(o, "session"), get(o, "name"), get(o, "type"),
                         o.optString("state", "stopped"), get(o, "detail"),
                         o.optLong("ts", 0), o.optBoolean("suspended"), peers, indirectPeers, targets,
                         o.optInt("relay_count", 0))

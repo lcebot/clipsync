@@ -23,9 +23,9 @@ Protocol (must match the Android side, see Connection.kt / SyncService.kt):
               9 HAVE {sha256}  10 SKIP {sha256,reason}
              11 CHUNK u32 index||bytes  12 PULL {sha256,ranges}
              13 END {sha256}          14 ABORT {sha256,reason}
-             15 PAIR_ASK  16 PAIR_KEY {psk,port,device,type}
+             15 PAIR_ASK  16 PAIR_KEY {psk,port,name,type}
              17 RELAY_ASK {sha256,size}  18 RELAY_OK {sha256}  19 RELAY_NO {sha256,reason}
-             20 PEERS {peers: [{session,id,name,type,persistent,battery,lan,limit}]}
+             20 PEERS {peers: [{session,device,name,type,persistent,battery,lan,limit}]}
 
 Text goes as CLIP (JSON, <= max_bytes; sha256 is always over the LF-normalised text, so the two
 platforms agree about a clip that came from a CRLF clipboard).  Files: an OFFER is answered with
@@ -90,7 +90,7 @@ from clipsync_config import (CHUNK, LOG_PATH, Cfg, is_self, Schedule,  # noqa: E
                              short_key, check_psk, EXTEND_MS, PRE_RETIRE_MS)
 import clipsync_config   # noqa: E402
 from clipsync_image import bmp_to_png, png_and_dib   # noqa: E402
-from clipsync_node import declaration, device_id, identity, node_name, session_id, short_id   # noqa: E402
+from clipsync_node import declaration, device, identity, node_name, session_id, short_id   # noqa: E402
 # Frame types, the key schedule and SecureChannel, so that clipsync_pair.py can speak the protocol
 # without importing this module and its side effects.  A star import, unusually, because these are
 # the protocol's vocabulary and the whole file refers to them unqualified, which is what `__all__`
@@ -1355,14 +1355,14 @@ class SyncState:
             dead = other
         if dead is other:
             log.info("the %s link to %s [%s] does not answer, replacing it",
-                     "outbound" if other.initiator else "inbound", other.device, short_id(other.session))
+                     "outbound" if other.initiator else "inbound", other.name, short_id(other.session))
             # No goodbye: nobody is there to read it, and a send can block on a link that is gone.
             try:
                 other.sock.close()
             except OSError:
                 pass
             return None
-        log.info("two links to %s [%s], closing the %s one", other.device,
+        log.info("two links to %s [%s], closing the %s one", other.name,
                  short_id(other.session), "outbound" if other.initiator else "inbound")
         other.bye("duplicate")
         return None
@@ -1396,14 +1396,14 @@ class SyncState:
         return False
 
     def note_link(self, ch: "SecureChannel"):
-        """A control link's HELLO is in, its id matching its handshake: put the device on the trust
+        """A control link's HELLO is in, its `device` matching its handshake: put it on the trust
         list of the key that handshake used, on whichever end dialled."""
-        if ch.device_id == device_id():
+        if ch.device == device():
             # Not refused, because a copied data folder is a working setup until somebody notices,
             # and the session tells the two apart everywhere it matters.
             log.warning("%s [%s] holds this PC's own identity key; was the data folder copied?",
-                        ch.device, short_id(ch.session))
-        self.trust.record(ch.matched_secret, ch.device_id)
+                        ch.name, short_id(ch.session))
+        self.trust.record(ch.matched_secret, ch.device)
 
     def unregister(self, ch: "SecureChannel"):
         """Conditional on still being the registered link: a replacement may already have taken it."""
@@ -1560,7 +1560,7 @@ class SyncState:
         for c in targets:
             try:
                 c.send_json(T_RELAY_NO, {"sha256": sha, "reason": ended})
-                log.info("relay: told %s that %s %s here", c.device, sha[:12], ended)
+                log.info("relay: told %s that %s %s here", c.name, sha[:12], ended)
             except Exception:
                 pass
 
@@ -1587,13 +1587,13 @@ class SyncState:
         rw = self.relay_waits.get(sha)
         if rw is not None:
             if same_peer(rw.origin, ch):
-                self._end_relay_wait(rw, f"{ch.device}: {reason}")
+                self._end_relay_wait(rw, f"{ch.name}: {reason}")
                 return
             # A relay speaks for its own leg only: what it carries stops on its own, and whether the
             # file still exists is what its RELAY_NO says, so the walk keeps its way to the next
             # source and in the end to the origin. A relay that already handed the file on has no
             # RELAY_NO left to send, so the start clock runs again and moves the walk on if none comes.
-            log.info("%s stopped passing on %s: %s", ch.device, sha[:12], reason)
+            log.info("%s stopped passing on %s: %s", ch.name, sha[:12], reason)
             with self.lock:
                 rearm = bool(ch.session) and ch.session == self._current_relay_for(rw) and rw.fetching
                 if rearm:
@@ -1603,9 +1603,9 @@ class SyncState:
             return
         pt = self.cache.partials.get(sha)
         if pt is None or pt.finalized or pt.complete() or not same_peer(pt.origin, ch):
-            log.info("%s stopped %s: %s", ch.device, sha[:12], reason)
+            log.info("%s stopped %s: %s", ch.name, sha[:12], reason)
             return
-        self.abort(sha, f"{ch.device}: {reason}", ended="aborted")
+        self.abort(sha, f"{ch.name}: {reason}", ended="aborted")
 
     def _end_relay_wait(self, rw: RelayWait, reason: str):
         """The file a relay wait is for was called off at its origin: end the wait for good, with
@@ -1689,7 +1689,7 @@ class SyncState:
                     })
                 elif item.size > c.limit and not item.limit_waived and self.relay_route(c, item.size) is None:
                     log.info("not offering %s to %s: %d bytes > %d (%s link), and no relay can take it",
-                             item.name, c.device, item.size, c.limit, "lan" if c.lan else "internet")
+                             item.name, c.name, item.size, c.limit, "lan" if c.lan else "internet")
                 elif item.kind == "files":
                     # Every member at once, under one seq: the receiver fetches them in order
                     # itself, so the offers only have to tell it what the group holds.
@@ -1698,15 +1698,15 @@ class SyncState:
                         c.send_json(T_OFFER, self.header(m, forwarded=forwarded, from_session=from_session,
                                                          seq=group_seq, ts=ts, to=all_sessions, group=item,
                                                          index=i, limit_waived=item.limit_waived))
-                    log.info("offered %s to %s%s", item, c.device, " (forwarded)" if forwarded else "")
+                    log.info("offered %s to %s%s", item, c.name, " (forwarded)" if forwarded else "")
                 else:
                     c.send_json(T_OFFER, self.header(item, forwarded=forwarded, from_session=from_session,
                                                      seq=seq, ts=ts, to=all_sessions,
                                                      limit_waived=item.limit_waived))
-                    log.info("offered %s to %s%s", item.name, c.device,
+                    log.info("offered %s to %s%s", item.name, c.name,
                              " (forwarded)" if forwarded else "")
             except Exception as e:
-                log.warning("send to %s failed: %s", c.device, e)
+                log.warning("send to %s failed: %s", c.name, e)
 
     def catch_up(self, ch: SecureChannel, peer_clip_ts: int, peer_clip_sha: str):
         """Send our clip if it is newer than the peer's.
@@ -1837,7 +1837,7 @@ class SyncState:
         if seen:
             if self.cache.get(sha) is not None:
                 origin.send_json(T_HAVE, {"sha256": sha})
-            log.info("offer from %s: %s already seen, ignored", origin.device, name)
+            log.info("offer from %s: %s already seen, ignored", origin.name, name)
             return
         if echo:
             origin.send_json(T_HAVE, {"sha256": sha})
@@ -1849,7 +1849,7 @@ class SyncState:
             # otherwise a reconnecting phone re-offering an old file would silently replace whatever
             # is on the clipboard right now and get that copy broadcast back out.
             origin.send_json(T_HAVE, {"sha256": sha})
-            log.info("offer from %s: %s already cached as %s", origin.device, name, path)
+            log.info("offer from %s: %s already cached as %s", origin.name, name, path)
             self.cache.touch(path)
             return
         waived = bool(hdr.get("limit_waived", False))
@@ -1858,7 +1858,7 @@ class SyncState:
             return
         if size > origin.limit and waived:
             log.info("offer from %s: %s (%d bytes) is over the %s limit, which its sender lifted for it",
-                     origin.device, name, size, "lan" if origin.lan else "internet")
+                     origin.name, name, size, "lan" if origin.lan else "internet")
         # A single file from this device replaces any group it was still giving us.
         self._drop_groups(origin)
 
@@ -1931,7 +1931,7 @@ class SyncState:
     def _skip_over_limit(self, origin: SecureChannel, sha: str, name: str, size: int):
         origin.send_json(T_SKIP, {"sha256": sha, "reason": f"{size} bytes > {origin.limit} ({'lan' if origin.lan else 'internet'} link)"})
         log.info("offer from %s: %s (%d bytes) skipped, over the %s limit and no relay can take it",
-                 origin.device, name, size, "lan" if origin.lan else "internet")
+                 origin.name, name, size, "lan" if origin.lan else "internet")
         self._relay_failed(sha)
 
     # -- a peer offers a group of files --
@@ -1967,7 +1967,7 @@ class SyncState:
             origin.send_json(T_SKIP, {"sha256": sha, "reason": f"group of {total} bytes > {origin.limit} ({'lan' if origin.lan else 'internet'} link)"})
             if index == 0:
                 log.info("group from %s: %d files, %d bytes, skipped, over the %s limit and no relay can"
-                         " take it", origin.device, count, total, "lan" if origin.lan else "internet")
+                         " take it", origin.name, count, total, "lan" if origin.lan else "internet")
             return
         with self.lock:
             g = self.groups.get(bid)
@@ -1978,7 +1978,7 @@ class SyncState:
                 g = GroupRx(bid, count, total, hdr, origin)
                 self.groups[bid] = g
                 if total > origin.limit:
-                    log.info("group from %s: %d files, %d bytes, over the %s limit, %s", origin.device,
+                    log.info("group from %s: %d files, %d bytes, over the %s limit, %s", origin.name,
                              count, total, "lan" if origin.lan else "internet",
                              "which its sender lifted" if waived else "so through a relay")
             elif g.origin not in self.clients:
@@ -2080,9 +2080,9 @@ class SyncState:
                 self.last_set_paths = tuple(m.path for m in members)
         if stale:
             log.info("remote(%s) clip %s is older than the current clip; kept, not applied",
-                     origin.device, item)
+                     origin.name, item)
             return
-        log.info("applied remote(%s) clip locally (%s%s)", origin.device, item,
+        log.info("applied remote(%s) clip locally (%s%s)", origin.name, item,
                  ", forwarded" if g.forwarded else "")
         if not self.write_clipboard(clipboard_set_files, [m.path for m in members], members[0].mime):
             log.warning("failed to set clipboard")
@@ -2105,7 +2105,7 @@ class SyncState:
         # a new offer from this device supersedes anything it was still sending us
         for other, pt in list(self.cache.partials.items()):
             if other != sha and pt.origin is origin and pt.streams > 0:
-                self.abort(other, f"{origin.device} offered something newer", notify=[origin])
+                self.abort(other, f"{origin.name} offered something newer", notify=[origin])
         self.clear_abort(sha)
         pt = self.cache.partials.get(sha)
         if pt is None or pt.finalized:
@@ -2128,10 +2128,10 @@ class SyncState:
         if not missing:
             self._finalize(pt, origin)
             origin.send_json(T_HAVE, {"sha256": sha})
-            log.info("offer from %s: %s already complete on disk", origin.device, name)
+            log.info("offer from %s: %s already complete on disk", origin.name, name)
             return
         origin.send_json(T_WANT, {"sha256": sha, "ranges": missing})
-        log.info("offer from %s: %s (%d bytes), want %s", origin.device, name, size,
+        log.info("offer from %s: %s (%d bytes), want %s", origin.name, name, size,
                  "all" if len(pt.have) == 0 else f"{sum(b - a for a, b in missing)}/{pt.n} chunks (resume)")
         # Only one end opens the data connections. When it is this one, the WANT above is not the
         # whole of our part: nothing else will happen until we go and pull the bytes.
@@ -2150,18 +2150,18 @@ class SyncState:
             # store-and-forward and doubling the end-to-end time for every relayed file.
             pt = self.cache.partials.get(sha)
             if not (pt is not None and sha in self.relay_accepted):
-                log.warning("%s wants %s but it is not in the cache any more", origin.device, sha[:12])
+                log.warning("%s wants %s but it is not in the cache any more", origin.name, sha[:12])
                 origin.send_json(T_ABORT, {"sha256": sha, "reason": "not available any more"})
                 return
         self.clear_abort(sha, origin.session or "")
         if not origin.drives_transfer():
             # The other end opens the streams on this link: it will PULL, and serve_pull answers.
-            log.info("%s wants %s: waiting for its data connections", origin.device, sha[:12])
+            log.info("%s wants %s: waiting for its data connections", origin.name, sha[:12])
             return
         if path is None:
             # We drive, but the bytes are not all here yet. There is nothing to push; the waiter
             # will be offered the file again by offer_to_waiters when it completes.
-            log.info("%s wants %s: still receiving it ourselves", origin.device, sha[:12])
+            log.info("%s wants %s: still receiving it ourselves", origin.name, sha[:12])
             return
         ranges = hdr.get("ranges") or [[0, nchunks(os.path.getsize(path))]]
         self.start_push(origin, sha, path, ranges)
@@ -2232,7 +2232,7 @@ class SyncState:
         if busy or pt.complete():
             return
         log.info("%s opened a data connection for %s and closed it before the first chunk; re-asking",
-                 ch.device, sha[:12])
+                 ch.name, sha[:12])
         pt.keep()
         self._schedule_reask(pt)
 
@@ -2260,7 +2260,7 @@ class SyncState:
         try:
             path = pt.finalize()
         except ValueError as e:
-            log.warning("transfer from %s rejected: %s", ch.device, e)
+            log.warning("transfer from %s rejected: %s", ch.name, e)
             self.cache.partials.pop(pt.sha, None)
             self._relay_failed(pt.sha)
             return
@@ -2292,7 +2292,7 @@ class SyncState:
         try:
             ch.send_json(T_HAVE, {"sha256": sha})
         except Exception as e:
-            log.info("receipt for %s to %s failed: %s", sha[:12], ch.device, e)
+            log.info("receipt for %s to %s failed: %s", sha[:12], ch.name, e)
 
     def _reask(self, pt: Partial):
         # Released first thing, so a stream that ends while this one is deciding can arm the next
@@ -2309,7 +2309,7 @@ class SyncState:
         if alive and pt.retries < WANT_RETRIES:
             pt.retries += 1
             missing = pt.missing()
-            log.info("%s incomplete (%s), asking %s again for %d chunk(s)", pt.name, pt, origin.device,
+            log.info("%s incomplete (%s), asking %s again for %d chunk(s)", pt.name, pt, origin.name,
                      sum(b - a for a, b in missing))
             try:
                 origin.send_json(T_WANT, {"sha256": pt.sha, "ranges": missing})
@@ -2347,7 +2347,7 @@ class SyncState:
                 ch.send(T_CHUNK, struct.pack(">I", idx) + f.read(CHUNK))
                 sent += 1
         ch.send_json(T_END, {"sha256": sha})
-        log.info("streamed %d chunk(s) of %s to %s", sent, os.path.basename(path), ch.device)
+        log.info("streamed %d chunk(s) of %s to %s", sent, os.path.basename(path), ch.name)
 
     # -- data connections this end opens (the other half of drives_transfer) --
     def _data_connect(self, control: SecureChannel, sha: str) -> SecureChannel:
@@ -2383,8 +2383,8 @@ class SyncState:
         # what the accepter needs to route it: who we are, and which file this stream is for. The
         # session names the link it belongs to, which the accepter checks against the identity this
         # handshake proved.
-        ch.send_json(T_HELLO, {"v": PROTOCOL_VERSION, "session": session_id(), "id": device_id(),
-                               "device": node_name(), "role": "data", "sha256": sha})
+        ch.send_json(T_HELLO, {"v": PROTOCOL_VERSION, "session": session_id(), "device": device(),
+                               "name": node_name(), "role": "data", "sha256": sha})
         return ch
 
     @staticmethod
@@ -2411,7 +2411,7 @@ class SyncState:
                     break
                 stripes = self._stripes(idxs)
                 log.info("pulling %s from %s: %d chunk(s) over %d connection(s)", pt.name,
-                         control.device, len(idxs), len(stripes))
+                         control.name, len(idxs), len(stripes))
                 threads = []
                 for mine in stripes:
                     t = threading.Thread(target=self._pull_worker, args=(control, pt, mine),
@@ -2482,7 +2482,7 @@ class SyncState:
                     return
                 elif typ == T_ABORT:
                     reason = json.loads(payload.decode("utf-8")).get("reason", "")
-                    log.info("%s aborted the transfer: %s", control.device, reason)
+                    log.info("%s aborted the transfer: %s", control.name, reason)
                     return
                 elif typ == T_PING:
                     ch.send(T_PONG)
@@ -2508,7 +2508,7 @@ class SyncState:
         """Send the chunks a peer asked for over data connections we open."""
         with self.lock:
             if sha in self.pushing:
-                log.info("%s wants %s: already sending it", control.device, sha[:12])
+                log.info("%s wants %s: already sending it", control.name, sha[:12])
                 return
             self.pushing.add(sha)
         t = threading.Thread(target=self._push_transfer, args=(control, sha, path, ranges),
@@ -2523,7 +2523,7 @@ class SyncState:
                 return
             stripes = self._stripes(idxs)
             log.info("pushing %s to %s: %d chunk(s) over %d connection(s)",
-                     os.path.basename(path), control.device, len(idxs), len(stripes))
+                     os.path.basename(path), control.name, len(idxs), len(stripes))
             threads = []
             for mine in stripes:
                 t = threading.Thread(target=self._push_worker, args=(control, sha, path, mine),
@@ -2600,7 +2600,7 @@ class SyncState:
             self.latest_item = item
             others = [c for c in self.clients if c is not origin]
 
-        log.info("applied remote(%s) clip locally (%s%s)", origin.device, item,
+        log.info("applied remote(%s) clip locally (%s%s)", origin.name, item,
                  ", forwarded" if forwarded else "")
         if not self.write_clipboard(clipboard_set_text, item.text):
             log.warning("failed to set clipboard")
@@ -2618,7 +2618,7 @@ class SyncState:
                 self.announce(item, forward_targets, ts=norm_ts, from_session=remote_from,
                               forwarded=True, extra_to=to_set)
                 for c in forward_targets:
-                    log.info("forwarded clip to %s", c.device)
+                    log.info("forwarded clip to %s", c.name)
 
     def _newer_locked(self, norm_ts: int, from_session: str) -> bool:
         """Whether a received clip, at `norm_ts` in this node's clock and made by `from_session`, is
@@ -2659,9 +2659,9 @@ class SyncState:
                 others = [c for c in self.clients if c is not origin]
         if stale:
             log.info("remote(%s) clip %s is older than the current clip; kept, not applied",
-                     origin.device, item)
+                     origin.name, item)
             return
-        log.info("applied remote(%s) clip locally (%s%s)", origin.device, item,
+        log.info("applied remote(%s) clip locally (%s%s)", origin.name, item,
                  ", forwarded" if forwarded else "")
         with self.lock:
             self.last_set_paths = (item.path,)
@@ -2871,7 +2871,7 @@ class SyncState:
         # mind, so the asker must skip us at once rather than retrying.
         if self.cfg.relay_opt_out:
             origin.send_json(T_RELAY_NO, {"sha256": sha, "reason": "refused"})
-            log.info("relay: declined %s from %s (opted out)", sha[:12], origin.device)
+            log.info("relay: declined %s from %s (opted out)", sha[:12], origin.name)
             return
         # Over what our link to the originator or to the asker takes: say so now. The asker's walk is
         # driven by our answer, and without one it has nothing to go on but the timeout, per
@@ -2883,13 +2883,13 @@ class SyncState:
             src_ch = self.by_peer.get(src) if src else None
         if src and src_ch is None:
             origin.send_json(T_RELAY_NO, {"sha256": sha, "reason": "refused"})
-            log.info("relay: declined %s from %s (no link to its origin)", sha[:12], origin.device)
+            log.info("relay: declined %s from %s (no link to its origin)", sha[:12], origin.name)
             return
         cap = min(origin.limit, src_ch.limit) if src_ch is not None else origin.limit
         if size >= 0 and size > cap and not waived:
             origin.send_json(T_RELAY_NO, {"sha256": sha, "reason": "refused"})
             log.info("relay: declined %s from %s (%d bytes > %d on the links it needs)", sha[:12],
-                     origin.device, size, cap)
+                     origin.name, size, cap)
             return
         # PC is on mains, so there is no low-battery refusal.
         # A node that is itself waiting declines with `busy`, and that is what caps the depth at one
@@ -2899,7 +2899,7 @@ class SyncState:
         # different moments and the node answering `busy` may be about to become the new relay.
         if sha in self.relay_waits:
             origin.send_json(T_RELAY_NO, {"sha256": sha, "reason": "busy"})
-            log.info("relay: declined %s from %s (busy)", sha[:12], origin.device)
+            log.info("relay: declined %s from %s (busy)", sha[:12], origin.name)
             return
         # Accept.
         origin.send_json(T_RELAY_OK, {"sha256": sha})
@@ -2907,7 +2907,7 @@ class SyncState:
             self.relay_accepted.setdefault(sha, set()).add(origin)
             if waived:
                 self.relay_waived.add(sha)
-        log.info("relay: accepted %s for %s", sha[:12], origin.device)
+        log.info("relay: accepted %s for %s", sha[:12], origin.name)
         # If we already have the file, offer immediately.
         if self.cache.get(sha) is not None:
             self.offer_to_waiters(sha)
@@ -2940,7 +2940,7 @@ class SyncState:
         if rw is None or not origin.session or origin.session != self._current_relay_for(rw):
             return
         if reason == "aborted":
-            self._end_relay_wait(rw, f"{origin.device}: its source called it off")
+            self._end_relay_wait(rw, f"{origin.name}: its source called it off")
             return
         log.info("relay: %s declined %s: %s", short_id(origin.session), sha[:12], reason)
         # A busy relay may be about to take the file on, which is worth one retry; that is a
@@ -3014,9 +3014,9 @@ class SyncState:
                 # asked for it must not pass it along again. Matches RelayCoordinator.offerToWaiters.
                 ch.send_json(T_OFFER, self.header(item, forwarded=True, seq=seq, ts=ts,
                                                   from_session=from_session, to=[ch.session], limit_waived=waived))
-                log.info("relay: offered %s to waiter %s", item.name, ch.device)
+                log.info("relay: offered %s to waiter %s", item.name, ch.name)
             except Exception as e:
-                log.warning("relay: offer to %s failed: %s", ch.device, e)
+                log.warning("relay: offer to %s failed: %s", ch.name, e)
 
     def early_offer_to_waiters(self, sha: str, pt: Partial):
         """Send OFFER to waiters on the first chunk, so they can start pulling while we are still
@@ -3045,9 +3045,9 @@ class SyncState:
                                        "mime": pt.mime, "size": pt.size, "sha256": pt.sha,
                                        "forwarded": True, "from": pt.origin_session or session_id(),
                                        "to": [ch.session], **({"limit_waived": True} if waived else {})})
-                log.info("relay: early offer %s to waiter %s (streaming)", pt.name, ch.device)
+                log.info("relay: early offer %s to waiter %s (streaming)", pt.name, ch.name)
             except Exception as e:
-                log.warning("relay: early offer to %s failed: %s", ch.device, e)
+                log.warning("relay: early offer to %s failed: %s", ch.name, e)
 
     def serve_relay_pull(self, sha: str, ranges, ch: SecureChannel, pt: Partial):
         """Forward chunks from an in-progress Partial as they arrive.
@@ -3087,7 +3087,7 @@ class SyncState:
             ch.send(T_CHUNK, struct.pack(">I", idx) + data)
             sent += 1
         ch.send_json(T_END, {"sha256": sha})
-        log.info("relay: streamed %d chunk(s) of %s to %s", sent, sha[:12], ch.device)
+        log.info("relay: streamed %d chunk(s) of %s to %s", sent, sha[:12], ch.name)
 
 
 def parse_clip(payload: bytes, cfg: Cfg):
@@ -3170,16 +3170,16 @@ def send_peers(ch: SecureChannel, state: SyncState):
                 # `lan` and `limit` describe our link to that peer, which is what lets the receiver of
                 # this roster tell whether we could fetch a file for it, and how large.
                 entries.append({
-                    "session": c.session, "id": c.device_id, "name": c.device,
+                    "session": c.session, "device": c.device, "name": c.name,
                     "type": c.node_type, "persistent": c.persistent,
                     "battery": c.battery, "lan": c.lan, "limit": c.limit,
                 })
     try:
         ch.send_json(T_PEERS, {"peers": entries})
         names = ", ".join(e.get("name", "?") for e in entries) if entries else "(empty)"
-        log.info("sent roster to %s: %d peer(s) [%s]", ch.device, len(entries), names)
+        log.info("sent roster to %s: %d peer(s) [%s]", ch.name, len(entries), names)
     except Exception as e:
-        log.info("could not send peers to %s: %s", ch.device, e)
+        log.info("could not send peers to %s: %s", ch.name, e)
 
 
 def broadcast_peers(state: SyncState):
@@ -3205,7 +3205,7 @@ def on_peers(ch: SecureChannel, msg: dict, state: SyncState):
     with state.lock:
         state.indirect[ch.session] = entries
     names = ", ".join(e.get("name", "?") for e in entries) if entries else "(none)"
-    log.info("roster from %s: %d peer(s) [%s]", ch.device, len(entries), names)
+    log.info("roster from %s: %d peer(s) [%s]", ch.name, len(entries), names)
 
 
 def on_keys(ch: SecureChannel, msg: dict, state: SyncState):
@@ -3219,10 +3219,10 @@ def on_keys(ch: SecureChannel, msg: dict, state: SyncState):
     # inbound connection builds its candidate key list from the ring, and one unparsable entry
     # makes all of them fail. Refusing the frame is cheap; recovering from the file is not.
     if check_psk(their_psk) is not None:
-        log.warning("keys: %s sent a malformed psk, ignored", ch.device)
+        log.warning("keys: %s sent a malformed psk, ignored", ch.name)
         return
     if their_next and check_psk(their_next) is not None:
-        log.warning("keys: %s sent a malformed next key, ignored", ch.device)
+        log.warning("keys: %s sent a malformed next key, ignored", ch.name)
         return
     with state.keys_lock:
         before = state.schedule
@@ -3235,7 +3235,7 @@ def on_keys(ch: SecureChannel, msg: dict, state: SyncState):
         matched = (ch.matched_secret or b"").hex()
         trusted = bool(matched) and (matched == before.psk or (before.next and matched == before.next))
         if not trusted and before.would_adopt(their_psk):
-            log.warning("keys: %s authenticated with a retired key; not adopting its psk", ch.device)
+            log.warning("keys: %s authenticated with a retired key; not adopting its psk", ch.name)
         after = before.reconcile(their_psk, their_next, now, trusted)
         # Compared field by field rather than with `!=`: Schedule equality deliberately ignores
         # `agreed_at`, and the first agreement (0 to non-zero, which moves phase() from stranded to
@@ -3246,7 +3246,7 @@ def on_keys(ch: SecureChannel, msg: dict, state: SyncState):
                    or after.since != before.since or after.retire_at != before.retire_at
                    or (before.agreed_at == 0 and after.agreed_at != 0))
         if changed:
-            log.info("key schedule reconciled with %s: psk=%s%s", ch.device,
+            log.info("key schedule reconciled with %s: psk=%s%s", ch.name,
                      short_key(after.psk),
                      ("" if not after.next else " next=" + short_key(after.next)))
             state.persist_schedule(after)
@@ -3269,7 +3269,7 @@ def serve(ch: SecureChannel, cfg: Cfg, state: SyncState):
         typ, payload = ch.recv()
         if typ == T_BYE:
             reason = str(json.loads(payload.decode("utf-8")).get("reason", "")) or "no reason given"
-            log.info("%s said goodbye: %s", ch.device, reason)
+            log.info("%s said goodbye: %s", ch.name, reason)
             return reason
         if typ == T_PING:
             ping = json.loads(payload.decode("utf-8")) if payload else {}
@@ -3292,10 +3292,10 @@ def serve(ch: SecureChannel, cfg: Cfg, state: SyncState):
         elif typ == T_WANT:
             state.on_want(json.loads(payload.decode("utf-8")), ch)
         elif typ == T_HAVE:
-            log.info("%s already has %s", ch.device, json.loads(payload.decode("utf-8")).get("sha256", "")[:12])
+            log.info("%s already has %s", ch.name, json.loads(payload.decode("utf-8")).get("sha256", "")[:12])
         elif typ == T_SKIP:
             m = json.loads(payload.decode("utf-8"))
-            log.info("%s skipped %s: %s", ch.device, m.get("sha256", "")[:12], m.get("reason", ""))
+            log.info("%s skipped %s: %s", ch.name, m.get("sha256", "")[:12], m.get("reason", ""))
         elif typ == T_ABORT:
             m = json.loads(payload.decode("utf-8"))
             state.on_abort(str(m.get("sha256", "")), str(m.get("reason", "")), ch)
@@ -3386,11 +3386,11 @@ def client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
         if refusal is not None:
             # Announced, not just dropped: the peer dialled us, and a silent close is the thing its
             # redial logic cannot tell from a network fault.
-            log.info("client %s (%s) refused: %s", addr[0], ch.device, refusal)
+            log.info("client %s (%s) refused: %s", addr[0], ch.name, refusal)
             ch.bye(refusal)
             return
-        log.info("client %s connected (%s %s, id %s, %s link, file limit %d MB), %d online", addr[0],
-                 ch.device, short_id(ch.session), short_id(ch.device_id), "lan" if ch.lan else "internet",
+        log.info("client %s connected (%s, session %s, device %s, %s link, file limit %d MB), %d online", addr[0],
+                 ch.name, short_id(ch.session), short_id(ch.device), "lan" if ch.lan else "internet",
                  ch.limit // (1024 * 1024), state.online())
         send_keys(ch, state)
         broadcast_peers(state)
@@ -3402,7 +3402,7 @@ def client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
         # way to find out it had said so.
         state.note_bye(ch, serve(ch, cfg, state))
     except Exception as e:
-        log.info("client %s (%s) dropped: %s", addr[0], ch.device if ch else "?", e)
+        log.info("client %s (%s) dropped: %s", addr[0], ch.name if ch else "?", e)
     finally:
         if ch:
             state.unregister(ch)
@@ -3483,7 +3483,7 @@ def data_thread(ch: SecureChannel, hello: dict, state: SyncState):
                 log.warning("data connection: unexpected frame %d", typ)
     except Exception as e:
         if not clean:
-            log.info("data connection from %s (%s) dropped: %s", ch.device, sha[:12], e)
+            log.info("data connection from %s (%s) dropped: %s", ch.name, sha[:12], e)
     finally:
         if fh is not None:
             try:
@@ -3706,13 +3706,13 @@ def dial_thread(peer: str, cfg: Cfg, state: SyncState):
             if refusal is not None:
                 # This name reaches a peer another route already holds. Say so and defer below,
                 # rather than connecting and handshaking every back-off interval to re-learn it.
-                log.info("%s is %s [%s] by another name, closing this link", peer, ch.device,
+                log.info("%s is %s [%s] by another name, closing this link", peer, ch.name,
                          short_id(ch.session))
                 ch.bye(refusal)
                 defer = ch.session
             else:
-                log.info("dialled %s (%s %s, id %s, %s link, file limit %d MB), %d online", peer,
-                         ch.device, short_id(ch.session), short_id(ch.device_id),
+                log.info("dialled %s (%s, session %s, device %s, %s link, file limit %d MB), %d online", peer,
+                         ch.name, short_id(ch.session), short_id(ch.device),
                          "lan" if ch.lan else "internet", ch.limit // (1024 * 1024), state.online())
                 backoff = DIAL_RETRY_MIN
                 send_keys(ch, state)
@@ -4136,8 +4136,8 @@ def main():
     # First line of every run. The session is per-process (see clipsync_node), so this is what ties
     # every later "client <session> connected" in this file to the run it belongs to. Reading the
     # identity here makes the key on first start, before anything dials or listens.
-    log.info("ClipSync %s, session %s, id %s (protocol %d)", node_name(), short_id(session_id()),
-             device_id(), PROTOCOL_VERSION)
+    log.info("ClipSync %s, session %s, device %s (protocol %d)", node_name(), short_id(session_id()),
+             device(), PROTOCOL_VERSION)
 
     # A key with no recorded start date is 55 years old by arithmetic and zero seconds old by
     # intent, and schedule_from_raw resolves that to "now" in memory only, so every restart would

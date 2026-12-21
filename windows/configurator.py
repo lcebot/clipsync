@@ -1252,7 +1252,7 @@ class App:
         shared = str(answer.get("port", "")).strip()
         if shared and cfgmod.check_port(shared) is None:
             patch["port"] = int(shared)
-        self._adopt_key(patch, t("pair_join_done", answer.get("device", name)))
+        self._adopt_key(patch, t("pair_join_done", answer.get("name", name)))
 
     def _adopt_key(self, patch: dict, done_text) -> bool:
         """
@@ -1410,14 +1410,14 @@ class App:
 
         # Callbacks arrive on the provider's own thread; `after(0, ...)` hands them to tk, which has
         # exactly one and does not forgive being touched from another.
-        def gave(device):
-            state["given"].append(device)
+        def gave(name):
+            state["given"].append(name)
             given.config(text="\n".join(t("pair_offer_gave", d) for d in state["given"]))
 
-        def paired(device, _type):
-            win.after(0, lambda: gave(device))
+        def paired(name, _type):
+            win.after(0, lambda: gave(name))
 
-        def ask(device, kind):
+        def ask(name, kind):
             """Runs on the provider's thread; the question needs tk's, so it is posted there and
             this waits for the answer, which is a refusal if nobody gives one in time."""
             answer = {"ok": False}
@@ -1425,8 +1425,8 @@ class App:
 
             def prompt():
                 try:
-                    answer["ok"] = self._confirm(win, t("pair_ask_give_title", device),
-                                                 t("pair_ask_detail", device, kind),
+                    answer["ok"] = self._confirm(win, t("pair_ask_give_title", name),
+                                                 t("pair_ask_detail", name, kind),
                                                  t("pair_ask_yes"), t("pair_ask_refuse"),
                                                  timeout=clipsync_pair.ASK_TIMEOUT)
                 finally:
@@ -1483,13 +1483,13 @@ class App:
         # port typed here and not applied is one nothing serves and the firewall has not opened.
         saved = self._saved_port()
         base = saved if saved is not None and cfgmod.check_port(str(saved)) is None else cfgmod.DEFAULTS["port"]
-        device = socket.gethostname().split(".")[0]
+        own_name = socket.gethostname().split(".")[0]
 
         def open_window():
             # Off tk's thread: the key derivation, the port search and the mDNS name probe take about
             # a second between them, which would hold the dialog frozen on its "opening" line.
             try:
-                p = clipsync_pair.Provider(psk, base, device, ask, paired, closed)
+                p = clipsync_pair.Provider(psk, base, own_name, ask, paired, closed)
             except Exception as e:                  # noqa: BLE001 - the message is the user's to read
                 post(lambda err=e: failed(err))
                 return

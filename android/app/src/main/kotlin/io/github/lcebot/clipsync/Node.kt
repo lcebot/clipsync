@@ -13,9 +13,9 @@ import java.nio.file.FileAlreadyExistsException
 import java.util.UUID
 
 /**
- * This device on the network: a session, a device id, a type, and what it can promise about
+ * This device on the network: a session, a device, a type, and what it can promise about
  * staying connected. Every one of these is declared in HELLO and believed by peers; none of them is
- * inferred from an address or a name, and the device id is also proved by the handshake.
+ * inferred from an address or a name, and the `device` is also proved by the handshake.
  *
  * **The session is generated once per process and never stored.** It identifies a run, not an
  * installation, and every use of it is within one run: link dedup, the self-connection guard, the
@@ -33,11 +33,11 @@ import java.util.UUID
  * read timeout it holds a live link and a stale one and cannot collapse them by session. That is
  * bounded, self-healing, and costs duplicate delivery rather than lost delivery.
  *
- * **The device id is the installation's**: the [Noise.fingerprint] of an X25519 identity key that
+ * **The `device` is the installation's**: the [Noise.fingerprint] of an X25519 identity key that
  * is made on first need, kept in `filesDir/identity.key`, and never sent anywhere. The handshake
  * proves it, so it cannot be claimed without the key, which is what the trust list
  * ([TrustList]) keys on. It is deliberately not the session: a copied identity file (a restored
- * backup, say) makes two devices share one id, and that must not break dedup or relay choice.
+ * backup, say) makes two devices share one `device`, and that must not break dedup or relay choice.
  */
 object Node {
     /**
@@ -51,10 +51,10 @@ object Node {
         return SESSION
     }
 
-    /** This installation's identity key pair and the device id it gives. */
+    /** This installation's identity key pair and the `device` it gives. */
     internal class Identity(val privateKey: ByteArray) {
         val publicKey: ByteArray = Noise.publicKey(privateKey)
-        val id: String = Noise.fingerprint(publicKey)
+        val device: String = Noise.fingerprint(publicKey)
     }
 
     internal const val IDENTITY_FILE = "identity.key"
@@ -67,7 +67,7 @@ object Node {
      *
      * The sync service loads it as it starts. The UI process reads it only to pair, because pairing
      * runs there and its handshake has to prove the same identity the links do; for display the UI
-     * learns the device id from the published status. So two processes can reach the first
+     * learns the `device` from the published status. So two processes can reach the first
      * creation together, and [loadIdentity] makes the first creator win.
      */
     internal fun identity(ctx: Context): Identity {
@@ -80,9 +80,9 @@ object Node {
         }
     }
 
-    /** This device's id. Only after [identity] has run in this process, as the service does first. */
-    internal fun deviceId(): String {
-        return (identity ?: throw IllegalStateException("identity not loaded")).id
+    /** This installation's `device`. Only after [identity] has run in this process, as the service does first. */
+    internal fun device(): String {
+        return (identity ?: throw IllegalStateException("identity not loaded")).device
     }
 
     /**
@@ -126,7 +126,7 @@ object Node {
                             " makes another key")
                 }
                 val made = Identity(fresh)
-                Logger.i("identity: made a new identity key, device " + shortId(made.id))
+                Logger.i("identity: made a new identity key, device " + shortId(made.device))
                 return made
             } finally {
                 lock.release()
@@ -156,7 +156,7 @@ object Node {
     }
 
     /**
-     * The first 8 characters of a session or a device id, which is what logs and the peer list show
+     * The first 8 characters of a session or a `device`, which is what logs and the peer list show
      * beside the friendly name.
      */
     fun shortId(id: String?): String {

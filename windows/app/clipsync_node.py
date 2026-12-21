@@ -1,5 +1,5 @@
 """
-ClipSync - this PC's identity on the network: a session, a device id, a type, and what it can
+ClipSync - this PC's identity on the network: a session, a device, a type, and what it can
 promise about staying connected.
 
 **Two names, for two different questions.**
@@ -10,16 +10,16 @@ the self-connection guard, and it is shown as its first 8 characters in logs bes
 name. Every one of those uses compares sessions that arrived in a HELLO on a connection that is open
 right now; nothing compares a session against one from last week.
 
-The *device id* is the fingerprint of this installation's identity key (clipsync_noise.fingerprint),
-declared in HELLO as `id`. It is what the trust list records and what a person can be shown, and it
-cannot be claimed without the private key: every handshake proves the key, and a HELLO whose `id`
+The *device* is the fingerprint of this installation's identity key (clipsync_noise.fingerprint),
+declared in HELLO as `device`. It is what the trust list records and what a person can be shown, and it
+cannot be claimed without the private key: every handshake proves the key, and a HELLO whose `device`
 is not the fingerprint of the key its handshake proved is refused.
 
 They are kept apart on purpose. A stored value used as a session would need atomic writes, an
 installer that knows not to touch it, and would invite a collision: a copied or hand-edited file
 makes two nodes share it, and two nodes sharing a session break dedup and relay selection in ways
 that are very hard to trace back to their cause. Moving the data folder to a new PC copies the
-identity key, which is harmless for a device id (the trust list then knows the new PC by the old
+identity key, which is harmless for `device` (the trust list then knows the new PC by the old
 one's name) and would be exactly that collision for a session. A fresh UUID per start cannot
 collide at all.
 
@@ -96,7 +96,7 @@ def _read_identity(path: str):
     except ValueError as e:
         # Only a file that cannot be a key is replaced. Any other OSError (a denied read, a locked
         # file) goes up: replacing a key that is there but unreadable would silently give this
-        # device a new id.
+        # PC a new `device`.
         log.warning("identity: %s does not hold a key (%s); making a new identity key", path, e)
         return b""
     if len(key) != 32:
@@ -134,8 +134,8 @@ def _load_identity(path: str) -> bytes:
     return _read_identity(path) or key
 
 
-def device_id() -> str:
-    """This installation's device id: the fingerprint of its identity public key."""
+def device() -> str:
+    """This installation's `device`: the fingerprint of its identity public key."""
     return fingerprint(public_key(identity()))
 
 
@@ -144,7 +144,7 @@ def declaration(cfg=None) -> dict:
     The fields a node puts in HELLO beside `v`.
 
     Between them they are everything the other end cannot work out for itself: `session` (which run
-    of which node this is), `id` (which device, as the handshake proved), `device` (what to call it),
+    of which node this is), `device` (which installation, as the handshake proved), `name` (what to call it),
     `type` and `persistent` (where it sits in the relay priority order), `battery` (its power
     source, which is passed on in rosters but ranks nothing), `port` and `data_out` (how to move a
     file's bytes to it), and the two file limits.
@@ -178,10 +178,8 @@ def declaration(cfg=None) -> dict:
     """
     return {
         "session": SESSION_ID,
-        "id": device_id(),
-        # `device` and not a new `name`: the friendly name already has a field, and two fields
-        # meaning one thing is how they end up disagreeing.
-        "device": node_name(),
+        "device": device(),
+        "name": node_name(),
         "type": "pc",
         "persistent": not (cfg is not None and cfg.relay_opt_out),
         "battery": "mains",

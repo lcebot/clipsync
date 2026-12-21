@@ -44,7 +44,7 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
          * **May fire more than once**, because a handover does not end the window (the table's
          * Window row).
          */
-        fun onPaired(device: String?, type: String?)
+        fun onPaired(name: String?, type: String?)
 
         /**
          * A caller proved it knows the code. May it have the key?
@@ -64,7 +64,7 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
          *         [PairProvider.ASK_TIMEOUT_MS]), is a refusal, which the table's Counted row does
          *         not count.
          */
-        fun onAskUser(device: String?, type: String?): Boolean
+        fun onAskUser(name: String?, type: String?): Boolean
 
         /**
          * The window is over, whether or not anyone joined.
@@ -275,11 +275,11 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
                 JSONObject()
                     .put("psk", pskHex)
                     .put("port", port)
-                    .put("device", Node.name())
+                    .put("name", Node.name())
                     .put("type", Node.type(ctx)),
             )
             Logger.i("pairing: key given to " + c.peerLabel + " (" + c.peerType + "), device " +
-                Node.shortId(c.peerDeviceId))
+                Node.shortId(c.peerDevice))
             listener.onPaired(c.peerLabel, c.peerType)
             return Outcome.PAIRED
         } catch (ignored: Connection.Unauthenticated) {

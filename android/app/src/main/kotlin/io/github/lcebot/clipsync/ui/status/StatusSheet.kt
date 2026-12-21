@@ -144,7 +144,7 @@ private sealed interface SheetRow {
 }
 
 /**
- * A labelled value. [mono] for values that are codes rather than words, an id, an address or a
+ * A labelled value. [mono] for values that are codes rather than words, a device id, an address or a
  * device type as the device reports it, so the value column reads as one kind of text.
  */
 @Immutable
@@ -164,11 +164,11 @@ private fun rowsFor(s: StatusUi): List<SheetRow> {
             group = "h:self",
             name = name,
             fields = listOf(
-                idField(me.id),
+                deviceField(me.device),
                 sessionField(me.session),
                 Field(R.string.field_type, me.type.orUnknown(), mono = true),
             ),
-            copy = listOf(name, me.id.orEmpty(), me.session.orEmpty()).joinToString("\n"),
+            copy = listOf(name, me.device.orEmpty(), me.session.orEmpty()).joinToString("\n"),
         )
     }
     if (s.relayCount > 0) rows += SheetRow.Header("h:relay", R.string.sheet_relaying)
@@ -185,12 +185,12 @@ private fun rowsFor(s: StatusUi): List<SheetRow> {
                 group = key,
                 name = name,
                 fields = listOf(
-                    idField(p.id),
+                    deviceField(p.device),
                     sessionField(p.session),
                     Field(R.string.field_type, p.type.orUnknown(), mono = true),
                     Field(R.string.field_address, address, mono = true),
                 ),
-                copy = listOf(name, p.id.orEmpty(), p.session.orEmpty(), address).joinToString("\n"),
+                copy = listOf(name, p.device.orEmpty(), p.session.orEmpty(), address).joinToString("\n"),
             )
         }
     }
@@ -206,12 +206,12 @@ private fun rowsFor(s: StatusUi): List<SheetRow> {
                 group = "h:indirect",
                 name = name,
                 fields = listOf(
-                    idField(ip.id),
+                    deviceField(ip.device),
                     sessionField(ip.session),
                     Field(R.string.field_type, ip.type.orUnknown(), mono = true),
                     Field(R.string.field_via, ip.via.orUnknown()),
                 ),
-                copy = listOf(name, ip.id.orEmpty(), ip.session.orEmpty()).joinToString("\n"),
+                copy = listOf(name, ip.device.orEmpty(), ip.session.orEmpty()).joinToString("\n"),
             )
         }
     }
@@ -234,7 +234,8 @@ private fun rowsFor(s: StatusUi): List<SheetRow> {
 }
 
 /** A device id is shown by its first 8 digits, like a session; a copied row carries it whole. */
-private fun idField(id: String?) = Field(R.string.field_id, id?.let { Node.shortId(it) }.orUnknown(), mono = true)
+private fun deviceField(device: String?) =
+    Field(R.string.field_device, device?.let { Node.shortId(it) }.orUnknown(), mono = true)
 
 private fun sessionField(session: String?) =
     Field(R.string.field_session, session?.let { Node.shortId(it) }.orUnknown(), mono = true)
@@ -264,7 +265,7 @@ private fun shaped(rows: List<SheetRow>): List<SheetRow> {
 }
 
 /**
- * Keys come from what devices report about themselves, which can repeat (a missing id, one device
+ * Keys come from what devices report about themselves, which can repeat (a missing session, one device
  * reached two ways); a repeated key crashes a lazy list. Later repeats get a suffix, so the first
  * keeps its identity and animation.
  */

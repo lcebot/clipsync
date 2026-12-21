@@ -10,7 +10,7 @@ holding them was handed them by this network, and a link on either adds the devi
 list.
 
 Stored per key, under a key id (`sha256(b"clipsync key id" + key)[:16]` in hex) so the file holds no
-key material and needs no protection. At most MAX_IDS devices per key, the least recently recorded
+key material and needs no protection. At most MAX_DEVICES devices per key, the least recently recorded
 going first. A key's list goes when the key leaves the schedule.
 
 The service is the only writer: it reads the file once and writes it whole, through a temporary
@@ -30,7 +30,7 @@ from clipsync_noise import fingerprint
 
 log = logging.getLogger("clipsync")
 
-MAX_IDS = 32
+MAX_DEVICES = 32
 
 
 def key_id(key: bytes) -> str:
@@ -41,7 +41,7 @@ class TrustList:
     def __init__(self, path: str):
         self.path = path
         self._lock = threading.Lock()
-        self._keys = self._read()    # key id: device ids, least recently recorded first
+        self._keys = self._read()    # key id: devices, least recently recorded first
 
     # -- the file --
     def _read(self) -> dict:
@@ -51,7 +51,7 @@ class TrustList:
             keys = raw.get("keys") if isinstance(raw, dict) and raw.get("v") == 1 else None
             if not isinstance(keys, dict):
                 raise ValueError("not a version 1 trust list")
-            return {str(k): [str(d) for d in v][-MAX_IDS:]
+            return {str(k): [str(d) for d in v][-MAX_DEVICES:]
                     for k, v in keys.items() if isinstance(v, list)}
         except FileNotFoundError:
             return {}
@@ -101,12 +101,12 @@ class TrustList:
         """`device` completed a control link with `key`. Saved only when the set changed."""
         kid = key_id(key)
         with self._lock:
-            ids = self._keys.setdefault(kid, [])
-            known = device in ids
+            devices = self._keys.setdefault(kid, [])
+            known = device in devices
             if known:
-                ids.remove(device)
-            ids.append(device)
-            del ids[:-MAX_IDS]
+                devices.remove(device)
+            devices.append(device)
+            del devices[:-MAX_DEVICES]
             if not known:
                 self._write()
 

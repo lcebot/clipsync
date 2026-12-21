@@ -176,7 +176,7 @@ class SyncService : Service() {
         // anything that publishes the status or opens a connection asks for it.
         val me = Node.identity(this)
         Logger.i("ClipSync " + Node.name() + ", session " + Node.shortId(Node.session()) +
-                ", device " + Node.shortId(me.id) + " (protocol " + Connection.PROTOCOL_VERSION + ")")
+                ", device " + Node.shortId(me.device) + " (protocol " + Connection.PROTOCOL_VERSION + ")")
         startForegroundQuiet()             // must happen promptly after startForegroundService()
         try {
             cfg = Config.load(this)
@@ -718,10 +718,10 @@ class SyncService : Service() {
             val what = (if (c.lanPeer) "LAN link" else "internet link") +
                     ", file limit " + FileExchange.limitFor(cfg, c) / (1024 * 1024) + " MB"
             Logger.i("connected via " + c.via + " to " + c.peer + " [" +
-                    Node.shortId(c.peerSession) + ", device " + Node.shortId(c.peerDeviceId) + "] (" + what + ")")
+                    Node.shortId(c.peerSession) + ", device " + Node.shortId(c.peerDevice) + "] (" + what + ")")
             // The device completed a link with this key, so the key stays open to it once it moves
             // into the ring.
-            trust.record(c.matchedSecret, c.peerDeviceId)
+            trust.record(c.matchedSecret, c.peerDevice)
             // Tell the peer our key schedule, so it can align its successor with ours. Both ends
             // send one if rotation is on; the frame is harmless either way (a peer without rotation
             // simply ignores it), so it goes out unconditionally when the schedule has anything to
@@ -774,7 +774,7 @@ class SyncService : Service() {
             val l = peers.linkTo(hello.session)
             if (l == null || !l.isOpen() || !l.connection().remoteStatic.contentEquals(c.remoteStatic)) {
                 Logger.i("data connection from " + c.peer + " names no live link of device " +
-                        Node.shortId(c.peerDeviceId) + ", closed")
+                        Node.shortId(c.peerDevice) + ", closed")
                 return
             }
             files.serveData(c, hello)

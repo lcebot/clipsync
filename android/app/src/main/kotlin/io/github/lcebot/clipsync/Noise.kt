@@ -99,7 +99,7 @@ object Noise {
         return out
     }
 
-    /** A device id: the first 16 bytes of SHA-256 over the identity public key, as 32 hex digits. */
+    /** A `device`: the first 16 bytes of SHA-256 over the identity public key, as 32 hex digits. */
     fun fingerprint(publicKey: ByteArray): String {
         return Crypto.toHex(MessageDigest.getInstance("SHA-256").digest(publicKey).copyOfRange(0, 16))
     }

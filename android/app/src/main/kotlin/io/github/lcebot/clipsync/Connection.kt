@@ -318,7 +318,7 @@ class Connection : AutoCloseable {
          * Opened only by the end that [drivesTransfer] names, and aimed at the peer's
          * declared listening port rather than at the control socket's remote port.
          */
-        fun data(cfg: Config, control: Connection, sha256: String, device: String): Connection {
+        fun data(cfg: Config, control: Connection, sha256: String, name: String): Connection {
             // The peer's LISTENING port, not the port of the control socket. On a connection we opened
             // they are the same number; on one we accepted, the control socket's is the ephemeral source
             // port of the peer's dial and connecting to it reaches nothing at all.
@@ -343,7 +343,7 @@ class Connection : AutoCloseable {
                 // The session is here so an accepting peer can tell whose transfer this is; the sha
                 // names which file. Everything a peer link declares is deliberately absent: see
                 // Hello.data.
-                c.sendJson(T_HELLO, Hello.data(Node.session(), c.me.id, device, sha256).toJson())
+                c.sendJson(T_HELLO, Hello.data(Node.session(), c.me.device, name, sha256).toJson())
                 c
             }
         }
@@ -561,10 +561,10 @@ class Connection : AutoCloseable {
     val remoteStatic: ByteArray
 
     /**
-     * The peer's device id, [Noise.fingerprint] of [remoteStatic]: proved, not declared. Its HELLO
+     * The peer's `device`, [Noise.fingerprint] of [remoteStatic]: proved, not declared. Its HELLO
      * has to name the same one ([readHello]).
      */
-    val peerDeviceId: String
+    val peerDevice: String
     private val sendLock = Any()
 
     /** "direct", "mdns" or "inbound": which path this session came up on (for logs and the UI). */
@@ -716,7 +716,7 @@ class Connection : AutoCloseable {
         // our listening port any other way) and lanPeer, which is this end's verdict on whether the
         // two are on one LAN and which the accepter takes as final.
         val election = Node.election(ctx)
-        val mine = Hello.control(Node.session(), me.id, Node.name(), election.type,
+        val mine = Hello.control(Node.session(), me.device, Node.name(), election.type,
             election.persistent, Node.battery(ctx), clipTs, clipSha, lanPeer, listenPort,
             Node.maxFile, Node.maxFileLocal)
         // Once per process, and here rather than at start-up because this is the only place a real
@@ -731,7 +731,7 @@ class Connection : AutoCloseable {
      *
      * Parsing is [Hello.parse]'s job; what is left here is everything that is about
      * *this connection* rather than about the message: the version gate, the fields that
-     * become connection state, the check that the declared device id is the one the handshake
+     * become connection state, the check that the declared `device` is the one the handshake
      * proved, the self-check, and raising the read timeout now that the peer has proved it is one.
      *
      * @return the peer's declaration, for the fields only the caller cares about
@@ -762,7 +762,7 @@ class Connection : AutoCloseable {
         peerDataOut = theirs.dataOut
         peerMaxFile = theirs.maxFile
         peerMaxFileLocal = theirs.maxFileLocal
-        if (!theirs.device.isEmpty()) peerLabel = theirs.device
+        if (!theirs.name.isEmpty()) peerLabel = theirs.name
         socket.setSoTimeout(READ_TIMEOUT_MS)      // it has spoken; the short leash was for silence
         // A pairing exchange, not a peer: it enrols nothing, so it needs none of the checks below.
         // It still filled peerLabel and peerType above, and those two are the only description of
@@ -771,8 +771,8 @@ class Connection : AutoCloseable {
         // A peer link and a data connection both name the identity they come from, and the
         // handshake has already proved which identity that is. A declaration that disagrees is not
         // that device speaking.
-        if (theirs.id != peerDeviceId)
-            throw IOException("HELLO names device " + theirs.id + " but the handshake proved " + peerDeviceId)
+        if (theirs.device != peerDevice)
+            throw IOException("HELLO names device " + theirs.device + " but the handshake proved " + peerDevice)
         if (Hello.ROLE_DATA == theirs.role) return theirs
         theirs.audit(peerLabel)
         // Protocol 2's premise is that a peer can name itself, and everything downstream assumes it:
@@ -783,7 +783,7 @@ class Connection : AutoCloseable {
         if (session == null || session.isEmpty()) throw IOException("peer sent no session")
         if (session == Node.session()) throw SelfConnection(peerName)
         // Not refused: the other device holds a copy of this one's identity file, so the two share a
-        // device id and trust lists cannot tell them apart. Sessions still can, so the link works.
+        // `device` and trust lists cannot tell them apart. Sessions still can, so the link works.
         if (remoteStatic.contentEquals(me.publicKey))
             Logger.w(peerLabel + " proved this device's own identity key; was identity.key copied" +
                 " from here?")
@@ -918,7 +918,7 @@ class Connection : AutoCloseable {
         rx = Crypto.Opener(if (inbound) k1 else k2)
         matchedSecret = hs.psk ?: throw IllegalStateException("handshake finished without a key")
         remoteStatic = hs.remoteStatic ?: throw IllegalStateException("handshake finished without a peer identity")
-        peerDeviceId = Noise.fingerprint(remoteStatic)
+        peerDevice = Noise.fingerprint(remoteStatic)
         // Until the HELLO: the peer has proved a key, but has not said who it is yet.
         socket.setSoTimeout(HANDSHAKE_TIMEOUT_MS)
     }
