@@ -74,6 +74,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         drawEdgeToEdge()
         decided = savedInstanceState != null
+        // Created here because `by viewModels()` creates it at its first use, which would otherwise
+        // be inside the snapshotFlow below: that block runs in a read-only snapshot, and the view
+        // model's constructor fills state lists, which is a write.
+        val _ = vm
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
