@@ -37,7 +37,7 @@ _TEXT = {
     'psk_replace_ok': ('Replace', '替换'),
     'psk_rotate': ('Rotate key automatically', '自动轮换密钥'),
     'psk_rotate_title': ('Automatic key rotation', '密钥自动轮换'),
-    'settings_psk_rotate_body': ('Every 48 hours, a new key is generated and sent to the other devices, which lowers the risk from a leaked key. Once this is on, older keys stay valid for about a week, so a device disconnected for longer has to be paired again.', '每隔 48 小时，设备会自动生成一个新密钥并发送给其他设备，从而降低密钥泄露带来的风险。开启后，旧密钥在约一周内仍然有效，断线超过一周的设备则需要重新配对。'),
+    'settings_psk_rotate_body': ('Every 24 hours, a new key is generated and sent to the other devices, which lowers the risk from a leaked key. Once this is on, older keys stay valid for about a week for devices that already connected with them, and a device disconnected for longer has to be paired again.', '每隔 24 小时，设备会自动生成一个新密钥并发送给其他设备，从而降低密钥泄露带来的风险。开启后，旧密钥在约一周内对既有设备仍然有效，断线超过一周的设备则需要重新配对。'),
     'section_connect_devices': ('Connecting devices', '连接设备'),
     'switch_discovery': ('Local network discovery', '局域网发现'),
     'switch_direct': ('Direct connection by address', '通过地址直连'),

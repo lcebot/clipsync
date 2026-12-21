@@ -71,8 +71,8 @@ internal class ClipboardBridge internal constructor(
         /** Every live link, for forwarding a clip on and for reporting an undelivered one. */
         fun links(): Iterable<Link>
 
-        /** Direct ∪ indirect peer ids: the `to` set a CLIP frame carries. */
-        fun knownPeerIds(): Set<String>
+        /** Direct ∪ indirect peer sessions: the `to` set a CLIP frame carries. */
+        fun knownPeerSessions(): Set<String>
 
         /**
          * Put one clip on one link: text as a CLIP frame, a file or a group as OFFERs. A file or a
@@ -176,7 +176,7 @@ internal class ClipboardBridge internal constructor(
     /** Wall-clock ms when the current local clip was produced. Compared (ts, from) lexicographically. */
     @Volatile private var clipTs: Long = 0
 
-    /** Node id of whoever produced the current clip (this device or a remote peer). */
+    /** Session of whoever produced the current clip (this device or a remote peer). */
     @Volatile private var clipFrom: String? = null
 
     /** SHA-256 hex of the current clip, over [normalise]d text. For catch-up and the seen-set. */
@@ -423,7 +423,7 @@ internal class ClipboardBridge internal constructor(
                 // that HELLO and catch-up can reason about "what do I hold" for a file on the
                 // clipboard the same way they do for text.
                 clipTs = System.currentTimeMillis()
-                clipFrom = Node.id()
+                clipFrom = Node.session()
                 clipSha = h
                 holdContent(found)
             }
@@ -437,7 +437,7 @@ internal class ClipboardBridge internal constructor(
                 // A device this clip already went to is not sent it again, so it counts as there.
                 for (l in host.links()) {
                     if (l.sentHash() != h) continue
-                    for (m in filesOf(found)) CopyProgress.settled(l.peerId(), m.sha256)
+                    for (m in filesOf(found)) CopyProgress.settled(l.peerSession(), m.sha256)
                 }
             }
             host.wake()                                // send now (reconnect if needed)
@@ -459,9 +459,9 @@ internal class ClipboardBridge internal constructor(
         markSent(h)
         val j = JSONObject()
         j.put("ts", clipTs)
-        j.put("from", Node.id())
+        j.put("from", Node.session())
         val to = JSONArray()
-        for (id in host.knownPeerIds()) to.put(id)
+        for (session in host.knownPeerSessions()) to.put(session)
         j.put("to", to)
         j.put("forwarded", false)
         j.put("mime", "text/plain")
@@ -487,7 +487,7 @@ internal class ClipboardBridge internal constructor(
             // rewriting the payload. Both would otherwise look identical from the outside, as "text
             // just does not arrive from that one device," with nothing in the log to explain why.
             // Windows logs the same event.
-            Logger.w("clip from " + l.peerId() + ": hash mismatch, dropping")
+            Logger.w("clip from " + l.peerSession() + ": hash mismatch, dropping")
             return
         }
 
@@ -532,12 +532,12 @@ internal class ClipboardBridge internal constructor(
                 for (i in 0 until toArr.length()) recipients.add(toArr.optString(i, ""))
             }
             recipients.add(remoteFrom)          // the originator already has it
-            recipients.add(Node.id())           // we have it now too
+            recipients.add(Node.session())           // we have it now too
 
             for (peer in host.links()) {
-                val peerId = peer.peerId()
-                if (!peer.isOpen() || peerId == null) continue
-                if (recipients.contains(peerId)) continue
+                val peerSession = peer.peerSession()
+                if (!peer.isOpen() || peerSession == null) continue
+                if (recipients.contains(peerSession)) continue
                 if (peer === l) continue             // don't send back to the link it came from
                 try {
                     val fwd = JSONObject()
@@ -550,7 +550,7 @@ internal class ClipboardBridge internal constructor(
                     val fwdTo = JSONArray()
                     // include everyone the originator listed plus us and the forwarded-to peer
                     for (r in recipients) fwdTo.put(r)
-                    fwdTo.put(peerId)
+                    fwdTo.put(peerSession)
                     fwd.put("to", fwdTo)
                     fwd.put("forwarded", true)
                     fwd.put("mime", "text/plain")
@@ -580,10 +580,10 @@ internal class ClipboardBridge internal constructor(
      * A file finished downloading: adopt it as what this device now holds, and put it on the
      * clipboard.
      *
-     * Versioned like a text, by [ts] with the originator's id, [author], as the tie-break.
+     * Versioned like a text, by [ts] with the originator's session, [author], as the tie-break.
      *
      * @param via    the link that delivered it, or null when none is known
-     * @param author the originator's id from the OFFER, or empty to credit [via]'s peer
+     * @param author the originator's session from the OFFER, or empty to credit [via]'s peer
      * @param ts     the OFFER's `ts`, already read into this device's clock by
      *               `FileExchange.onOffer`, or 0 when it carried none
      * @return false when the file turned out to be our own echo, already the current clip, or older
@@ -591,7 +591,7 @@ internal class ClipboardBridge internal constructor(
      *         bytes are on disk and that is all that was wanted.
      */
     internal fun adoptFile(via: Link?, p: Files.Partial, uri: Uri, ref: Files.Ref?, author: String, ts: Long): Boolean {
-        val from = author.ifEmpty { via?.peerId() ?: "" }
+        val from = author.ifEmpty { via?.peerSession() ?: "" }
         synchronized(lock) {
             if (wasSentByUs(p.sha256) || p.sha256 == lastRemoteHash) return false
             if (ts > 0 && !newerLocked(ts, from)) {
@@ -622,9 +622,9 @@ internal class ClipboardBridge internal constructor(
      * @return false when the group turned out to be our own echo, already the current clip, or older
      *         than it, in which case nothing was written
      */
-    internal fun adoptGroup(via: Link?, group: Files.Group, ts: Long, fromId: String): Boolean {
+    internal fun adoptGroup(via: Link?, group: Files.Group, ts: Long, fromSession: String): Boolean {
         val first = group.members[0]
-        val from = fromId.ifEmpty { via?.peerId() ?: "" }
+        val from = fromSession.ifEmpty { via?.peerSession() ?: "" }
         synchronized(lock) {
             if (wasSentByUs(group.sha256) || group.sha256 == lastRemoteHash) return false
             if (ts > 0 && !newerLocked(ts, from)) {
@@ -701,9 +701,9 @@ internal class ClipboardBridge internal constructor(
         val waived = (clip is Files.Group && clip.limitWaived) || (clip is Files.Ref && clip.limitWaived)
         val out = HashSet<String>()
         for (l in host.links()) {
-            val id = l.peerId() ?: continue
+            val session = l.peerSession() ?: continue
             if (!l.isOpen()) continue
-            if (host.reaches(l, size, waived)) out.add(id)
+            if (host.reaches(l, size, waived)) out.add(session)
         }
         return out
     }
@@ -789,7 +789,7 @@ internal class ClipboardBridge internal constructor(
         val pending = pendingLocal
         if (pending != null && hashOf(pending) == sha) return
         if (text != null && peerTs > 0 && ts > 0 &&
-                compareVersion(ts, from, peerTs, l.peerId()) <= 0) return
+                compareVersion(ts, from, peerTs, l.peerSession()) <= 0) return
         try {
             host.sendClip(l, clip, ts)
             Logger.i("catch-up to " + l.connection().peerLabel + ": sent what it was missing")

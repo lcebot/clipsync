@@ -4,39 +4,141 @@ import android.content.Context
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.charset.StandardCharsets
+import java.nio.file.FileAlreadyExistsException
 import java.util.UUID
 
 /**
- * This device's identity on the network: an id, a type, and what it can promise about staying
- * connected. Every one of these is declared in HELLO and believed by peers; none of them is
- * inferred from an address or a name.
+ * This device on the network: a session, a device id, a type, and what it can promise about
+ * staying connected. Every one of these is declared in HELLO and believed by peers; none of them is
+ * inferred from an address or a name, and the device id is also proved by the handshake.
  *
- * **The id is generated once per process and never stored.** It identifies a *session*,
- * not an installation, and every use of it is within one session: link dedup, the self-connection
- * guard, the recipient list in an OFFER, the priority tie-break. All of those compare ids that
- * arrived in a HELLO on a connection that is currently open. Nothing compares an id against one from
- * last week.
+ * **The session is generated once per process and never stored.** It identifies a run, not an
+ * installation, and every use of it is within one run: link dedup, the self-connection guard, the
+ * recipient list in an OFFER, the priority tie-break. All of those compare sessions that arrived in
+ * a HELLO on a connection that is currently open. Nothing compares a session against one from last
+ * week.
  *
- * Persisting the id would only buy one thing, a restart being recognised as the same node, at
- * the cost of atomic writes, a half-written-id failure mode, and, worst, a value people could edit
- * into a collision. Two nodes sharing one id breaks dedup and relay selection in ways that are very
+ * Persisting it would only buy one thing, a restart being recognised as the same node, at the cost
+ * of atomic writes, a half-written failure mode, and, worst, a value people could copy into a
+ * collision. Two nodes sharing one session breaks dedup and relay selection in ways that are very
  * hard to trace back to their cause. A fresh UUID per start cannot collide at all.
  *
  * What that costs, accepted deliberately: after an *unclean* restart, a peer that has not
  * yet noticed the old TCP connection is dead sees the returning node as a new one, so for up to one
- * read timeout it holds a live link and a stale one and cannot collapse them by id. That is bounded,
- * self-healing, and costs duplicate delivery rather than lost delivery.
+ * read timeout it holds a live link and a stale one and cannot collapse them by session. That is
+ * bounded, self-healing, and costs duplicate delivery rather than lost delivery.
+ *
+ * **The device id is the installation's**: the [Noise.fingerprint] of an X25519 identity key that
+ * is made on first need, kept in `filesDir/identity.key`, and never sent anywhere. The handshake
+ * proves it, so it cannot be claimed without the key, which is what the trust list
+ * ([TrustList]) keys on. It is deliberately not the session: a copied identity file (a restored
+ * backup, say) makes two devices share one id, and that must not break dedup or relay choice.
  */
 object Node {
     /**
      * Generated when this class is first touched, which is once per process; the sync service and
-     * the UI run in separate processes and therefore have separate ids, which is correct: only the
-     * service opens connections, and only its id is ever declared.
+     * the UI run in separate processes and therefore have separate sessions, which is correct: only
+     * the service opens links, and only its session is ever declared.
      */
-    private val ID: String = UUID.randomUUID().toString()
+    private val SESSION: String = UUID.randomUUID().toString()
 
-    internal fun id(): String {
-        return ID
+    internal fun session(): String {
+        return SESSION
+    }
+
+    /** This installation's identity key pair and the device id it gives. */
+    internal class Identity(val privateKey: ByteArray) {
+        val publicKey: ByteArray = Noise.publicKey(privateKey)
+        val id: String = Noise.fingerprint(publicKey)
+    }
+
+    internal const val IDENTITY_FILE = "identity.key"
+
+    @Volatile private var identity: Identity? = null
+
+    /**
+     * This installation's identity, read from [IDENTITY_FILE] or made there on first need, once per
+     * process.
+     *
+     * The sync service loads it as it starts. The UI process reads it only to pair, because pairing
+     * runs there and its handshake has to prove the same identity the links do; for display the UI
+     * learns the device id from the published status. So two processes can reach the first
+     * creation together, and [loadIdentity] makes the first creator win.
+     */
+    internal fun identity(ctx: Context): Identity {
+        identity?.let { return it }
+        synchronized(this) {
+            identity?.let { return it }
+            val loaded = loadIdentity(File(ctx.applicationContext.filesDir, IDENTITY_FILE))
+            identity = loaded
+            return loaded
+        }
+    }
+
+    /** This device's id. Only after [identity] has run in this process, as the service does first. */
+    internal fun deviceId(): String {
+        return (identity ?: throw IllegalStateException("identity not loaded")).id
+    }
+
+    /**
+     * Read the key, or make one. A file that exists and does not hold a key is replaced, with a
+     * warning: the device then looks new to its peers' trust lists, which costs at most a pairing
+     * for a peer that later comes back on an old key. A file that cannot be read at all is an
+     * error rather than a reason to replace it.
+     *
+     * A new key is written to a temporary file of this process's own and moved into place without
+     * replacing anything, so a key another process got there with first is read rather than
+     * overwritten. Not `ATOMIC_MOVE`: on Linux that is a plain rename, which replaces an existing
+     * target. The plain move checks for the target and then renames, so creation also holds a lock
+     * on a file beside the key that both processes take, which closes the gap between the two.
+     */
+    private fun loadIdentity(file: File): Identity {
+        RandomAccessFile(File(file.path + ".lock"), "rw").use { raf ->
+            val lock = raf.channel.lock()
+            try {
+                readIdentity(file)?.let { return it }
+                if (file.exists()) {
+                    Logger.w("identity: " + file.name + " does not hold a key; making a new one," +
+                            " so this device looks new to its peers' trust lists")
+                    file.delete()
+                }
+                val fresh = Noise.generatePrivate()
+                val tmp = File(file.path + "." + android.os.Process.myPid() + ".tmp")
+                try {
+                    FileOutputStream(tmp).use { out ->
+                        out.write((Crypto.toHex(fresh) + "\n").toByteArray(StandardCharsets.US_ASCII))
+                        out.flush()
+                        out.fd.sync()
+                    }
+                    java.nio.file.Files.move(tmp.toPath(), file.toPath())
+                } catch (e: FileAlreadyExistsException) {
+                    tmp.delete()
+                    readIdentity(file)?.let { return it }
+                    throw IOException(file.name + " appeared but does not hold a key", e)
+                } catch (e: IOException) {
+                    tmp.delete()
+                    Logger.w("identity: could not save " + file.name + " (" + e + "); the next start" +
+                            " makes another key")
+                }
+                val made = Identity(fresh)
+                Logger.i("identity: made a new identity key, device " + shortId(made.id))
+                return made
+            } finally {
+                lock.release()
+            }
+        }
+    }
+
+    /** The key in `file`, or null when there is no file or it does not hold one. */
+    private fun readIdentity(file: File): Identity? {
+        if (!file.exists()) return null
+        val key = Crypto.fromHex(String(file.readBytes(), StandardCharsets.US_ASCII).trim())
+        return if (key != null && key.size == Noise.DH_LEN) Identity(key) else null
     }
 
     /**
@@ -53,7 +155,10 @@ object Node {
         maxFileLocal = lan
     }
 
-    /** The first 8 characters, which is what logs and the peer list show beside the friendly name. */
+    /**
+     * The first 8 characters of a session or a device id, which is what logs and the peer list show
+     * beside the friendly name.
+     */
     fun shortId(id: String?): String {
         return if (id == null) "?" else id.substring(0, Math.min(8, id.length))
     }

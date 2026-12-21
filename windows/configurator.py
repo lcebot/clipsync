@@ -277,14 +277,12 @@ def restart_service() -> bool:
     return False
 
 
-# ----------------------------------------------------------------------------- config.json's ACL
-# config.json holds the PSK in clear, and a file created under %LOCALAPPDATA% or Program Files
-# inherits an ACL that lets every account on the PC read it. SYSTEM is kept because services and
-# backup software expect it, and Administrators because an administrator can take ownership anyway and
-# pretending otherwise only makes the file hard to repair. So are the account the service runs as,
-# which cannot start without reading this, and the account running this window, which has to read
-# it back. They are one account except when this window runs elevated as another administrator, so
-# the service's account comes from install-state.json, where install.ps1 records it as `for_user`.
+# ----------------------------------------------------------------------------- the key files' ACL
+# config.json and identity.key are locked down to SYSTEM, Administrators, the account the service
+# runs as and the account running this window (clipsync_config.lock_down, which says why each and
+# how). The last two are one account except when this window runs elevated as another
+# administrator, so the service's account comes from install-state.json, where install.ps1 records
+# it as `for_user`.
 #
 # It runs after every write and not only at install time, and that is a documented consequence of
 # how `write_config` saves: it writes config.json.tmp *in the same directory* and calls os.replace.
@@ -297,45 +295,9 @@ def restart_service() -> bool:
 # and sufficient: the window between the rename and this call is the only moment config.json is
 # readable, and it is the same window install.ps1 leaves open too.
 # (This is also why it cannot live in clipsync_config.write_config: that module is imported by the
-# service and is required to be free of side effects beyond the write itself.)
-#
-# icacls rather than Get-Acl/Set-Acl, run directly rather than through PowerShell. Three reasons,
-# and the first is the one that matters here:
-#
-#   * This window does NOT run elevated, and Set-Acl "changes the values in the item's security
-#     descriptor to match the values in the AclObject parameter", the whole descriptor Get-Acl
-#     returned, owner included. Writing an owner is a privileged operation that this process has no
-#     business attempting and no need for. icacls "displays or modifies discretionary access control
-#     lists (DACLs)" and nothing else, and changing a DACL needs only WRITE_DAC, which the file's
-#     owner, this user who created it, always has.
-#     (https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/set-acl ,
-#      https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/icacls)
-#   * No PowerShell means no `-Command` string to build, which is the hazard _powershell() exists to
-#     work around. subprocess passes argv, so a path holding a quote, a `$` or a backtick is a path.
-#   * SIDs, not 'NT AUTHORITY\SYSTEM' and 'BUILTIN\Administrators'. Those are English names that have
-#     to be looked up; S-1-5-18 (SYSTEM) and S-1-5-32-544 (Administrators) are the same on every
-#     installation in every language. icacls documents the form: "SIDs may be in either numerical or
-#     friendly name form. If you use a numerical form, affix the wildcard character * to the
-#     beginning of the SID."
-#
-# /inheritancelevel:r is "disables inheritance and removes only inherited ACEs"; /grant:r replaces
-# any explicit ACE for that principal instead of adding to it. Together they are the whole of what
-# a Get-Acl / SetAccessRuleProtection / RemoveAccessRule / AddAccessRule sequence would do.
-_SID_SYSTEM = "*S-1-5-18"
-_SID_ADMINISTRATORS = "*S-1-5-32-544"
-
-
-def _current_account() -> str:
-    """This user as DOMAIN\\user, which is what icacls wants and what the SID lookup will resolve.
-
-    %USERDOMAIN% is the computer name on a workgroup PC and the domain on a joined one, the same
-    two cases WindowsIdentity.Name covers, which is the form install.ps1 passes as -ForUser. The
-    fallback to a bare %USERNAME% is for the case where the variable is missing: icacls resolves an
-    unqualified name against the local machine, which is right far more often than it is wrong.
-    """
-    user = os.environ.get("USERNAME", "")
-    domain = os.environ.get("USERDOMAIN") or os.environ.get("COMPUTERNAME")
-    return "{}\\{}".format(domain, user) if domain and user else user
+# service and is required to be free of side effects beyond the write itself.) identity.key is
+# locked down by whichever process makes it, before it is moved into place; doing it here as well
+# adds the service's account when this window made it while running as someone else.
 
 
 def _install_state() -> dict:
@@ -363,7 +325,8 @@ def _install_state() -> dict:
 
 def protect_config() -> str:
     """
-    Lock config.json down to SYSTEM, Administrators, this user and the user the service runs as.
+    Lock config.json and identity.key down to SYSTEM, Administrators, this user and the user the
+    service runs as.
 
     :return: "" when it worked, otherwise the reason. Never raises and never fails an Apply: a
              readable config.json is a working config.json, and refusing to save settings because
@@ -372,7 +335,7 @@ def protect_config() -> str:
     """
     if not os.path.exists(cfgmod.CONFIG_PATH):
         return "config.json is not there"
-    me = _current_account()
+    me = cfgmod.current_account()
     if not me:
         return "cannot tell which account this is"
     accounts = [me]
@@ -382,23 +345,18 @@ def protect_config() -> str:
         owner = ""                  # not installed by install.ps1: the service runs as this user
     if owner and owner.lower() != me.lower():
         accounts.append(owner)
-    def grant(names):
-        args = ["icacls", cfgmod.CONFIG_PATH, "/inheritancelevel:r",
-                "/grant:r", _SID_SYSTEM + ":(F)", "/grant:r", _SID_ADMINISTRATORS + ":(F)"]
-        for account in names:
-            args += ["/grant:r", account + ":(F)"]
-        return _run(args)
-    result = grant(accounts)
-    if result.returncode != 0:
-        # icacls writes its failures to stderr and still prints a summary on stdout, so both are
-        # worth looking at before giving up on a message.
-        reason = (result.stderr or result.stdout).strip() or "icacls failed"
-        # A recorded account that has since been renamed or removed fails the whole call, which
-        # would leave the file readable by everyone; this account alone still locks it down.
-        if len(accounts) > 1:
-            grant([me])
-        return reason
-    return ""
+    problems = []
+    for path in (cfgmod.CONFIG_PATH, cfgmod.IDENTITY_PATH):
+        if not os.path.exists(path):
+            continue
+        reason = cfgmod.lock_down(path, accounts)
+        if reason:
+            # A recorded account that has since been renamed or removed fails the whole call, which
+            # would leave the file readable by everyone; this account alone still locks it down.
+            if len(accounts) > 1:
+                cfgmod.lock_down(path, [me])
+            problems.append(reason)
+    return "\n".join(problems)
 
 
 # ----------------------------------------------------------------------------- firewall, when the port moves

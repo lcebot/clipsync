@@ -30,9 +30,10 @@ import java.util.concurrent.TimeUnit
  * the accepter has to know who is calling before it can answer.
  *
  * The tradeoff, accepted deliberately: the attack surface is one open port per device rather than
- * one shared port. What limits it is that the PSK handshake completes before a single frame is
- * parsed, so an unauthenticated peer gets 32 bytes of nonce read and nothing else; that, and this
- * pool being bounded, means a flood of sockets cannot become a flood of threads.
+ * one shared port. What limits it is that the handshake completes before a single frame is
+ * parsed, so an unauthenticated peer gets three fixed-length handshake messages read and nothing
+ * else; that, and this pool being bounded, means a flood of sockets cannot become a flood of
+ * threads.
  */
 internal class Server private constructor(ctx: Context, h: Handler, port: Int) : Closeable {
     /** What the listener needs from the service, and what it hands back. */
@@ -53,6 +54,9 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
         fun onData(c: Connection, hello: Hello)
 
         fun config(): Config
+
+        /** The trust list, for which keys to try on an inbound link. */
+        fun trust(): TrustList
     }
 
     private val ctx: Context = ctx
@@ -104,7 +108,7 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
             // A slot first, then the accept. With every slot taken, the next connection waits in the
             // listen backlog until a transfer ends and frees one, rather than failing and costing
             // its sender a round of retries. The wait has limits of its own: a held caller is
-            // waiting for our half of the nonce exchange, so it gives up when its handshake read
+            // waiting for our half of the handshake, so it gives up when its handshake read
             // timeout runs out, and with the backlog full the system turns the rest away.
             if (!slots.tryAcquire()) {
                 Logger.i("$MAX_INBOUND inbound connections; holding new ones until one ends")
@@ -154,14 +158,14 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
         try {
             val cm = ctx.getSystemService(ConnectivityManager::class.java)
             val net: Network? = cm?.activeNetwork
-            c = Connection.accept(ctx, handler.config(), s, net)
+            c = Connection.accept(ctx, handler.config(), handler.trust(), s, net)
             val hello = c.readHello()
             if (Hello.ROLE_DATA == hello.role) {
                 handler.onData(c, hello)
             } else if (!hello.role.isEmpty()) {
                 // A role this port does not serve, rather than "anything that is not data is a peer".
-                // Connection.readHello lets a declared role past the "peer sent no node id" check,
-                // because a data connection legitimately has none, so a `role=pair` HELLO arriving
+                // Connection.readHello lets a declared role past the "peer sent no session" check,
+                // because a pairing caller legitimately has none, so a `role=pair` HELLO arriving
                 // here would be handed to onControl and register() would key the peer map on null.
                 // Pairing has its own ephemeral listener (PairProvider); it never belongs on this port.
                 throw IOException("role '" + hello.role + "' is not served on this port")
@@ -173,10 +177,10 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
             // same LAN it advertises on.
             //
             // Answer the handshake anyway, then close. The dialler is this same process, and the only
-            // way it can recognise that is by reading back an id it knows; closing without replying
+            // way it can recognise that is by reading back a session it knows; closing without replying
             // would leave it blocked in its own read, seeing an EOFException indistinguishable from a
             // peer that crashed. One frame on a connection that is about to die is enough, and it
-            // keeps the self-check where it belongs: with whichever end is reading an id.
+            // keeps the self-check where it belongs: with whichever end is reading a session.
             try {
                 if (c != null) c.sendHello(ctx, 0, "")
             } catch (ignored: Exception) {

@@ -308,13 +308,13 @@ internal class Discovery(
         /**
          * The node the last handshake on this target reached.
          *
-         * The link is gone by the time the dialler asks what its silence means, so the id has to
+         * The link is gone by the time the dialler asks what its silence means, so the session has to
          * outlive it, because it is the only handle on [PeerRegistry.isIdle], which is keyed by peer
          * and not by target precisely because a target is not who you reach. The status reads it
          * too, for the sheet.
          */
         @Volatile
-        var lastPeerId: String? = null
+        var lastPeerSession: String? = null
 
         private fun note(reason: String?, why: Status.Why) {
             lastError = reason
@@ -381,7 +381,7 @@ internal class Discovery(
                 // same thing: connect, handshake, lose the dedup, BYE. The deferral lapses when that
                 // link closes, exactly as it does when this dialler loses a tiebreak itself.
                 if (deferredTo == null) {
-                    val lp = lastPeerId
+                    val lp = lastPeerSession
                     if (lp != null) {
                         val other = peers.linkTo(lp)
                         if (other != null && other.isOpen()) deferredTo = other
@@ -403,7 +403,7 @@ internal class Discovery(
                     val opened = open()
                     l = opened
                     live = opened
-                    lastPeerId = opened.peerId()
+                    lastPeerSession = opened.peerSession()
                     val winner = peers.register(opened)
                     if (winner == null) {
                         backoff = BACKOFF_MIN_MS
@@ -456,7 +456,7 @@ internal class Discovery(
                         // better explanation than the last one it gave, and this is also what keeps a
                         // peer switched off while idle from reading as *Idle* for the life of the
                         // process.
-                        val lp = lastPeerId
+                        val lp = lastPeerSession
                         if (lp != null) peers.notIdle(lp)
                     }
                 } finally {
@@ -474,9 +474,9 @@ internal class Discovery(
                 //
                 // Another route won, first: it is the only one with somewhere better to point, and
                 // the only one that can lapse on its own when that route closes.
-                val endedPid = if (l != null && l.endedOnPurpose()) l.peerId() else null
+                val endedPid = if (l != null && l.endedOnPurpose()) l.peerSession() else null
                 val winner = peers.linkTo(endedPid)
-                val lp = lastPeerId
+                val lp = lastPeerSession
                 if (winner != null && winner.isOpen() && winner !== l) {
                     deferredTo = winner
                     note(ctx.getString(R.string.peer_same_as, winner.target), Status.Why.NOTED)
@@ -605,8 +605,8 @@ internal class Discovery(
         val found = Mdns.discover(ctx, net, device.config().mdnsTimeoutMs.toLong())
         for (i in found) {
             // Our own advertisement is on the same LAN we are browsing, so we find ourselves every
-            // time. The handshake is what proves it: the peer's HELLO comes back with our own node
-            // id; and this remembers the verdict so that the next browse does not rebuild a dialer
+            // time. The handshake is what proves it: the peer's HELLO comes back with our own
+            // session; and this remembers the verdict so that the next browse does not rebuild a dialer
             // we already know leads back here.
             if (Connection.isKnownSelf(MDNS + i.name)) continue
             discovered[i.name] = i

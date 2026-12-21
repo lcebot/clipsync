@@ -23,7 +23,9 @@ import java.util.Properties
  * Every method here blocks, and blocks for seconds rather than for a moment: a browse runs for a
  * fixed window, the key derivation is slow on purpose (under a second, see
  * [Pairing.SCRYPT_P]), and the wait for the provider's user to say yes is a person rather than
- * a network. Nothing in this class may be called from the main thread.
+ * a network. Nothing in this class may be called from the main thread. The handshake proves this
+ * device's identity ([Node.identity]), which is why pairing reads the identity key in the UI
+ * process.
  */
 object PairJoiner {
     /** What was found on the LAN, and what the user picks between. */
@@ -50,25 +52,26 @@ object PairJoiner {
      * Ask one provider for the key.
      *
      * A wrong code does not produce a "wrong code" message, and cannot: the code *is* the
-     * channel key, so getting it wrong fails at the first frame as a decrypt error. That is the
-     * design working, because there is no cheaper way to test a guess than by spending one of the
+     * channel key, so getting it wrong fails at the end of the handshake. That is the design
+     * working, because there is no cheaper way to test a guess than by spending one of the
      * provider's attempts, which is why the exception this throws says what the user can act on
      * rather than what the cipher reported.
      *
-     * The work is in two parts: stretching the code (under a second of native scrypt, see
-     * [Pairing.SCRYPT_P]), and only then does a socket open. `derived` is called on this
-     * thread between the two, which is the only point at which a caller can tell the user which of
-     * the two it is waiting on. It exists because "Connecting" shown over a derivation is a lie
-     * about what the phone is doing, and the user's next move, assuming it hung and pressing
-     * something, follows from believing it. **It is worth having even though the first half is
-     * short**: "short" is a mid-range phone's ~0.5 to 1 second, the callback costs one post, and the
-     * two labels are also what makes a slow device's long first half explicable rather than alarming.
+     * The work is in two parts: reaching the provider, and then, inside the handshake, stretching
+     * the code (under a second of native scrypt, see [Pairing.SCRYPT_P]) and finishing the
+     * exchange. `checking` is called on this thread between the two, which is the only point at
+     * which a caller can tell the user which of the two it is waiting on. It exists because
+     * "Connecting" shown over a derivation is a lie about what the phone is doing, and the user's
+     * next move, assuming it hung and pressing something, follows from believing it. **It is worth
+     * having even though the second half is short**: "short" is a mid-range phone's ~0.5 to 1
+     * second, the callback costs one post, and the two labels are also what makes a slow device's
+     * long derivation explicable rather than alarming.
      *
-     * @param derived run when the key is ready and the first connect is about to be attempted;
-     *                on the calling thread, so an implementation posts and returns
+     * @param checking run when a provider address answered and the code is about to be stretched;
+     *                 on the calling thread, so an implementation posts and returns
      * @throws IOException if the advertisement is unusable, nothing answers, or the code is wrong
      */
-    fun join(ctx: Context, provider: Mdns.Instance, code: String, derived: (() -> Unit)?): Result {
+    fun join(ctx: Context, provider: Mdns.Instance, code: String, checking: (() -> Unit)?): Result {
         // Version first, because the cost of getting this wrong is paid by a person. On an ordinary
         // link a mismatch wastes one connection nobody is watching; here it wastes copying nine
         // digits across the room, typing them, and waiting a second for the key to derive, only to be
@@ -83,24 +86,29 @@ object PairJoiner {
         }
         val salt = Crypto.fromHex(provider.attrs[Pairing.TXT_SALT])
             // Either not one of ours or a truncated record. Refusing beats guessing a salt: a wrong
-            // one produces the same decrypt failure as a wrong code and would be blamed on the user.
+            // one produces the same handshake failure as a wrong code and would be blamed on the user.
             ?: throw PairFailure.NotOffering()
-        val key = Pairing.channelKey(code, salt)
-        if (derived != null) derived()
+        var key: ByteArray? = null
         try {
-            return dial(ctx, provider, key)
+            return dial(ctx, provider) { e ->
+                if (checking != null) checking()
+                Pairing.channelKey(code, salt, e).also { key = it }
+            }
         } finally {
             // The stretched code, gone as soon as the attempt is over, whether it succeeded, was
             // refused, or never reached anyone. It is worth a line because it is the expensive half
             // of the secret: reaching it from the digits again costs another full scrypt, and this
-            // array is that payment sitting in the heap. Every Connection it was
-            // handed to derived its own per-direction keys from it and is closed by now.
-            java.util.Arrays.fill(key, 0.toByte())
+            // array is that payment sitting in the heap. The Connection it was handed to took its
+            // own transport keys from the handshake and is closed by now.
+            key?.fill(0)
         }
     }
 
-    /** One pass over the provider's addresses with an already-derived channel key. */
-    private fun dial(ctx: Context, provider: Mdns.Instance, key: ByteArray): Result {
+    /**
+     * One pass over the provider's addresses. `key` turns this end's ephemeral public key into the
+     * channel key, inside the handshake with the first address that answers.
+     */
+    private fun dial(ctx: Context, provider: Mdns.Instance, key: (ByteArray) -> ByteArray): Result {
         val net = network(ctx)
         var last: IOException? = null
         // The addresses of ONE provider: several routes to the same device, not several devices.
@@ -111,15 +119,19 @@ object PairJoiner {
         for (addr in Connection.OnLink.sort(ctx, net, provider.addrs) { it.address }) {
             // The connect is separated from everything after it, and the split is exactly where the
             // meaning changes. Only reaching the address can fail in a way another address might
-            // fix; once the socket is open we are talking to the device, and the nonce exchange
-            // inside pairTo is plaintext, so a failure past this point is the code being wrong,
-            // which every address would report identically while spending one of the provider's
-            // attempts each time.
-            val c: Connection = try {
-                Connection.pairTo(addr, key, net)
-            } catch (e: Exception) {
-                last = if (e is IOException) e else IOException(e)
+            // fix; once the socket is open we are talking to the device, and a handshake failure
+            // past that point is the code being wrong, which every address would report identically
+            // while spending one of the provider's attempts each time.
+            val s: java.net.Socket = try {
+                Connection.connectPair(addr, net)
+            } catch (e: IOException) {
+                last = e
                 continue
+            }
+            val c: Connection = try {
+                Connection.pairTo(ctx, s, key, net)
+            } catch (e: Exception) {
+                throw PairFailure.WrongCode(e)
             }
             try {
                 c.sendPairHello(ctx)
@@ -142,8 +154,9 @@ object PairJoiner {
                 return Result(psk, port, m.optString("device", "?"), m.optString("type", "?"))
             } catch (e: Exception) {
                 // Not split by exception type: a wrong code, a refusal and a closed window all reach
-                // this end as the socket closing before PAIR_KEY, so they are reported as one (the
-                // table's Reporting row), and the user's only useful next move is the same.
+                // this end as the socket closing during the handshake or before PAIR_KEY, so they are
+                // reported as one (the table's Reporting row), and the user's only useful next move
+                // is the same.
                 throw PairFailure.WrongCode(e)
             } finally {
                 c.close()

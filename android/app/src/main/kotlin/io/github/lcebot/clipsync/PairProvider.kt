@@ -31,9 +31,9 @@ import java.net.SocketTimeoutException
  * name a port in advance, which is why that side searches upwards from `port + 1` instead.)
  *
  * **Nothing is parsed before the channel is authenticated.** A caller with the wrong code gets
- * as far as exchanging plaintext nonces and no further: its first real frame fails to decrypt, which
- * is the same wall a wrong PSK meets on the ordinary port. That is what keeps the surface here to
- * two short JSON frames.
+ * as far as the third handshake message and no further: it fails to authenticate, which is the same
+ * wall a wrong PSK meets on the ordinary port. That is what keeps the surface here to two short
+ * JSON frames.
  */
 class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) : Closeable {
     /** What the UI needs to show, and the only way out of this class. */
@@ -89,11 +89,13 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
     private val port: Int = port
     private val listener: Listener = listener
     private val socket: ServerSocket
-    private val key: ByteArray
+
+    /** Published in the advertisement; each attempt's key is derived from it ([Pairing.channelKey]). */
+    private val salt: ByteArray
 
     /**
      * The [Pairing.CODE_DIGITS] digits, **ungrouped**: what [Pairing.channelKey]
-     * stretched, and what the other device has to end up with. [Pairing.grouped] is what
+     * stretches, and what the other device has to end up with. [Pairing.grouped] is what
      * turns it into the "123 456 789" a person is shown, and that happens once, in the pairing
      * sheet's code line (`Code` in ui/pair/PairSheet.kt).
      */
@@ -102,11 +104,10 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
     /**
      * When the window will close, by the same clock a countdown would read.
      *
-     * Published rather than recomputed by the UI, because the two would not agree: the key
-     * derivation is deliberately slow, under a second (see [Pairing.channelKey]), plus
-     * binding a socket and registering an advertisement. A countdown started from "now" would run
-     * behind by the end of a two-minute window and would still be showing time left after the socket
-     * had timed out. The gap is small but not zero, and publishing the real deadline costs nothing.
+     * Published rather than recomputed by the UI, because the two would not agree: binding a socket
+     * and registering an advertisement take time. A countdown started from "now" would run behind
+     * by the end of a two-minute window and would still be showing time left after the socket had
+     * timed out. The gap is small but not zero, and publishing the real deadline costs nothing.
      */
     val closesAt: Long
 
@@ -123,23 +124,18 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
     private var failures = 0
 
     /**
-     * Opens the window. Blocking work, since the key derivation is deliberately slow, and binding and
-     * advertising are network calls, so construct this off the main thread.
+     * Opens the window. Blocking work, since binding and advertising are network calls, so construct
+     * this off the main thread.
      *
      * `pskHex` is the key to give away, as the configuration stores it.
      */
     init {
         this.code = Pairing.newCode()
-        val salt = Pairing.newSalt()
-        // Once per window, not once per connection: being slow is the point of the exercise (see
-        // Pairing.SCRYPT_N), so paying it per caller would let anyone on the network cost this
-        // device up to a second and 16 MiB just by opening a socket, and cost it on the one thread
-        // that serves everybody, since callers are handled serially.
-        this.key = Pairing.channelKey(code, salt)
+        this.salt = Pairing.newSalt()
 
-        // A window that fails half way open leaves nothing behind: no bound port, no advertisement
-        // pointing at it, and no stretched code in memory. The caller only ever sees the exception,
-        // so there is nobody else to clean up after it.
+        // A window that fails half way open leaves nothing behind: no bound port and no
+        // advertisement pointing at it. The caller only ever sees the exception, so there is nobody
+        // else to clean up after it.
         val server = ServerSocket()
         try {
             server.reuseAddress = true
@@ -158,7 +154,6 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
                 server.close()
             } catch (ignored: Exception) {
             }
-            java.util.Arrays.fill(key, 0.toByte())
             throw e
         }
         socket = server
@@ -233,7 +228,7 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
         /** The user said no, or did not answer. Costs the caller nothing but its connection. */
         DECLINED,
 
-        /** The first frame did not authenticate: counted towards [Pairing.MAX_TRIES]. */
+        /** The third handshake message did not authenticate: counted towards [Pairing.MAX_TRIES]. */
         WRONG_CODE,
 
         /** Wrong protocol, or a connection that dropped or stalled. Tests no guess, so not counted. */
@@ -242,8 +237,12 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
 
     private fun serve(s: Socket): Outcome {
         var c: Connection? = null
+        var key: ByteArray? = null
         try {
-            c = Connection.pairAccept(s, key)
+            // One scrypt per caller, after its first handshake message and from the ephemeral key in
+            // it, which is what keeps a fake provider from precomputing anything (see Pairing). The
+            // cost to this device is bounded by the callers being served one at a time.
+            c = Connection.pairAccept(ctx, s) { e -> Pairing.channelKey(code, salt, e).also { key = it } }
             val hello = c.readHello()
             if (Hello.ROLE_PAIR != hello.role) throw IllegalStateException("not a pairing client")
             // readHello raises the timeout to the session one, ninety seconds, which is right for a
@@ -279,7 +278,8 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
                     .put("device", Node.name())
                     .put("type", Node.type(ctx)),
             )
-            Logger.i("pairing: key given to " + c.peerLabel + " (" + c.peerType + ")")
+            Logger.i("pairing: key given to " + c.peerLabel + " (" + c.peerType + "), device " +
+                Node.shortId(c.peerDeviceId))
             listener.onPaired(c.peerLabel, c.peerType)
             return Outcome.PAIRED
         } catch (ignored: Connection.Unauthenticated) {
@@ -297,6 +297,10 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
                 } catch (ignored: Exception) {
                 }
             }
+            // The attempt's stretched code, gone with the attempt. A heap dump taken minutes later
+            // would otherwise still hold the thing that authenticated handing over the PSK. The
+            // connection's transport keys are its own arrays, so nothing reads this once it is closed.
+            key?.fill(0)
         }
     }
 
@@ -318,17 +322,6 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
             socket.close()
         } catch (ignored: Exception) {
         }
-        // The channel key dies with the window. It is the code's only stretched form, so a heap
-        // dump taken minutes later would otherwise still contain the thing that authenticates
-        // handing over the PSK. Safe to do here and only here: the socket is closed above, so no
-        // further caller can be served, and a Connection derives its per-direction keys from this
-        // array once, at construction, into arrays of its own. (A pairing Connection does keep the
-        // array as its `matchedSecret`, but nothing reads that on a pairing channel; it exists for
-        // the key-rotation logic on ordinary links, and every such connection is closed by now.)
-        //
-        // Idempotent on purpose: shut() is reached both from close() and from the accept loop's
-        // finally, and zeroing an already-zeroed array costs nothing.
-        java.util.Arrays.fill(key, 0.toByte())
     }
 
     /** Give up on the window early: the user closed the sheet, or turned discovery off. */
@@ -358,9 +351,9 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
          *
          * **It does not have to cover the joiner's key derivation**, and that is worth writing down
          * because the two look as though they might overlap. They cannot, and the reason is structural
-         * rather than arithmetic: the joiner derives its channel key *before* it opens a socket
-         * ([PairJoiner.join] derives, then dials), so by the time this question is asked the slow
-         * part of the other end is already paid for. The separation is what makes this timeout safe, not
+         * rather than arithmetic: the joiner derives its channel key inside the handshake, before its
+         * third message, and this question is asked only after the handshake and PAIR_ASK, so by then
+         * the slow part of the other end is already paid for. The separation is what makes this timeout safe, not
          * the size of the derivation on the other side of it. What this timeout is spent against is one
          * [HANDSHAKE_MS]-bounded read plus a person reading a dialog. The joiner's own wait is
          * the mirror image: it must be at least this long, because after PAIR_ASK it is waiting on a

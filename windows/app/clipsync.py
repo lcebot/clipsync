@@ -6,12 +6,14 @@ mirrors the Windows clipboard both ways.  Packaged, it runs as `ClipSync.exe --s
 source, run it with pythonw.exe so no console window shows.
 
 Inbound and outbound connections are the same thing once the handshake is over: the same
-SecureChannel, the same registry in SyncState.clients, the same broadcast.  Only the nonce exchange
-differs, by which end opened the socket.
+SecureChannel, the same registry in SyncState.clients, the same broadcast.  Only the handshake
+role differs, by which end opened the socket.
 
 Protocol (must match the Android side, see Connection.kt / SyncService.kt):
-  handshake : client -> 32B Nc ; server -> 32B Ns
-  keys      : HKDF-SHA256(ikm=PSK, salt=Nc||Ns, info="clipsync c2s"/"clipsync s2c") -> 32B each
+  handshake : Noise_XXpsk3_25519_ChaChaPoly_SHA256 (clipsync_noise), the dialler as initiator,
+              prologue "clipsync link" ("clipsync pair" for pairing); each message is u32 BE len ||
+              message, with empty payloads, so 48, 112 and 64 bytes
+  keys      : Split(): the initiator sends with the first key and the responder with the second
   nonce     : 12B = 4 zero bytes || u64 big-endian counter, per direction, starts at 0
   frame     : u32 BE len || ChaCha20-Poly1305(type(1B) || payload)
   types     : 1 HELLO   2 BYE {reason}   3 PING {t1}   4 PONG {t1,t2,t3}   5 KEYS {psk,since,next}
@@ -23,7 +25,7 @@ Protocol (must match the Android side, see Connection.kt / SyncService.kt):
              13 END {sha256}          14 ABORT {sha256,reason}
              15 PAIR_ASK  16 PAIR_KEY {psk,port,device,type}
              17 RELAY_ASK {sha256,size}  18 RELAY_OK {sha256}  19 RELAY_NO {sha256,reason}
-             20 PEERS {peers: [{id,name,type,persistent,battery}]}
+             20 PEERS {peers: [{session,id,name,type,persistent,battery,lan,limit}]}
 
 Text goes as CLIP (JSON, <= max_bytes; sha256 is always over the LF-normalised text, so the two
 platforms agree about a clip that came from a CRLF clipboard).  Files: an OFFER is answered with
@@ -86,13 +88,15 @@ from concurrent.futures import ThreadPoolExecutor
 from clipsync_config import (CHUNK, LOG_PATH, Cfg, is_self, Schedule,  # noqa: E402
                              save_schedule, read_config, random_psk_hex,
                              short_key, check_psk, EXTEND_MS, PRE_RETIRE_MS)
+import clipsync_config   # noqa: E402
 from clipsync_image import bmp_to_png, png_and_dib   # noqa: E402
-from clipsync_node import declaration, node_id, node_name, short_id   # noqa: E402
+from clipsync_node import declaration, device_id, identity, node_name, session_id, short_id   # noqa: E402
 # Frame types, the key schedule and SecureChannel, so that clipsync_pair.py can speak the protocol
 # without importing this module and its side effects.  A star import, unusually, because these are
 # the protocol's vocabulary and the whole file refers to them unqualified, which is what `__all__`
 # over there is there to keep honest.
 from clipsync_proto import *   # noqa: E402,F403
+from clipsync_trust import TrustList   # noqa: E402
 
 MAP_SAVE_EVERY = 8         # persist the received-chunk bitmap every N chunks
 WANT_RETRIES = 3           # how often the receiver re-asks for missing chunks in one session
@@ -152,8 +156,8 @@ def local_ts(ts, ch: SecureChannel) -> int:
 def priority_key(persistent: bool, node_type: str) -> tuple:
     """Comparable priority tuple for relay election: lower is higher priority.
 
-    One total order, compared left to right: `(persistent, type, id)`, where pc beats tablet beats
-    phone. The caller appends the node id as the last component, and that is what makes the order
+    One total order, compared left to right: `(persistent, type, session)`, where pc beats tablet
+    beats phone. The caller appends the session as the last component, and that is what makes the order
     **total**: every node computes the same answer from the same declarations, so the relay is
     derived rather than elected and not one message is exchanged to decide it.
 
@@ -218,7 +222,7 @@ class RelayWait:
         self.sha256 = sha
         self.offer_hdr = hdr
         self.origin = origin           # SecureChannel of the originator
-        self.candidates = candidates   # priority-sorted node ids
+        self.candidates = candidates   # priority-sorted sessions
         # What the candidates were chosen for: the size the limits are checked against (a group's
         # total for one of its files), whether the originator lifted the limits, and whether this
         # node may fall back to fetching from the origin itself once the walk runs out.
@@ -332,9 +336,9 @@ def expand(ranges) -> list:
 
 
 def same_peer(a, b) -> bool:
-    """Whether two links reach one device. By node id as well as by identity, because a link
+    """Whether two links reach one device. By session as well as by object, because a link
     displaced by a newer one to the same peer still names the transfers it started."""
-    return a is b or (a is not None and b is not None and bool(a.node_id) and a.node_id == b.node_id)
+    return a is b or (a is not None and b is not None and bool(a.session) and a.session == b.session)
 
 
 class Partial:
@@ -380,12 +384,12 @@ class Partial:
         # Carried from the OFFER because the forwarding decision is made when the file is complete,
         # which may be minutes and one restart later: who it came from, who already has it, and
         # whether it had been forwarded once already.
-        self.origin_id = str(hdr.get("from", ""))
+        self.origin_session = str(hdr.get("from", ""))
         self.to = [str(x) for x in (hdr.get("to") or [])]
         self.forwarded = bool(hdr.get("forwarded", False))
         self.limit_waived = bool(hdr.get("limit_waived", False))
         self.hdr = {"seq": self.seq, "name": self.name, "mime": self.mime, "size": self.size,
-                    "sha256": self.sha, "from": self.origin_id, "to": self.to,
+                    "sha256": self.sha, "from": self.origin_session, "to": self.to,
                     "forwarded": self.forwarded, "limit_waived": self.limit_waived}
         self.n = nchunks(self.size)
         if part is None:
@@ -1130,7 +1134,7 @@ class GroupRx:
         self.origin = origin
         self.seq = int(hdr.get("seq", 0) or 0)
         self.ts = local_ts(hdr.get("ts"), origin)     # set again with `origin`
-        self.from_id = str(hdr.get("from", ""))
+        self.from_session = str(hdr.get("from", ""))
         self.to = [str(x) for x in (hdr.get("to") or [])]
         self.forwarded = bool(hdr.get("forwarded", False))
         self.limit_waived = bool(hdr.get("limit_waived", False))
@@ -1158,17 +1162,17 @@ class SyncState:
         self.cache = cache
         self.lock = threading.Lock()
         self.clients: set[SecureChannel] = set()
-        # The live links, keyed by the peer's node id. Keyed by id and not by address because that
-        # is what makes a duplicate visible: two names can be two names for one machine, and the
-        # only moment that becomes knowable is when a second handshake returns an id already held.
+        # The live links, keyed by the peer's session. Keyed by session and not by address because
+        # that is what makes a duplicate visible: two names can be two names for one machine, and the
+        # only moment that becomes knowable is when a second handshake returns a session already held.
         self.by_peer: dict[str, SecureChannel] = {}
-        # The version of the clip this node currently holds: `(wall-clock ms, node id)`, compared
+        # The version of the clip this node currently holds: `(wall-clock ms, session)`, compared
         # lexicographically, last writer wins. There is no hub and no monotonic sequence number, so
         # this is the only answer to "which clip is newer", and it has to be one every node
         # computes the same way. Incoming versions are normalised by the per-link clock offset
         # before being compared against it.
         self.clip_ts = 0
-        self.clip_from = node_id()   # node id of whoever produced the current clip
+        self.clip_from = session_id()   # session of whoever produced the current clip
         self.clip_sha = None         # SHA-256 hex of the current clip content
         self.latest_item = None      # the Item, for catch-up and relay
         # Last 64 "ts:from:sha" keys, for dedup across any topology. The sha is part of the key
@@ -1195,7 +1199,7 @@ class SyncState:
         self.last_announce = 0.0     # monotonic time of the last T_KEYS broadcast (rate limit)
         self.last_announced_keys = None   # (psk, since, next) of it; only exact repeats are damped
         self.aborted = {}            # maps a sha to the time every transfer of it here was called off
-        self.stopped = {}            # maps (sha, peer id) to the time that peer called off what we send it
+        self.stopped = {}            # maps (sha, peer session) to the time that peer called off what we send it
         self.pushing = set()         # shas we are currently pushing over our own data connections
         # Shas with a debounced re-ask already armed (see _schedule_reask). One timer per file at a
         # time: eight streams of one transfer can end within microseconds of each other, and one
@@ -1211,7 +1215,7 @@ class SyncState:
         # neighbourhood and can build an OFFER `to` list naming devices it has no connection to.
         # A full snapshot, replaced entirely on each T_PEERS; dropped when the sender disconnects.
         self.indirect: dict[str, list[dict]] = {}
-        # Peers that said BYE {reason: idle}, by node id, and that is the whole reason this is a
+        # Peers that said BYE {reason: idle}, by session, and that is the whole reason this is a
         # set here rather than a flag on the dialler.
         #
         # Two devices that found each other over mDNS both dial, one of the two links is dropped as
@@ -1229,6 +1233,10 @@ class SyncState:
         # Key rotation state, mirroring KeyRotation.kt's cfg.keys / cfg.rotate.
         self.schedule = cfg.keys
         self.rotate = cfg.rotate
+        # Which devices may use which old key (clipsync_trust). Pruned to the schedule this process
+        # starts with, since a key changed in the settings window takes its list with it.
+        self.trust = TrustList(clipsync_config.TRUST_PATH)
+        self.trust.prune(self.schedule)
         # Held across reading the schedule, computing the next one and persisting it, by on_keys on
         # every link's thread and by check_rotation on the rotation clock. Two of them starting
         # from the same schedule would each persist a result missing the other's change, such as a
@@ -1257,17 +1265,20 @@ class SyncState:
                 self.cfg.psk_hex = sched.psk
         except Exception as e:
             log.warning("rotation: could not save schedule: %s", e)
+            return
+        # A key that has left the ring takes its list with it.
+        self.trust.prune(sched)
 
     # -- link registry --
     #
     # The same node can be reachable two ways at once, a listed address *and* its mDNS
     # advertisement, or two listed names pointing at one machine, and both sides may dial each
-    # other in the same moment. When a second connection to a known id appears, three rules decide
+    # other in the same moment. When a second connection to a known session appears, three rules decide
     # which one goes:
     #
     #   1. keep the one whose peer address is on-link, drop the other;
     #   2. if both are on-link or neither is, and the two were opened by *different* nodes, the node
-    #      with the larger id closes the connection it opened;
+    #      with the larger session closes the connection it opened;
     #   3. if both were opened by the *same* node, two names for one machine, keep the older.
     #
     # Rule 2's asymmetry is essential: if both sides closed, the pair would disconnect entirely.
@@ -1287,13 +1298,13 @@ class SyncState:
         if old.lan != new.lan:
             return old if new.lan else new                 # 1. keep the one that is on-link
         if old.initiator != new.initiator:
-            # 2. opened by different nodes: the link opened by the *larger* id goes. `initiator` is
+            # 2. opened by different nodes: the link opened by the *larger* session goes. `initiator` is
             # true for the links this PC opened, so this picks a side, not a link we happen to own.
             #
             # The larger node's link is the one to close; performing it from whichever end notices
             # first is the same close of the same socket, both ends name the same loser, and it
             # does not depend on the larger node having both links registered yet.
-            loser_is_ours = node_id() > str(new.node_id or "")
+            loser_is_ours = session_id() > str(new.session or "")
             return old if old.initiator == loser_is_ours else new
         # 3. same opener, two names for one machine. Keep the older: it is the one already carrying
         # traffic, and `new` is the newer by construction, having registered second.
@@ -1306,30 +1317,40 @@ class SyncState:
         :return: None when `ch` is now the link for its peer, or the reason it must be closed with.
                  When the incumbent loses instead it is closed from here and `ch` takes its place.
         """
-        if not ch.node_id:
-            # Protocol 2 requires one, and without it none of the rules above can be applied: an
+        if not ch.session:
+            # HELLO requires one, and without it none of the rules above can be applied: an
             # anonymous peer cannot be recognised as a duplicate, or as this PC.
-            return "no node id"
+            return "no session"
         with self.lock:
             # A peer that has just completed a handshake is awake, whatever it said last time it
             # left. Dropped here and not on the BYE, so it also covers the peer coming back on a
             # link some *other* thread dialled.
-            self.idle_peers.discard(ch.node_id)
-            other = self.by_peer.get(ch.node_id)
+            self.idle_peers.discard(ch.session)
+            other = self.by_peer.get(ch.session)
             if other is None or other is ch:
                 self.clients.add(ch)
-                self.by_peer[ch.node_id] = ch
+                self.by_peer[ch.session] = ch
                 return None
             if self._duplicate_loser(other, ch) is ch:
                 return "duplicate"
             self.clients.discard(other)
             self.clients.add(ch)
-            self.by_peer[ch.node_id] = ch
+            self.by_peer[ch.session] = ch
         log.info("two links to %s [%s], closing the %s one", other.device,
-                 short_id(other.node_id), "outbound" if other.initiator else "inbound")
+                 short_id(other.session), "outbound" if other.initiator else "inbound")
         other.superseded = True
         other.bye("duplicate")
         return None
+
+    def note_link(self, ch: "SecureChannel"):
+        """A control link's HELLO is in, its id matching its handshake: put the device on the trust
+        list of the key that handshake used, on whichever end dialled."""
+        if ch.device_id == device_id():
+            # Not refused, because a copied data folder is a working setup until somebody notices,
+            # and the session tells the two apart everywhere it matters.
+            log.warning("%s [%s] holds this PC's own identity key; was the data folder copied?",
+                        ch.device, short_id(ch.session))
+        self.trust.record(ch.matched_secret, ch.device_id)
 
     def unregister(self, ch: "SecureChannel"):
         """Conditional on still being the registered link: a replacement may already have taken it."""
@@ -1338,13 +1359,13 @@ class SyncState:
             # transfer, and so does a link that lost a duplicate race, while the peer is still
             # connected; taking either for the peer leaving would drop its roster and walk away
             # from a relay that is still there.
-            held = bool(ch.node_id) and self.by_peer.get(ch.node_id) is ch
+            held = bool(ch.session) and self.by_peer.get(ch.session) is ch
             self.clients.discard(ch)
             if held:
-                del self.by_peer[ch.node_id]
+                del self.by_peer[ch.session]
                 # Drop what this peer told us about its peers: the roster is a snapshot of one
                 # node's direct links, so with that node gone there is nothing left to vouch for it.
-                self.indirect.pop(ch.node_id, None)
+                self.indirect.pop(ch.session, None)
         if held:
             # The remaining peers need to know this one is gone, or their own `to` lists go on
             # naming a device they cannot reach through us.
@@ -1352,7 +1373,7 @@ class SyncState:
             # If a relay we were waiting on disconnected, walk to the next candidate rather than
             # falling back to the origin; see _ask_relay.
             for rw in list(self.relay_waits.values()):
-                if ch.node_id == self._current_relay_for(rw) and self._advance(rw, ch.node_id):
+                if ch.session == self._current_relay_for(rw) and self._advance(rw, ch.session):
                     self._ask_relay(rw)
             # A file we relay from this peer with no stream running has nothing left to end it.
             # The re-ask finds the origin gone and gives up, which tells our waiters.
@@ -1368,7 +1389,7 @@ class SyncState:
             # running, and asking again would displace it.
             for rw in list(self.relay_waits.values()):
                 pt = self.cache.partials.get(rw.sha256)
-                if ch.node_id == self._current_relay_for(rw) and rw.fetching \
+                if ch.session == self._current_relay_for(rw) and rw.fetching \
                         and pt is not None and pt.origin is ch:
                     self._ask_relay(rw)
         # Remove this channel from relay-accepted waiter sets, and a set it leaves empty with it: a
@@ -1389,12 +1410,12 @@ class SyncState:
         """Record an idle goodbye against the peer, whichever link it arrived on.
 
         Called from both ends of every control connection, the accepting one as well as the
-        dialling one, because that is the whole point of keeping it by node id: the link that hears
+        dialling one, because that is the whole point of keeping it by session: the link that hears
         the goodbye is often not the link that would otherwise redial.
         """
-        if reason == BYE_IDLE and ch.node_id:
+        if reason == BYE_IDLE and ch.session:
             with self.lock:
-                self.idle_peers.add(ch.node_id)
+                self.idle_peers.add(ch.session)
 
     def is_idle(self, node: str) -> bool:
         with self.lock:
@@ -1406,7 +1427,7 @@ class SyncState:
             with self.lock:
                 self.idle_peers.discard(node)
 
-    def known_peer_ids(self) -> set:
+    def known_peer_sessions(self) -> set:
         """Direct peers ∪ the peers they reported.  The full `to` set for OFFER and CLIP.
 
         Naming a device this node cannot reach is the point: it tells whoever *can* reach it that
@@ -1414,10 +1435,10 @@ class SyncState:
         compute a sound relay decision instead of one based on the forwarder's own client list.
         """
         with self.lock:
-            result = {c.node_id for c in self.clients if c.node_id}
+            result = {c.session for c in self.clients if c.session}
             for entries in self.indirect.values():
                 for entry in entries:
-                    pid = entry.get("id")
+                    pid = entry.get("session")
                     if pid:
                         result.add(pid)
         return result
@@ -1503,7 +1524,7 @@ class SyncState:
         during a wait speaks for its relay leg alone.
         """
         with self.lock:
-            self._stamp(self.stopped, (sha, ch.node_id or ""))
+            self._stamp(self.stopped, (sha, ch.session or ""))
             waiters = self.relay_accepted.get(sha)
             if waiters is not None:
                 waiters -= {c for c in waiters if same_peer(c, ch)}
@@ -1521,11 +1542,11 @@ class SyncState:
             # RELAY_NO left to send, so the start clock runs again and moves the walk on if none comes.
             log.info("%s stopped passing on %s: %s", ch.device, sha[:12], reason)
             with self.lock:
-                rearm = bool(ch.node_id) and ch.node_id == self._current_relay_for(rw) and rw.fetching
+                rearm = bool(ch.session) and ch.session == self._current_relay_for(rw) and rw.fetching
                 if rearm:
                     rw.fetching = False
             if rearm:
-                self._arm_relay_timeout(rw, ch.node_id, RELAY_START_TIMEOUT_S)
+                self._arm_relay_timeout(rw, ch.session, RELAY_START_TIMEOUT_S)
             return
         pt = self.cache.partials.get(sha)
         if pt is None or pt.finalized or pt.complete() or not same_peer(pt.origin, ch):
@@ -1553,7 +1574,7 @@ class SyncState:
                 self.stopped.pop((sha, peer or ""), None)
 
     # -- frames --
-    def header(self, item: Item, *, forwarded: bool = False, from_id: str = "",
+    def header(self, item: Item, *, forwarded: bool = False, from_session: str = "",
                seq: int = 0, ts: int = 0, to=None, group: Item = None, index: int = 0,
                limit_waived: bool = False) -> dict:
         """An OFFER header.
@@ -1572,8 +1593,8 @@ class SyncState:
         seq = seq or int(time.time() * 1000)
         hdr = {"seq": seq, "ts": ts or seq, "name": item.name, "mime": item.mime,
                "size": item.size, "sha256": item.sha256, "forwarded": forwarded,
-               "from": from_id or node_id(),
-               "to": list(self.known_peer_ids()) if to is None else list(to)}
+               "from": from_session or session_id(),
+               "to": list(self.known_peer_sessions()) if to is None else list(to)}
         if group is not None:
             # A member of a group: which group, where in it, and the group's total, so the receiver
             # can refuse the whole group on its first OFFER rather than part of the way through.
@@ -1592,22 +1613,22 @@ class SyncState:
                 keep.update(g.paths.values())
         return keep
 
-    def announce(self, item: Item, targets, *, ts=0, from_id="", forwarded=False, extra_to=None,
+    def announce(self, item: Item, targets, *, ts=0, from_session="", forwarded=False, extra_to=None,
                  seq=0):
         """Push text, or offer a file or a group.
 
         `ts` is the version in this node's clock, which a forwarder passes in; without it text goes
         at the current clip's version and a file at its `seq`, as an originator's does."""
-        all_ids = self.known_peer_ids()
+        all_sessions = self.known_peer_sessions()
         if extra_to:
-            all_ids |= extra_to
+            all_sessions |= extra_to
         for c in targets:
             try:
                 if item.kind == "text":
                     c.send_json(T_CLIP, {
                         "ts": ts or self.clip_ts,
-                        "from": from_id or self.clip_from,
-                        "to": list(all_ids),
+                        "from": from_session or self.clip_from,
+                        "to": list(all_sessions),
                         "forwarded": forwarded,
                         "mime": "text/plain",
                         "sha256": item.sha256,
@@ -1621,13 +1642,13 @@ class SyncState:
                     # itself, so the offers only have to tell it what the group holds.
                     group_seq = seq or int(time.time() * 1000)
                     for i, m in enumerate(item.members):
-                        c.send_json(T_OFFER, self.header(m, forwarded=forwarded, from_id=from_id,
-                                                         seq=group_seq, ts=ts, to=all_ids, group=item,
+                        c.send_json(T_OFFER, self.header(m, forwarded=forwarded, from_session=from_session,
+                                                         seq=group_seq, ts=ts, to=all_sessions, group=item,
                                                          index=i, limit_waived=item.limit_waived))
                     log.info("offered %s to %s%s", item, c.device, " (forwarded)" if forwarded else "")
                 else:
-                    c.send_json(T_OFFER, self.header(item, forwarded=forwarded, from_id=from_id,
-                                                     seq=seq, ts=ts, to=all_ids,
+                    c.send_json(T_OFFER, self.header(item, forwarded=forwarded, from_session=from_session,
+                                                     seq=seq, ts=ts, to=all_sessions,
                                                      limit_waived=item.limit_waived))
                     log.info("offered %s to %s%s", item.name, c.device,
                              " (forwarded)" if forwarded else "")
@@ -1644,7 +1665,7 @@ class SyncState:
         """
         with self.lock:
             item = self.latest_item
-            ts, from_id, sha = self.clip_ts, self.clip_from, self.clip_sha
+            ts, from_session, sha = self.clip_ts, self.clip_from, self.clip_sha
         # Files take part too, same as Android's catchUp(). announce() sends them as an OFFER, and
         # a peer that already has the bytes answers HAVE, so the cost of offering something it
         # does not need is one frame, while *not* offering would leave a device that went offline
@@ -1655,9 +1676,9 @@ class SyncState:
         if peer_clip_sha and peer_clip_sha == sha:
             return
         # Version comparison: (ts, from) lexicographic.  HELLO does not carry clip_from,
-        # so ch.node_id is an approximation, which is wrong when the peer's clip was originated by a
+        # so ch.session is an approximation, which is wrong when the peer's clip was originated by a
         # third node.  The sha check above handles the common case; this guard is a tiebreak.
-        if peer_clip_ts > 0 and (ts, from_id) <= (peer_clip_ts, ch.node_id or ""):
+        if peer_clip_ts > 0 and (ts, from_session) <= (peer_clip_ts, ch.session or ""):
             return
         # At the clip's own version, so a file is not passed off as newer than it is.
         self.announce(item, [ch], ts=ts)
@@ -1705,7 +1726,7 @@ class SyncState:
             # Files are versioned exactly like text, so HELLO states what this node really holds
             # and catch_up can tell a peer that missed a file apart from one that has it.
             self.clip_ts = int(time.time() * 1000)
-            self.clip_from = node_id()
+            self.clip_from = session_id()
             self.clip_sha = h
             targets = list(self.clients)
             # A copy here outranks any group still arriving, which would otherwise land on the
@@ -1751,7 +1772,7 @@ class SyncState:
         # The relay we asked is the exception: its OFFER carries the originator's seq and from, so it
         # has the very key the originator's OFFER put in the set, and is the answer we are waiting for.
         rw = self.relay_waits.get(sha)
-        from_relay = rw is not None and bool(origin.node_id) and origin.node_id == self._current_relay_for(rw)
+        from_relay = rw is not None and bool(origin.session) and origin.session == self._current_relay_for(rw)
         seen_key = "%s:%s:%s" % (int(hdr.get("seq", 0) or 0), str(hdr.get("from", "")), sha)
         with self.lock:
             seen = seen_key in self.seen_set and not from_relay
@@ -1811,11 +1832,11 @@ class SyncState:
                 rw.fetching = True
             pt = self.cache.partials.get(sha)
             if again and pt is not None and pt.streams > 0:
-                log.info("offer from relay %s: %s, already on its way", short_id(origin.node_id), name)
+                log.info("offer from relay %s: %s, already on its way", short_id(origin.session), name)
                 return
             # Offered again with nothing arriving: a relay that drives the link puts off a WANT
             # for a file it is still receiving, and offers it again once it has it.
-            log.info("offer from relay %s: %s, want directly", short_id(origin.node_id), name)
+            log.info("offer from relay %s: %s, want directly", short_id(origin.session), name)
             self._want_from_peer(hdr, origin)
             return
         self._fetch(hdr, origin, size, waived)
@@ -1841,7 +1862,7 @@ class SyncState:
         if to_list and offer_from:
             candidates = self._build_candidate_list(offer_from, origin, set(str(x) for x in to_list),
                                                     size, waived)
-            if candidates and candidates[0] != node_id() and candidates[0] != offer_from:
+            if candidates and candidates[0] != session_id() and candidates[0] != offer_from:
                 # A fresh offer takes back an earlier calling off, which would otherwise stop the
                 # walk from ever falling back to the origin.
                 self.clear_abort(sha)
@@ -1987,7 +2008,7 @@ class SyncState:
         item = Item.group(members, limit_waived=g.limit_waived)
         item._sha = g.id                        # the originator's id, which every node keys on
         origin = g.origin
-        author = g.from_id or (origin.node_id or "")
+        author = g.from_session or (origin.session or "")
         with self.lock:
             if g.id in self.sent_hashes or g.id in self.remote_hashes:
                 return
@@ -2017,10 +2038,10 @@ class SyncState:
             return
         to_set = set(g.to)
         to_set.add(author)
-        to_set.add(node_id())
-        targets = [c for c in others if c.node_id and c.node_id not in to_set]
+        to_set.add(session_id())
+        targets = [c for c in others if c.session and c.session not in to_set]
         if targets:
-            self.announce(item, targets, forwarded=True, from_id=g.from_id or node_id(),
+            self.announce(item, targets, forwarded=True, from_session=g.from_session or session_id(),
                           seq=g.seq, ts=g.ts, extra_to=to_set)
 
     def _want_from_peer(self, hdr: dict, origin: SecureChannel):
@@ -2079,7 +2100,7 @@ class SyncState:
                 log.warning("%s wants %s but it is not in the cache any more", origin.device, sha[:12])
                 origin.send_json(T_ABORT, {"sha256": sha, "reason": "not available any more"})
                 return
-        self.clear_abort(sha, origin.node_id or "")
+        self.clear_abort(sha, origin.session or "")
         if not origin.drives_transfer():
             # The other end opens the streams on this link: it will PULL, and serve_pull answers.
             log.info("%s wants %s: waiting for its data connections", origin.device, sha[:12])
@@ -2195,24 +2216,24 @@ class SyncState:
         self.cache.put(pt.sha, path, origin="remote")
         self.cache.names[pt.sha] = pt.name
         log.info("saved %s", path)
-        self._receipt(pt.sha, pt.origin_id)
+        self._receipt(pt.sha, pt.origin_session)
         # Offer it to every waiter that asked us to relay this file, carrying the originator's
         # seq/from, since this is the only caller that still holds them, and without them the completed
         # offer would land under a different seen-set key than the early one already sent.
-        self.offer_to_waiters(pt.sha, seq=pt.seq, from_id=pt.origin_id, ts=pt.ts)
+        self.offer_to_waiters(pt.sha, seq=pt.seq, from_session=pt.origin_session, ts=pt.ts)
         if self._member_done(pt.sha, path):
             return
         received = Item.from_path(path, pt.mime, pt.sha)
         received.limit_waived = pt.limit_waived
         self._apply_remote(received, pt.origin or ch, forwarded=pt.forwarded, to=pt.to,
-                           from_id=pt.origin_id, seq=pt.seq, ts=pt.ts)
+                           from_session=pt.origin_session, seq=pt.seq, ts=pt.ts)
 
-    def _receipt(self, sha: str, origin_id: str):
+    def _receipt(self, sha: str, origin_session: str):
         """Tell the originator a file is here, whichever way it came. A HAVE after the fact: it is
         what lets the originator count a device that got the file through a relay, or by pulling
         it, as done."""
         with self.lock:
-            ch = self.by_peer.get(origin_id) if origin_id else None
+            ch = self.by_peer.get(origin_session) if origin_session else None
         if ch is None:
             return
         try:
@@ -2266,7 +2287,7 @@ class SyncState:
             for idx in expand(ranges):
                 if idx < 0 or idx >= n:
                     continue
-                if self.is_stopped(sha, ch.node_id):
+                if self.is_stopped(sha, ch.session):
                     ch.send_json(T_ABORT, {"sha256": sha, "reason": "aborted"})
                     return
                 f.seek(idx * CHUNK)
@@ -2295,9 +2316,9 @@ class SyncState:
             sock.connect(addr)
             sock.settimeout(HANDSHAKE_READ_TIMEOUT)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            ch = SecureChannel(sock, psk, self.cfg.max_frame, initiator=True)
-            # The nonces are in. The first frame on a data connection waits for the peer to read
-            # the file, so the short handshake leash ends here.
+            ch = SecureChannel(sock, identity(), self.cfg.max_frame, initiator=True, psk=psk)
+            # The handshake is through. The first frame on a data connection waits for the peer to
+            # read the file, so the short handshake leash ends here.
             sock.settimeout(READ_TIMEOUT)
         except Exception:
             try:
@@ -2306,9 +2327,11 @@ class SyncState:
                 pass
             raise
         # A data connection's HELLO is deliberately short: it enrols nothing, so it carries only
-        # what the accepter needs to route it: who we are, and which file this stream is for.
-        ch.send_json(T_HELLO, {"v": PROTOCOL_VERSION, "id": node_id(), "device": node_name(),
-                               "role": "data", "sha256": sha})
+        # what the accepter needs to route it: who we are, and which file this stream is for. The
+        # session names the link it belongs to, which the accepter checks against the identity this
+        # handshake proved.
+        ch.send_json(T_HELLO, {"v": PROTOCOL_VERSION, "session": session_id(), "id": device_id(),
+                               "device": node_name(), "role": "data", "sha256": sha})
         return ch
 
     @staticmethod
@@ -2468,7 +2491,7 @@ class SyncState:
             ch = self._data_connect(control, sha)
             with open(path, "rb") as f:
                 for idx in mine:
-                    if self.is_stopped(sha, control.node_id):
+                    if self.is_stopped(sha, control.session):
                         return
                     f.seek(idx * CHUNK)
                     ch.send(T_CHUNK, struct.pack(">I", idx) + f.read(CHUNK))
@@ -2481,7 +2504,7 @@ class SyncState:
             except Exception:
                 pass
         except Exception as e:
-            if not self.is_stopped(sha, control.node_id):
+            if not self.is_stopped(sha, control.session):
                 log.info("push stream for %s failed: %s", sha[:12], e)
         finally:
             if ch is not None:
@@ -2536,22 +2559,22 @@ class SyncState:
         if not forwarded and others:
             to_set = set(msg.get("to") or [])
             to_set.add(remote_from)
-            to_set.add(node_id())
-            forward_targets = [c for c in others if c.node_id and c.node_id not in to_set]
+            to_set.add(session_id())
+            forward_targets = [c for c in others if c.session and c.session not in to_set]
             if forward_targets:
-                self.announce(item, forward_targets, ts=norm_ts, from_id=remote_from,
+                self.announce(item, forward_targets, ts=norm_ts, from_session=remote_from,
                               forwarded=True, extra_to=to_set)
                 for c in forward_targets:
                     log.info("forwarded clip to %s", c.device)
 
-    def _newer_locked(self, norm_ts: int, from_id: str) -> bool:
-        """Whether a received clip, at `norm_ts` in this node's clock and made by `from_id`, is
+    def _newer_locked(self, norm_ts: int, from_session: str) -> bool:
+        """Whether a received clip, at `norm_ts` in this node's clock and made by `from_session`, is
         newer than the one this node holds, and so may replace it. The one comparison for text,
         files and groups alike; the caller holds the lock."""
-        return self.clip_ts <= 0 or (norm_ts, from_id) > (self.clip_ts, self.clip_from)
+        return self.clip_ts <= 0 or (norm_ts, from_session) > (self.clip_ts, self.clip_from)
 
     def _apply_remote(self, item: Item, origin: SecureChannel, *, forwarded: bool = False,
-                      to=None, from_id: str = "", seq: int = 0, ts: int = 0):
+                      to=None, from_session: str = "", seq: int = 0, ts: int = 0):
         """Apply a received file to the local clipboard, and forward it where text would go.
 
         Forwarding is the same rule as for text (`on_remote_text`), and it has to be: unconditional
@@ -2566,7 +2589,7 @@ class SyncState:
         same as Android's adoptFile.
         """
         h = item.sha256
-        author = from_id or (origin.node_id or "")
+        author = from_session or (origin.session or "")
         with self.lock:
             if h in self.sent_hashes or h in self.remote_hashes:
                 return
@@ -2596,10 +2619,10 @@ class SyncState:
             return                       # one hop only, as for text
         to_set = set(to or ())
         to_set.add(author)
-        to_set.add(node_id())
-        targets = [c for c in others if c.node_id and c.node_id not in to_set]
+        to_set.add(session_id())
+        targets = [c for c in others if c.session and c.session not in to_set]
         if targets:
-            self.announce(item, targets, forwarded=True, from_id=from_id or node_id(),
+            self.announce(item, targets, forwarded=True, from_session=from_session or session_id(),
                           seq=seq, ts=ts, extra_to=to_set)
 
     # -- relay coordination --
@@ -2609,7 +2632,7 @@ class SyncState:
         with self.lock:
             entries = list(self.indirect.get(via, ()))
         for e in entries:
-            if isinstance(e, dict) and e.get("id") == to:
+            if isinstance(e, dict) and e.get("session") == to:
                 return int(e.get("limit", 0) or 0)
         return None
 
@@ -2634,7 +2657,7 @@ class SyncState:
         # lists, so nobody would ask it to relay and it would never ask anyone else either, and the
         # file would go the expensive way round with no log line anywhere saying why.
         if direct:
-            cands.append((node_id(), priority_key(not self.cfg.relay_opt_out, "pc")))
+            cands.append((session_id(), priority_key(not self.cfg.relay_opt_out, "pc")))
         # Origin, if on LAN.
         if origin_ch.lan and direct:
             cands.append((offer_from, priority_key(origin_ch.persistent, origin_ch.node_type)))
@@ -2661,7 +2684,7 @@ class SyncState:
         wrong.
         """
         with self.lock:
-            entries = self.indirect.get(ch.node_id or "")
+            entries = self.indirect.get(ch.session or "")
             entries = list(entries) if entries is not None else None
             peers = dict(self.by_peer)
         if entries is None:
@@ -2669,20 +2692,20 @@ class SyncState:
         for e in entries:
             if not isinstance(e, dict) or not e.get("lan"):
                 continue
-            r = peers.get(str(e.get("id", "")))
+            r = peers.get(str(e.get("session", "")))
             if r is None or r is ch:
                 continue
             leg = int(e.get("limit", 0) or 0)
             if size <= (min(r.limit, leg) if leg > 0 else r.limit):
-                return r.node_id
+                return r.session
         return None
 
     def _current_relay_for(self, rw: RelayWait):
-        """Return the node id of the relay we are currently asking, or None."""
+        """Return the session of the relay we are currently asking, or None."""
         if rw.next_idx < len(rw.candidates):
             cid = rw.candidates[rw.next_idx]
-            origin_id = rw.origin.node_id if rw.origin else None
-            if cid != node_id() and cid != origin_id:
+            origin_session = rw.origin.session if rw.origin else None
+            if cid != session_id() and cid != origin_session:
                 return cid
         return None
 
@@ -2740,8 +2763,8 @@ class SyncState:
                 if rw.next_idx >= len(rw.candidates):
                     break
                 cid = rw.candidates[rw.next_idx]
-            origin_id = rw.origin.node_id if rw.origin else None
-            if cid == node_id() or cid == origin_id:
+            origin_session = rw.origin.session if rw.origin else None
+            if cid == session_id() or cid == origin_session:
                 break                              # reached self or origin, so stop walking
             if cid in rw.failed:
                 if not self._advance(rw, cid):
@@ -2846,10 +2869,10 @@ class SyncState:
         """Relay accepted our request; wait for its OFFER."""
         sha = str(msg.get("sha256", ""))
         rw = self.relay_waits.get(sha)
-        if rw is None or not origin.node_id or origin.node_id != self._current_relay_for(rw):
+        if rw is None or not origin.session or origin.session != self._current_relay_for(rw):
             return
-        log.info("relay: %s accepted relay for %s", short_id(origin.node_id), sha[:12])
-        self._arm_relay_timeout(rw, origin.node_id, RELAY_START_TIMEOUT_S)
+        log.info("relay: %s accepted relay for %s", short_id(origin.session), sha[:12])
+        self._arm_relay_timeout(rw, origin.session, RELAY_START_TIMEOUT_S)
 
     def on_relay_no(self, msg: dict, origin: SecureChannel):
         """The relay we are asking declined, or its own fetch of the file failed: walk to the next
@@ -2861,19 +2884,19 @@ class SyncState:
         sha = str(msg.get("sha256", ""))
         reason = str(msg.get("reason", ""))
         rw = self.relay_waits.get(sha)
-        if rw is None or not origin.node_id or origin.node_id != self._current_relay_for(rw):
+        if rw is None or not origin.session or origin.session != self._current_relay_for(rw):
             return
         if reason == "aborted":
             self._end_relay_wait(rw, f"{origin.device}: its source called it off")
             return
-        log.info("relay: %s declined %s: %s", short_id(origin.node_id), sha[:12], reason)
+        log.info("relay: %s declined %s: %s", short_id(origin.session), sha[:12], reason)
         # A busy relay may be about to take the file on, which is worth one retry; that is a
         # question only while asking, and a relay already passing the file on is not busy.
         if reason == "busy" and not rw.fetching and not rw.retried:
             rw.retried = True
             jitter = 0.5 + struct.unpack(">H", os.urandom(2))[0] / 65535.0
 
-            def _retry(sha_ref=sha, rw_ref=rw, pid=origin.node_id):
+            def _retry(sha_ref=sha, rw_ref=rw, pid=origin.session):
                 w = self.relay_waits.get(sha_ref)
                 if w is not rw_ref:
                     return
@@ -2896,10 +2919,10 @@ class SyncState:
             t = threading.Timer(jitter, _retry)
             t.daemon = True
             t.start()
-        elif self._advance(rw, origin.node_id):
+        elif self._advance(rw, origin.session):
             self._ask_relay(rw)
 
-    def offer_to_waiters(self, sha: str, *, seq: int = 0, from_id: str = "", ts: int = 0):
+    def offer_to_waiters(self, sha: str, *, seq: int = 0, from_session: str = "", ts: int = 0):
         """Send OFFER to every waiter that asked for this file via RELAY_ASK.
 
         A normal OFFER, deliberately: there is no READY frame, because OFFER already means "I have
@@ -2907,7 +2930,7 @@ class SyncState:
         second half of the transfer on the path that already works: data connections, chunking,
         resume, dedup.
 
-        `seq`/`from_id` are the ORIGINATOR's, passed in by whoever still has the Partial that
+        `seq`/`from_session` are the ORIGINATOR's, passed in by whoever still has the Partial that
         carried them. A relay must not restamp them: they are two thirds of the seen-set key, so a
         waiter that also gets the file by the direct route has to compute the same key from both
         copies; and, just as importantly, the early offer this same relay already sent
@@ -2937,7 +2960,7 @@ class SyncState:
                 # forwarded=True: we are a relay handing on someone else's file, so the waiter that
                 # asked for it must not pass it along again. Matches RelayCoordinator.offerToWaiters.
                 ch.send_json(T_OFFER, self.header(item, forwarded=True, seq=seq, ts=ts,
-                                                  from_id=from_id, to=[ch.node_id], limit_waived=waived))
+                                                  from_session=from_session, to=[ch.session], limit_waived=waived))
                 log.info("relay: offered %s to waiter %s", item.name, ch.device)
             except Exception as e:
                 log.warning("relay: offer to %s failed: %s", ch.device, e)
@@ -2967,8 +2990,8 @@ class SyncState:
                 # forwarder's is. Matches RelayCoordinator.earlyOfferToWaiters.
                 ch.send_json(T_OFFER, {"seq": pt.seq, "ts": pt.ts or pt.seq, "name": pt.name,
                                        "mime": pt.mime, "size": pt.size, "sha256": pt.sha,
-                                       "forwarded": True, "from": pt.origin_id or node_id(),
-                                       "to": [ch.node_id], **({"limit_waived": True} if waived else {})})
+                                       "forwarded": True, "from": pt.origin_session or session_id(),
+                                       "to": [ch.session], **({"limit_waived": True} if waived else {})})
                 log.info("relay: early offer %s to waiter %s (streaming)", pt.name, ch.device)
             except Exception as e:
                 log.warning("relay: early offer to %s failed: %s", ch.device, e)
@@ -2985,7 +3008,7 @@ class SyncState:
         for idx in expand(ranges):
             if idx < 0 or idx >= pt.n:
                 continue
-            if self.is_stopped(sha, ch.node_id):
+            if self.is_stopped(sha, ch.session):
                 ch.send_json(T_ABORT, {"sha256": sha, "reason": "aborted"})
                 return
             deadline = time.monotonic() + 60
@@ -3057,7 +3080,7 @@ def announce_keys(state: SyncState):
 
     A plain time window would be wrong: a real change that lands a second after the previous
     broadcast, a freshly generated successor say, would be swallowed and would not go out until
-    the next phase change, possibly a day later. So the window only suppresses an announcement whose
+    the next phase change, possibly half a day later. So the window only suppresses an announcement whose
     content is identical to the last one. Matches KeyRotation.announceKeys().
     """
     now = time.monotonic()
@@ -3090,11 +3113,11 @@ def send_peers(ch: SecureChannel, state: SyncState):
     with state.lock:
         entries = []
         for c in state.clients:
-            if c.node_id and c.node_id != ch.node_id:
+            if c.session and c.session != ch.session:
                 # `lan` and `limit` describe our link to that peer, which is what lets the receiver of
                 # this roster tell whether we could fetch a file for it, and how large.
                 entries.append({
-                    "id": c.node_id, "name": c.device,
+                    "session": c.session, "id": c.device_id, "name": c.device,
                     "type": c.node_type, "persistent": c.persistent,
                     "battery": c.battery, "lan": c.lan, "limit": c.limit,
                 })
@@ -3121,13 +3144,13 @@ def on_peers(ch: SecureChannel, msg: dict, state: SyncState):
     received one leaves the right state rather than a half-updated view of somebody else's LAN. An
     empty list is a legitimate value: "I have no other peers right now".
     """
-    if not ch.node_id:
+    if not ch.session:
         return
     entries = msg.get("peers", [])
     if not isinstance(entries, list):
         return
     with state.lock:
-        state.indirect[ch.node_id] = entries
+        state.indirect[ch.session] = entries
     names = ", ".join(e.get("name", "?") for e in entries) if entries else "(none)"
     log.info("roster from %s: %d peer(s) [%s]", ch.device, len(entries), names)
 
@@ -3152,8 +3175,9 @@ def on_keys(ch: SecureChannel, msg: dict, state: SyncState):
         before = state.schedule
         now = int(time.time() * 1000)
         # Which key this connection authenticated with decides whether the peer may hand us a key
-        # we have never seen. A peer on a retired ring key is one we still talk to; the ring is what
-        # lets a device that was switched off for a week back in, but rotation exists on the premise
+        # we have never seen. A peer on a retired ring key is one we still talk to, because it is on
+        # that key's trust list; the ring is what lets a device that was switched off for most of a
+        # week back in, but rotation exists on the premise
         # that a superseded key may have leaked, so it does not get to name the next one.
         matched = (ch.matched_secret or b"").hex()
         trusted = bool(matched) and (matched == before.psk or (before.next and matched == before.next))
@@ -3248,45 +3272,43 @@ def client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     ch = None
     try:
-        # Multi-key accept: try every key in the schedule's accepted() list so a peer on the
-        # current key, the successor, or any key still in the ring is let in.
+        # The keys this caller may use, decided once the handshake has told us who it is: the
+        # current key and the successor for anyone, an old key only for a device on its trust list.
         #
-        # Read under the lock and read *together*: rotation rewrites cfg.keys and cfg.psk while this
-        # runs (see persist_schedule), and a list from before the swap paired with a key from after
-        # it authenticates nobody.
-        with state.lock:
-            accepted, psk = cfg.keys.accepted(), cfg.psk
-        if len(accepted) > 1:
-            secrets = []
-            for h in accepted:
-                # A single malformed entry must not fail the whole accept: skipping it costs one
-                # peer that happens to hold that key, while failing here would refuse every inbound
-                # connection this device would ever see.
-                try:
-                    secrets.append(bytes.fromhex(h))
-                except ValueError:
-                    log.warning("keys: skipping a malformed key in the ring (%s)", short_key(h))
-            if not secrets:
-                raise ConnectionError("no usable key in the ring")
-        else:
-            secrets = psk
-        ch = SecureChannel(sock, secrets, cfg.max_frame)
+        # The schedule is read under the lock: rotation replaces cfg.keys while this runs (see
+        # persist_schedule), and a schedule is only consistent as a whole.
+        def psks(hs):
+            with state.lock:
+                sched = cfg.keys
+            return state.trust.candidates(sched, hs.remote_static)
+
+        ch = SecureChannel(sock, identity(), cfg.max_frame, psks=psks)
         hello = ch.read_hello()
         sock.settimeout(READ_TIMEOUT)          # it has spoken; the short leash was for silence
-        if hello.get("role") == "data":
+        role = hello.get("role")
+        if role not in (None, "", "data"):
+            # Pairing has a port of its own; on this one only a peer link or a data connection.
+            raise ConnectionError("a %s connection is not served on this port" % role)
+        if role == "data":
+            # A data connection belongs to a link: its session has to be one we hold, held by the
+            # same device, or a device admitted on one key could open streams in another's name.
+            with state.lock:
+                link = state.by_peer.get(ch.session or "")
+            if link is None or link.remote_static != ch.remote_static:
+                raise ConnectionError("a data connection for no link of this device")
             data_thread(ch, hello, state)
             return
         # Refuse to talk to ourselves. Both ends hold the same PSK, so the handshake succeeds and the
         # node would enrol itself as a peer, broadcasting to itself and comparing versions against
         # its own clips. This is the authority for that; the declared own_addresses are only a fast
         # path that catches it before a socket is opened. Nothing else can replace this rule: a name
-        # that resolves to this machine looks like any other name, and only the id exchange knows
-        # for certain. It is easy to arrange by accident, such as the same config copied onto a second PC,
+        # that resolves to this machine looks like any other name, and only the session exchange
+        # knows for certain. It is easy to arrange by accident, such as the same config copied onto a second PC,
         # a LAN address typed on the machine that owns it, or a name that resolves home, and a device
         # browsing the LAN it advertises on finds itself every single time.
-        if ch.node_id and ch.node_id == node_id():
+        if ch.session and ch.session == session_id():
             # Answer the handshake anyway, then close. The dialler is this same process, and the
-            # only way it can discover that is to read back an id it recognises. Closing without
+            # only way it can discover that is to read back a session it recognises. Closing without
             # replying left it blocked in its own read until the timeout, where an EOF is
             # indistinguishable from a peer that crashed, so it redialled itself forever on the
             # back-off ladder and reported the LAN as failing.
@@ -3296,6 +3318,7 @@ def client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
             except Exception:
                 pass                           # it is closing regardless
             raise ConnectionError("that is this device")
+        state.note_link(ch)
         ch.lan = bool(hello.get("lan", False))
         # The accepter answers with its own declaration, so both ends know who they are talking to.
         # clip_ts/clip_sha carry the local clip version so the peer can decide whether to catch us up.
@@ -3312,8 +3335,8 @@ def client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
             log.info("client %s (%s) refused: %s", addr[0], ch.device, refusal)
             ch.bye(refusal)
             return
-        log.info("client %s connected (%s %s, %s link, file limit %d MB), %d online", addr[0],
-                 ch.device, short_id(ch.node_id), "lan" if ch.lan else "internet",
+        log.info("client %s connected (%s %s, id %s, %s link, file limit %d MB), %d online", addr[0],
+                 ch.device, short_id(ch.session), short_id(ch.device_id), "lan" if ch.lan else "internet",
                  ch.limit // (1024 * 1024), state.online())
         send_keys(ch, state)
         broadcast_peers(state)
@@ -3580,7 +3603,7 @@ def dial_thread(peer: str, cfg: Cfg, state: SyncState):
 
     A connection that comes up is an ordinary client of `state`, indistinguishable from an inbound
     one from there on: the same SecureChannel, the same registry, the same broadcast. Only the
-    handshake differs, and only in which half of the nonce exchange it performs.
+    handshake differs, and only in which half of it this end performs.
     """
     # Checked once, not each round: `own` is one of the fields of cfg that never changes while the
     # process runs (only the three key fields do; see Cfg), and Apply restarts the service anyway.
@@ -3589,10 +3612,10 @@ def dial_thread(peer: str, cfg: Cfg, state: SyncState):
         return
     backoff = DIAL_RETRY_MIN
     # The node the last handshake on this target reached. The link is gone by the time this loop
-    # asks what its silence means, so the id has to outlive it, being the only handle on
+    # asks what its silence means, so the session has to outlive it, being the only handle on
     # state.idle_peers, which is keyed by peer and not by target precisely because a target is not
     # who you reach.
-    last_peer_id = None
+    last_peer_session = None
     while True:
         ch = None
         defer = None
@@ -3601,15 +3624,15 @@ def dial_thread(peer: str, cfg: Cfg, state: SyncState):
             sock.settimeout(HANDSHAKE_READ_TIMEOUT)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             lan = on_lan(sock)
-            # Outbound: use the current PSK. The accepter does multi-key trial decryption, so
-            # even if we are behind by a rotation, it will still let us in.
+            # Outbound: use the current PSK. The accepter tries its old keys for a device on their
+            # trust lists, so even if we are behind by a rotation, it will still let us in.
             #
             # Read here, inside the loop and inside the lock, and deliberately not hoisted out: this
             # thread outlives any number of rotations, and reading it once at start-up would leave
             # it offering a key the rest of the network has since retired.
             with state.lock:
                 psk = cfg.psk
-            ch = SecureChannel(sock, psk, cfg.max_frame, initiator=True)
+            ch = SecureChannel(sock, identity(), cfg.max_frame, initiator=True, psk=psk)
             # The dialler declares first and the accepter answers.
             with state.lock:
                 my_clip_ts, my_clip_sha = state.clip_ts, state.clip_sha
@@ -3618,10 +3641,11 @@ def dial_thread(peer: str, cfg: Cfg, state: SyncState):
                                    **declaration(cfg)})
             reply = ch.read_hello()
             sock.settimeout(READ_TIMEOUT)      # it has spoken; the short leash was for silence
-            if ch.node_id and ch.node_id == node_id():
+            if ch.session and ch.session == session_id():
                 log.info("%s is this PC; not dialling it again", peer)
                 return
-            last_peer_id = ch.node_id
+            last_peer_session = ch.session
+            state.note_link(ch)
             ch.lan = lan
             ch.limit = link_limit(cfg, ch)
             refusal = state.register(ch)
@@ -3629,13 +3653,13 @@ def dial_thread(peer: str, cfg: Cfg, state: SyncState):
                 # This name reaches a peer another route already holds. Say so and defer below,
                 # rather than connecting and handshaking every back-off interval to re-learn it.
                 log.info("%s is %s [%s] by another name, closing this link", peer, ch.device,
-                         short_id(ch.node_id))
+                         short_id(ch.session))
                 ch.bye(refusal)
-                defer = ch.node_id
+                defer = ch.session
             else:
-                log.info("dialled %s (%s %s, %s link, file limit %d MB), %d online", peer, ch.device,
-                         short_id(ch.node_id), "lan" if ch.lan else "internet",
-                         ch.limit // (1024 * 1024), state.online())
+                log.info("dialled %s (%s %s, id %s, %s link, file limit %d MB), %d online", peer,
+                         ch.device, short_id(ch.session), short_id(ch.device_id),
+                         "lan" if ch.lan else "internet", ch.limit // (1024 * 1024), state.online())
                 backoff = DIAL_RETRY_MIN
                 send_keys(ch, state)
                 broadcast_peers(state)
@@ -3658,7 +3682,7 @@ def dial_thread(peer: str, cfg: Cfg, state: SyncState):
                     # It closed us deliberately, most often a duplicate link, because it reached
                     # us by another route as well. Redialling would rebuild exactly what it just
                     # discarded.
-                    defer = ch.node_id
+                    defer = ch.session
         except Exception as e:
             log.info("dial %s: %s", peer, e)
             # This is the one branch that is a *fault*: a timeout, a refusal, a name that will not
@@ -3668,7 +3692,7 @@ def dial_thread(peer: str, cfg: Cfg, state: SyncState):
             # for the life of this process, with the last thing it ever said standing in for the
             # real reason it is unreachable.
             if not (ch is not None and ch.superseded):
-                state.not_idle(last_peer_id)
+                state.not_idle(last_peer_session)
         finally:
             if ch is not None:
                 state.unregister(ch)
@@ -3677,8 +3701,8 @@ def dial_thread(peer: str, cfg: Cfg, state: SyncState):
                 except OSError:
                     pass
         if ch is not None and ch.superseded:
-            defer = ch.node_id          # closed from the accept side as the duplicate; see above
-        if last_peer_id and state.is_idle(last_peer_id):
+            defer = ch.session          # closed from the accept side as the duplicate; see above
+        if last_peer_session and state.is_idle(last_peer_session):
             # It said it was going to sleep, as asked of idle_peers and not of this link, because the
             # goodbye may have arrived on an inbound one this thread never sees. A long wait, not
             # silence: suppressing the dial outright would be cheaper still and would leave a peer
@@ -4055,13 +4079,15 @@ def main():
         return
     cfg = Cfg()
     state = SyncState(cfg, FileCache(cfg))
-    # First line of every run. The id is per-process (see clipsync_node), so this is what ties every
-    # later "client <id> connected" in this file to the session it belongs to.
-    log.info("ClipSync %s, node %s (protocol %d)", node_name(), short_id(node_id()), PROTOCOL_VERSION)
+    # First line of every run. The session is per-process (see clipsync_node), so this is what ties
+    # every later "client <session> connected" in this file to the run it belongs to. Reading the
+    # identity here makes the key on first start, before anything dials or listens.
+    log.info("ClipSync %s, session %s, id %s (protocol %d)", node_name(), short_id(session_id()),
+             device_id(), PROTOCOL_VERSION)
 
     # A key with no recorded start date is 55 years old by arithmetic and zero seconds old by
     # intent, and schedule_from_raw resolves that to "now" in memory only, so every restart would
-    # reset the clock and a rotation window that needs 48 hours would never be reached. Write it
+    # reset the clock and a rotation window that needs 12 hours would never be reached. Write it
     # down once.
     # Here and not in clipsync_config, which must stay free of side effects.
     if cfg.psk_hex and int(read_config().get("psk_since", 0) or 0) == 0:

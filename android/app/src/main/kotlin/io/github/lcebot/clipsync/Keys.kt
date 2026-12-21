@@ -15,18 +15,18 @@ import java.util.Collections
  *
  * ```
  *   0h        a key becomes active
- *   48h       PRE-RETIRED: a successor is generated, announced to every peer, and accepted
- *   72h       RETIRED: the successor becomes the key, but only if some peer has agreed
- *             +24h at a time, if none has
+ *   12h       PRE-RETIRED: a successor is generated, announced to every peer, and accepted
+ *   24h       RETIRED: the successor becomes the key, but only if some peer has agreed
+ *             +12h at a time, if none has
  * ```
  *
  * Both ends of a link accept the successor as soon as either has generated one, which is what
- * makes the changeover invisible: there is a full day in which a device may be using either key and
- * every peer will still talk to it.
+ * makes the changeover invisible: there are twelve hours in which a device may be using either key
+ * and every peer will still talk to it.
  *
  * ## Two things the specification does not say, and why they are these
  *
- * **Which successor wins** when two devices were offline from each other, both passed 48h, and
+ * **Which successor wins** when two devices were offline from each other, both passed 12h, and
  * both generated one. The rule is **the larger key, compared as text**. Not the earlier or the
  * later: that needs the two clocks to agree, and they do not, because the offset exchange that would
  * make them agree is a clock-offset exchange between peers, which is designed but not built. Comparing
@@ -34,11 +34,12 @@ import java.util.Collections
  * and no round trip, gives a total order, and has every device reach the same verdict from what it
  * already holds. The loser's key is discarded unused, which costs nothing: neither had been adopted.
  *
- * **A keyring, not one superseded key.** With a 48-hour cycle, a tablet left in a drawer for a
- * week comes back several keys behind, and accepting only the immediately preceding one would lock it
- * out after a single missed rotation. [KEYRING] past keys stay acceptable, so a device may
- * miss that many rotations and still be let in, at which point its peer teaches it the current
- * schedule and it catches up. Being locked out is recoverable, since the device can be paired again
+ * **A keyring, not one superseded key.** With a daily cycle, a tablet left in a drawer for a
+ * few days comes back several keys behind, and accepting only the immediately preceding one would
+ * lock it out after a single missed rotation. [KEYRING] past keys stay acceptable to a device that
+ * already connected with them (the trust list, [TrustList]), so a device of the user's own may miss
+ * that many rotations and still be let in, at which point its peer teaches it the current
+ * schedule and it catches up. A leaked old key alone lets nobody in. Being locked out is recoverable, since the device can be paired again
  * from scratch (see [Pairing]), but it is a
  * thing the user has to notice and act on, and a week in a drawer should not require it.
  *
@@ -53,30 +54,31 @@ import java.util.Collections
  */
 object Keys {
     /** Age at which a successor is generated and announced. */
-    internal const val PRE_RETIRE_MS = 48 * 3600_000L
+    internal const val PRE_RETIRE_MS = 12 * 3600_000L
 
     /** Age at which the successor takes over, if any peer has agreed to it. */
-    internal const val RETIRE_MS = 72 * 3600_000L
+    internal const val RETIRE_MS = 24 * 3600_000L
 
     /** Added to the deadline each time it arrives with no peer having agreed. */
-    internal const val EXTEND_MS = 24 * 3600_000L
+    internal const val EXTEND_MS = 12 * 3600_000L
 
     /**
      * How many superseded keys stay acceptable.
      *
-     * Three, which is six days of missed rotations: longer than a weekend away, shorter than
-     * "this key is never really gone". Each one is an extra decryption attempt on the first frame of
-     * an unauthenticated connection and nothing more, so the cost of the ring is a few microseconds
-     * per connection and the benefit is a device that can be away for most of a week.
+     * Seven, which with a key current for about a day is seven more rotations, about a week: longer
+     * than a holiday away, shorter than "this key is never really gone". Each one is tried only for
+     * a device on its trust list, as an extra decryption of the third handshake message, so the cost
+     * of the ring is a few microseconds per connection and the benefit is a device that can be away
+     * for a week.
      */
-    internal const val KEYRING = 3
+    internal const val KEYRING = 7
 
     /** What a device should be doing about its key right now. */
     enum class Phase {
         /** Young enough to leave alone. */
         ACTIVE,
 
-        /** Past 48h: a successor exists, both keys are accepted, peers are being told. */
+        /** Past 12h: a successor exists, both keys are accepted, peers are being told. */
         PRE_RETIRED,
 
         /** Past the deadline with a peer's agreement: the successor becomes the key. */
@@ -133,10 +135,11 @@ object Keys {
         }
 
         /**
-         * Every key that may authenticate an inbound connection, in the order worth trying.
+         * Every key this device still holds, in the order an inbound connection tries them.
          *
          * Current first, because almost every connection uses it; then the successor, because a
-         * peer that has already promoted will be using it; then the ring, oldest last.
+         * peer that has already promoted will be using it; then the ring, oldest last. The ring keys
+         * are tried only for a device on their trust list ([TrustList.candidates]).
          */
         internal fun accepted(): List<String> {
             val all: MutableList<String> = ArrayList()
@@ -228,8 +231,10 @@ object Keys {
          * @param trusted whether the connection this report arrived on authenticated with the key
          *                this device currently holds, or with its successor. Only such a peer may
          *                move us onto a key we have never seen; see [adopt]. A peer let in on
-         *                a superseded ring key is still a peer; it is only its right to *lead*
-         *                that is withheld, and the "peer is behind" branch below teaches it instead.
+         *                a superseded ring key, which the trust list allows only for a device that
+         *                connected with that key before, is still a peer; it is only its right to
+         *                *lead* that is withheld, and the "peer is behind" branch below teaches it
+         *                instead, so the current key reaches only devices the trust list admitted.
          * @return the reconciled schedule (may be `this` when nothing changed)
          */
         internal fun reconcile(theirPsk: String, theirNext: String?, now: Long, trusted: Boolean): Schedule {

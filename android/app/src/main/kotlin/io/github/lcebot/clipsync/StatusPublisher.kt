@@ -129,33 +129,33 @@ internal class StatusPublisher(
             // address until then, so there is never a blank.
             // Its roster too, which is what the share sheet works out the relays from.
             val links = ArrayList<Status.Leg>()
-            for (e in peers.roster(c.peerId) ?: emptyList()) links.add(Status.leg(e.id, e.lan, e.limit))
-            peerList.add(Status.peer(c.peerId, c.peerLabel, c.peerType, c.via,
+            for (e in peers.roster(c.peerSession) ?: emptyList()) links.add(Status.leg(e.session, e.lan, e.limit))
+            peerList.add(Status.peer(c.peerSession, c.peerDeviceId, c.peerLabel, c.peerType, c.via,
                     c.remote.toString().replaceFirst(Regex("^[^/]*/"), ""), c.lanPeer,
                     FileExchange.limitFor(device.config(), c), c.peerPersistent, c.peerBattery, links))
         }
         // Indirect peers: ones this device knows about only because a direct peer listed them in its
         // roster (T_PEERS), so they are reachable in two hops but not connected to us.
-        // Exclude any id that is already a direct peer or is this device itself.
-        val directIds: MutableSet<String> = java.util.HashSet()
+        // Exclude any session that is already a direct peer or is this device itself.
+        val directSessions: MutableSet<String> = java.util.HashSet()
         for (l in peers.links()) {
             if (l.isOpen()) {
-                val pid = l.peerId()
-                if (pid != null) directIds.add(pid)
+                val pid = l.peerSession()
+                if (pid != null) directSessions.add(pid)
             }
         }
         val indirectPeers: MutableList<Status.IndirectPeer> = ArrayList()
         val seenIndirect: MutableSet<String> = java.util.HashSet()
-        for ((reporterId, entries) in peers.rosters()) {
+        for ((reporterSession, entries) in peers.rosters()) {
             // Find reporter's name for the "via" field.
-            val reporter = peers.linkTo(reporterId)
+            val reporter = peers.linkTo(reporterSession)
             val reporterName = if (reporter != null && reporter.isOpen())
-                reporter.connection().peerLabel else Node.shortId(reporterId)
+                reporter.connection().peerLabel else Node.shortId(reporterSession)
             for (entry in entries) {
-                val pid = entry.id
-                if (pid.isEmpty() || directIds.contains(pid) || pid == Node.id()) continue
+                val pid = entry.session
+                if (pid.isEmpty() || directSessions.contains(pid) || pid == Node.session()) continue
                 if (!seenIndirect.add(pid)) continue   // dedup across reporters
-                indirectPeers.add(Status.indirectPeer(pid, entry.name, entry.type, reporterName))
+                indirectPeers.add(Status.indirectPeer(pid, entry.id.ifEmpty { null }, entry.name, entry.type, reporterName))
             }
         }
         // Everything configured that is not up, with its last reason. Three addresses of which one
@@ -179,7 +179,7 @@ internal class StatusPublisher(
             // Asked of the live map either way, never of what the dialler last wrote down: the peer
             // map is the truth about who is connected, and a dialler knows only about its own last
             // attempt. Deriving it is the same rule the state string follows.
-            val lastPeer = d.lastPeerId
+            val lastPeer = d.lastPeerSession
             val byOther = peers.linkTo(lastPeer)
             if (byOther != null && byOther.isOpen()) continue
             targets.add(Status.target(name, d.lastError, d.lastWhy, lastPeer))
@@ -203,7 +203,8 @@ internal class StatusPublisher(
         if (sig == lastStatusSig && now - lastStatusAt < STATUS_MAX_QUIET_MS) return
         lastStatusSig = sig
         lastStatusAt = now
-        Status.write(ctx, lastState, lastDetail, suspendedOnce, peerList, indirectPeers, targets, relaying)
+        Status.write(ctx, Node.deviceId(), Node.session(), Node.name(), Node.type(ctx), lastState, lastDetail,
+                suspendedOnce, peerList, indirectPeers, targets, relaying)
     }
 
     /**
@@ -218,20 +219,21 @@ internal class StatusPublisher(
         val sb = StringBuilder()
         fun put(v: Any?) { sb.append(v).append('\u001f') }
         fun record(kind: Char) { sb.append('\u001e').append(kind) }
+        put(Node.deviceId()); put(Node.session()); put(Node.name()); put(Node.type(ctx))
         put(lastState); put(lastDetail); put(suspendedOnce); put(relaying)
         for (p in peers) {
             record('p')
-            put(p.id); put(p.name); put(p.type); put(p.via); put(p.addr); put(p.lan)
+            put(p.session); put(p.id); put(p.name); put(p.type); put(p.via); put(p.addr); put(p.lan)
             put(p.limit); put(p.persistent); put(p.battery)
-            for (k in p.links) { put(k.id); put(k.lan); put(k.limit) }
+            for (k in p.links) { put(k.session); put(k.lan); put(k.limit) }
         }
         for (p in indirect) {
             record('i')
-            put(p.id); put(p.name); put(p.type); put(p.via)
+            put(p.session); put(p.id); put(p.name); put(p.type); put(p.via)
         }
         for (t in targets) {
             record('t')
-            put(t.target); put(t.reason); put(t.why); put(t.peerId)
+            put(t.target); put(t.reason); put(t.why); put(t.peerSession)
         }
         return sb.toString()
     }

@@ -164,12 +164,14 @@ foreach ($name in @($old.rules)) {
     }
 }
 
-# --- the key file ------------------------------------------------------------------------------
-# config.json holds the PSK in clear text, and a file under a folder the user unzipped inherits
-# whatever that folder allows, which on a machine with several accounts is usually "everyone can
-# read". Inheritance is broken and three principals kept: SYSTEM, Administrators (who can take
-# ownership regardless, so excluding them only makes the file hard to repair) and the user the
-# service runs as, who has to read it to start.
+# --- the key files -----------------------------------------------------------------------------
+# config.json holds the PSK in clear text and identity.key this installation's private key, and a
+# file under a folder the user unzipped inherits whatever that folder allows, which on a machine with
+# several accounts is usually "everyone can read". Inheritance is broken and three principals kept:
+# SYSTEM, Administrators (who can take ownership regardless, so excluding them only makes the file
+# hard to repair) and the user the service runs as, who has to read them to start. identity.key is
+# there only once the service or a pairing has needed it, and whichever makes it locks it down; it is
+# done here as well for a reinstall under another account.
 #
 # icacls, not Get-Acl/Set-Acl, and the reasons are documented rather than stylistic:
 #
@@ -191,15 +193,17 @@ foreach ($name in @($old.rules)) {
 #
 # configurator.py does the same thing after every Apply, and that is not a duplicate: see the note
 # there: an atomic write replaces the file, and NTFS moves a file's ACL with it unchanged.
-if (Test-Path $conf) {
+foreach ($key in @($conf, (Join-Path $data 'identity.key'))) {
+    if (-not (Test-Path $key)) { continue }
+    $leaf = Split-Path $key -Leaf
     # $LASTEXITCODE, not $ErrorActionPreference: a native command's failure is not a PowerShell
     # error in Windows PowerShell 5.1, so 'Stop' would sail straight past it. The output is let
     # through to the console rather than captured, because when this does fail the icacls message
     # is the only thing that says why. No `2>&1`: in PowerShell 7 that turns the native stderr into
     # error records, which 'Stop' then throws on, losing the exit code this line is reading.
-    & icacls $conf /inheritancelevel:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' "${ForUser}:(F)"
-    if ($LASTEXITCODE -ne 0) { throw "could not lock down config.json (icacls exit $LASTEXITCODE)" }
-    Write-Host "config.json: readable only by you, Administrators and SYSTEM"
+    & icacls $key /inheritancelevel:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' "${ForUser}:(F)"
+    if ($LASTEXITCODE -ne 0) { throw "could not lock down $leaf (icacls exit $LASTEXITCODE)" }
+    Write-Host "${leaf}: readable only by you, Administrators and SYSTEM"
 }
 
 # --- scheduled task --------------------------------------------------------------------------

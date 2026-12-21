@@ -1,7 +1,8 @@
 # Reverts exactly what install.ps1 did, as recorded in install-state.json: the scheduled task and
 # the firewall rules it created, plus any app\ClipSync.exe from this folder still running.
 #
-# Config and log are left alone, and so is the folder itself: deleting it is all that is left to do.
+# Config, identity key, trust list and log are left alone, and so is the folder itself: deleting it
+# is all that is left to do.
 #
 # Run it however you like; it asks for administrator rights itself.
 

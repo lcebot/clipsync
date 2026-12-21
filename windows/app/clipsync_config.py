@@ -28,6 +28,7 @@ import ipaddress
 import json
 import os
 import re
+import subprocess
 import time
 
 # Where the program and its files live.
@@ -50,6 +51,12 @@ DATA_DIR = os.path.join(ROOT, "data") if PACKAGED else CODE_DIR
 # Here because the launcher, the settings window and nothing else need it, and both import this module.
 SERVICE_FLAG = "--service"
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
+# This installation's identity: an X25519 private key as 64 hex digits, created by clipsync_node on
+# first need and never sent anywhere. Secret, so it is locked down like config.json (see lock_down).
+IDENTITY_PATH = os.path.join(DATA_DIR, "identity.key")
+# Which devices have connected with which key (clipsync_trust). Holds key ids, not keys, so it is not
+# secret.
+TRUST_PATH = os.path.join(DATA_DIR, "trust.json")
 LOG_PATH = os.path.join(DATA_DIR, "clipsync.log")
 # Written by install.ps1 and read by uninstall.ps1; the settings window renames firewall rules in it.
 STATE_PATH = os.path.join(DATA_DIR, "install-state.json")
@@ -90,7 +97,7 @@ DEFAULTS = {
     # here keeps pointed at it, but a static address or a LAN name serves as well. Two things read
     # it: validation refuses an entry typed into `peers` that matches one, and the dialler skips
     # such a target without opening a socket. Both are the cheap half of the self-connection guard,
-    # since the authority is still the id exchanged in HELLO, because a second name for this host, or a
+    # since the authority is still the session exchanged in HELLO, because a second name for this host, or a
     # LAN address that happens to be this machine today, is not in the list and still reaches the
     # handshake. Matching is a string comparison on the normalised form (lower-cased, brackets
     # stripped) and never a DNS lookup, because validation runs on every keystroke.
@@ -138,11 +145,16 @@ def as_list(v) -> list:
 
 # ----------------------------------------------------------------------------- key rotation
 # Mirrors Keys.kt on the Android side, with the same constants, same logic, and same field names in the file.
-
-PRE_RETIRE_MS = 48 * 3600_000
-RETIRE_MS = 72 * 3600_000
-EXTEND_MS = 24 * 3600_000
-KEYRING = 3
+#
+# A key is current for about a day: its successor is generated and announced at 12 hours and takes
+# over at 24, or 12 hours later each time nobody has agreed to it yet. The ring then keeps it for
+# seven more rotations, about a week, but only for the devices on its trust list (clipsync_trust),
+# so a device that has been away for most of a week still gets back in with the key it left with,
+# while somebody holding only a leaked old key gets nowhere.
+PRE_RETIRE_MS = 12 * 3600_000
+RETIRE_MS = 24 * 3600_000
+EXTEND_MS = 12 * 3600_000
+KEYRING = 7
 
 
 class Schedule:
@@ -394,6 +406,76 @@ def write_config(values: dict, path: str = CONFIG_PATH) -> None:
     os.replace(tmp, path)
 
 
+# ----------------------------------------------------------------------------- locking a file down
+# config.json holds the PSK in clear and identity.key this installation's private key, and a file
+# created under %LOCALAPPDATA% or Program Files inherits an ACL that lets every account on the PC
+# read it. SYSTEM is kept because services and backup software expect it, and Administrators because
+# an administrator can take ownership anyway and pretending otherwise only makes the file hard to
+# repair. The caller names the other accounts: the one the service runs as, which cannot start
+# without reading these files, and the one writing them, which has to read them back.
+#
+# icacls rather than Get-Acl/Set-Acl, run directly rather than through PowerShell. Three reasons,
+# and the first is the one that matters here:
+#
+#   * Neither the settings window nor the service runs elevated, and Set-Acl "changes the values in
+#     the item's security descriptor to match the values in the AclObject parameter", the whole
+#     descriptor Get-Acl returned, owner included. Writing an owner is a privileged operation that
+#     these processes have no business attempting and no need for. icacls "displays or modifies
+#     discretionary access control lists (DACLs)" and nothing else, and changing a DACL needs only
+#     WRITE_DAC, which the file's owner, the user who created it, always has.
+#     (https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.security/set-acl ,
+#      https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/icacls)
+#   * No PowerShell means no `-Command` string to build. subprocess passes argv, so a path holding a
+#     quote, a `$` or a backtick is a path.
+#   * SIDs, not 'NT AUTHORITY\SYSTEM' and 'BUILTIN\Administrators'. Those are English names that have
+#     to be looked up; S-1-5-18 (SYSTEM) and S-1-5-32-544 (Administrators) are the same on every
+#     installation in every language. icacls documents the form: "SIDs may be in either numerical or
+#     friendly name form. If you use a numerical form, affix the wildcard character * to the
+#     beginning of the SID."
+#
+# /inheritancelevel:r is "disables inheritance and removes only inherited ACEs"; /grant:r replaces
+# any explicit ACE for that principal instead of adding to it. Together they are the whole of what
+# a Get-Acl / SetAccessRuleProtection / RemoveAccessRule / AddAccessRule sequence would do.
+_SID_SYSTEM = "*S-1-5-18"
+_SID_ADMINISTRATORS = "*S-1-5-32-544"
+
+
+def current_account() -> str:
+    """This user as DOMAIN\\user, which is what icacls wants and what the SID lookup will resolve.
+
+    %USERDOMAIN% is the computer name on a workgroup PC and the domain on a joined one, the same
+    two cases WindowsIdentity.Name covers, which is the form install.ps1 passes as -ForUser. The
+    fallback to a bare %USERNAME% is for the case where the variable is missing: icacls resolves an
+    unqualified name against the local machine, which is right far more often than it is wrong.
+    """
+    user = os.environ.get("USERNAME", "")
+    domain = os.environ.get("USERDOMAIN") or os.environ.get("COMPUTERNAME")
+    return "{}\\{}".format(domain, user) if domain and user else user
+
+
+def lock_down(path: str, accounts) -> str:
+    """
+    Let only SYSTEM, Administrators and `accounts` open `path`.
+
+    :return: "" when it worked, otherwise icacls's reason. Never raises: a readable file is a working
+             file, so the caller reports the reason rather than failing over it.
+    """
+    args = ["icacls", path, "/inheritancelevel:r",
+            "/grant:r", _SID_SYSTEM + ":(F)", "/grant:r", _SID_ADMINISTRATORS + ":(F)"]
+    for account in accounts:
+        args += ["/grant:r", account + ":(F)"]
+    try:
+        result = subprocess.run(args, capture_output=True, text=True,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError as e:
+        return str(e)
+    if result.returncode == 0:
+        return ""
+    # icacls writes its failures to stderr and still prints a summary on stdout, so both are worth
+    # looking at before giving up on a message.
+    return (result.stderr or result.stdout).strip() or "icacls failed"
+
+
 # ----------------------------------------------------------------------------- field checks
 def normalise_peer(s: str) -> str:
     """Trim, strip the brackets an IPv6 literal is often pasted in, lower-case. Matches
@@ -534,7 +616,7 @@ def is_self(address: str, own) -> bool:
 
     A string comparison on the normalised form, never a DNS lookup, because validation runs on every
     keystroke. It therefore catches the spellings that were declared and nothing else: a second name
-    for the same host still reaches the handshake, where the node id decides.
+    for the same host still reaches the handshake, where the session decides.
     """
     return normalise_peer(address) in (own if isinstance(own, (set, frozenset)) else set(own or ()))
 
@@ -567,7 +649,7 @@ def check_all(raw: dict, *, discovery: bool = None, direct: bool = None) -> dict
         "own_addresses": check_addresses(raw.get("own_addresses", []), allow_empty=True),
         # Checked against the own list, so pasting this machine's own name into the peer list is
         # refused in the field rather than dialled, connected, handshaken and discarded. This is the
-        # cheap half of the self-connection guard; the id comparison in HELLO remains the authority,
+        # cheap half of the self-connection guard; the session comparison in HELLO remains the authority,
         # because a second name for the same host looks like any other name here.
         "peers": check_addresses(peers, allow_empty=False, own=own_set(raw)) if direct else None,
     }

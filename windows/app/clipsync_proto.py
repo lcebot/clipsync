@@ -23,13 +23,18 @@ The shape of the thing, once, so the constants below have somewhere to hang:
   over mDNS, one dialler per target with its own back-off, because a peer that is switched off must
   not slow the redial of one that is merely rebooting.  Inbound and outbound are the same thing
   once the handshake is over: the same channel, the same registry, the same broadcast.  Only the
-  nonce exchange differs, by which end opened the socket.
-* **Every connection is authenticated by a pre-shared key** and nothing else.  There are no
+  handshake role differs: the end that opened the socket is the initiator.
+* **Every connection is authenticated by a pre-shared key and two identity keys.**  There are no
   certificates, no accounts and no server to vouch for anybody; two nodes that hold the same secret
-  are the same person's devices, which is the whole of the trust model.  A connection that cannot
-  decrypt the first frame is a stranger and is closed.
-* **Sessions, not installations.** A node's id is generated per process and stored nowhere, and
-  every use of it compares ids that arrived in a HELLO on a connection that is open right now.
+  are the same person's devices, which is the whole of the trust model.  Each connection opens with
+  the Noise handshake in clipsync_noise, which proves both ends' identity keys and then the shared
+  key, and a connection whose third handshake message does not authenticate under a key this end
+  accepts from that identity is a stranger and is closed.  Which old keys are accepted from whom is
+  the trust list's business (clipsync_trust).
+* **Sessions for links, device ids for devices.** A node's session is generated per process and
+  stored nowhere, and every use of it compares sessions that arrived in a HELLO on a connection that
+  is open right now.  Its device id is the fingerprint of its identity key, which the handshake
+  proves and HELLO must name (see clipsync_node).
 * **Nothing is negotiated.** `PROTOCOL_VERSION` must match exactly and a mismatch is refused with a
   plain message; capabilities (`persistent`, `data_out`, `port`) are *declared* in HELLO and each
   end works out the consequences from the same declarations, so both reach the same answer without
@@ -37,17 +42,15 @@ The shape of the thing, once, so the constants below have somewhere to hang:
   declared field; one end declaring something the other never reads is a silent asymmetry, which
   is what `audit_hello_sent` / `audit_hello` below exist to catch.
 """
-import hashlib
-import hmac
 import json
 import logging
-import os
 import socket
 import struct
 import threading
 import time
 
 from clipsync_aead import ChaCha20Poly1305, InvalidTag
+from clipsync_noise import MSG1_LEN, MSG2_LEN, MSG3_LEN, Handshake, WrongKey, fingerprint
 
 __all__ = [
     "T_HELLO", "T_BYE", "T_PING", "T_PONG", "T_KEYS", "T_CLIP",
@@ -55,8 +58,8 @@ __all__ = [
     "T_PAIR_ASK", "T_PAIR_KEY",
     "T_RELAY_ASK", "T_RELAY_OK", "T_RELAY_NO",
     "T_PEERS",
-    "BYE_IDLE", "PROTOCOL_VERSION", "READ_TIMEOUT", "HANDSHAKE_TIMEOUT", "PRE_AUTH_MAX_FRAME",
-    "hkdf_sha256", "AuthError", "SecureChannel", "audit_hello_sent",
+    "BYE_IDLE", "PROTOCOL_VERSION", "READ_TIMEOUT", "HANDSHAKE_TIMEOUT",
+    "AuthError", "SecureChannel", "audit_hello_sent",
 ]
 
 log = logging.getLogger("clipsync")
@@ -100,18 +103,23 @@ BYE_IDLE = "idle"
 # on one device can rotate even when the other has the checkbox off, and the schedule survives in
 # both config stores regardless of the flag.
 #
+# It only ever goes over a link the handshake admitted, and that is what makes handing out the
+# current key safe: a device on an old key is admitted only if it is on that key's trust list
+# (clipsync_trust), so a device that missed some rotations catches up while a leaked old key alone
+# learns nothing.
+#
 # There is deliberately no clock agreement between devices.  Every deadline is measured against the
 # device's own wall clock, and the protocol is built so that this does not matter: a device is never
 # told "retire at this instant", only "here is a successor", and it retires on its own schedule
-# while still accepting the old key for a ring of KEYRING rotations.  Two devices whose clocks differ
-# by hours rotate hours apart and never notice.  See clipsync_config.Schedule for the phase clock
-# and the reconciliation rules.
+# while still accepting the old key, from the devices on its trust list, for a ring of KEYRING
+# rotations.  Two devices whose clocks differ by hours rotate hours apart and never notice.  See
+# clipsync_config.Schedule for the phase clock and the reconciliation rules.
 T_KEYS = 5
 
 # Clipboard.  {ts, from, to, forwarded, mime, sha256, data}.
 #
 # Every copy goes to every connected peer; there is no hub to route through, so "which clip is
-# newer" needs an answer every node computes the same way.  The version is `(wall clock ms, id)`
+# newer" needs an answer every node computes the same way.  The version is `(wall clock ms, session)`
 # compared lexicographically, and a node applies an incoming clip only if its version is greater
 # than what it holds.  Last writer wins.
 #
@@ -154,18 +162,21 @@ T_OFFER, T_WANT, T_HAVE, T_SKIP = 7, 8, 9, 10
 T_CHUNK, T_PULL, T_END, T_ABORT = 11, 12, 13, 14
 
 # Pairing: ask for the key, and here it is.  Ordinary frames on an ordinary channel, reached after
-# an ordinary handshake and an ordinary HELLO, where only the key differs, being derived from the code
-# the user reads off one screen and types into the other rather than from the PSK.  That is the
-# whole of what makes pairing possible without new machinery.  See clipsync_pair.py.
+# an ordinary handshake and an ordinary HELLO, where only the key and the prologue differ: the key is
+# derived from the code the user reads off one screen and types into the other, rather than being
+# the PSK.  That is the whole of what makes pairing possible without new machinery.  See
+# clipsync_pair.py.
 #
 # The rules of a pairing window.  This table is the specification: clipsync_pair.py on this side,
 # and Pairing.kt, PairProvider.kt and PairJoiner.kt on Android, follow it and point here instead of
 # restating it.  The constants are clipsync_pair's WINDOW_S (120 s), MAX_TRIES (5) and ASK_TIMEOUT
 # (20 s), which Pairing.WINDOW_MS, Pairing.MAX_TRIES and PairProvider.ASK_TIMEOUT_MS match.
 #
-#   Order      The joiner derives the channel key from the code and the advertised salt before it
-#              dials, then sends HELLO {v, role: "pair", device, type} and PAIR_ASK, and waits for
-#              PAIR_KEY for at least ASK_TIMEOUT, because a person is deciding.  The provider reads
+#   Order      The joiner dials and writes the first handshake message, then derives the channel
+#              key from the code, the advertised salt and the ephemeral key in that message; the
+#              provider derives the same key once it has read it.  After the handshake the joiner
+#              sends HELLO {v, role: "pair", device, type} and PAIR_ASK, and waits for PAIR_KEY for
+#              at least ASK_TIMEOUT, because a person is deciding.  The provider reads
 #              HELLO and PAIR_ASK, asks the person in front of it, and on a yes sends PAIR_KEY
 #              {psk, port, device, type}.  It sends no other frame, so every other ending is the
 #              socket closing.
@@ -173,11 +184,11 @@ T_CHUNK, T_PULL, T_END, T_ABORT = 11, 12, 13, 14
 #              starts accepting.  It ends at that deadline, when the person closes it, or once
 #              MAX_TRIES attempts have been counted.  Handing the key over does not end it, because
 #              the next device wants the same key.
-#   Counted    Only a first frame that arrived whole and did not authenticate under the window's
-#              key, which is a wrong code.  A refusal, an unanswered question, a connection that
-#              drops or stalls before its first frame, and a version or protocol error after an
-#              authenticated frame cost nothing, since none of them tests a guess.  Handing the key
-#              over sets the count back to zero.
+#   Counted    Only a third handshake message that arrived whole and did not authenticate under
+#              the attempt's key, which is a wrong code.  A refusal, an unanswered question, a
+#              connection that drops or stalls before that message, and a version or protocol error
+#              after it cost nothing, since none of them tests a guess.  Handing the key over sets
+#              the count back to zero.
 #   Answer     A question not answered within ASK_TIMEOUT is a refusal.  A yes counts only while
 #              the window is still open, neither closed nor past its deadline; a yes given later
 #              is a refusal, and nothing is sent.
@@ -215,8 +226,9 @@ T_PAIR_ASK, T_PAIR_KEY = 15, 16
 # waiter's walk on like any other failure, while `aborted` says the source called the file off,
 # and ends the wait with no fallback, because the origin would only serve a superseded file.
 T_RELAY_ASK, T_RELAY_OK, T_RELAY_NO = 17, 18, 19
-# Peer roster exchange: {peers: [{id, name, type, persistent, battery}]}, sent after HELLO and again
-# whenever a direct peer connects, disconnects or changes a relay-relevant property.
+# Peer roster exchange: {peers: [{session, id, name, type, persistent, battery, lan, limit}]}, sent
+# after HELLO and again whenever a direct peer connects, disconnects or changes a relay-relevant
+# property.
 #
 # Each node otherwise knows only the peers it has a TCP connection to.  In a chain where A reaches B over the
 # internet and B reaches C over the LAN, neither A nor C knows the other exists, so the `to` list A builds is {B}, and C, receiving B's
@@ -259,30 +271,21 @@ T_PEERS = 20
 # 6: a clip may be a group of files. Each member is offered with `bundle`, `index`, `count` and
 # `total`, and any offer may carry `limit_waived`. A version-5 peer would take every member for a
 # clip of its own, so each would replace the one before on its clipboard; refusing it is better.
+# Every connection opens with the Noise handshake in clipsync_noise, and HELLO carries `session` and
+# `id`; nothing that predates them speaks 6.
 PROTOCOL_VERSION = 6
 READ_TIMEOUT = 90          # seconds without any frame before the client is dropped
-# Until a peer has authenticated one frame, everything it says is an unauthenticated stranger's
-# claim, including the length prefix.  A HELLO is a dozen short JSON fields, so this is several
-# times what the largest legitimate one needs, and it is the difference between "a stranger can
-# make us allocate 8 KiB" and "a stranger can make us allocate max_frame".  Mirrors
-# Connection.PRE_AUTH_MAX_FRAME on the Android side. A pairing channel has a smaller cap of its own,
-# clipsync_pair.MAX_FRAME, which matches Connection.PAIR_MAX_FRAME.
-PRE_AUTH_MAX_FRAME = 8192
-# An absolute deadline for the whole handshake, not a per-read timeout.  A per-read timeout is no
-# defence against a caller that sends one byte every 14 seconds: each read succeeds, and the worker
-# is held forever.  Matches Connection.HANDSHAKE_TIMEOUT_MS.
+# An absolute deadline for the whole handshake, in both directions, not a per-read timeout.  A
+# per-read timeout is no defence against a caller that sends one byte every 14 seconds: each read
+# succeeds, and the worker is held forever.  A pairing handshake spends a key derivation on each
+# side inside it, about two seconds on a slow phone, which this leaves ample room for.  Matches
+# Connection.HANDSHAKE_TIMEOUT_MS.
 HANDSHAKE_TIMEOUT = 15
-
-
-# ----------------------------------------------------------------------------- crypto
-def hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes:
-    prk = hmac.new(salt, ikm, hashlib.sha256).digest()
-    out, t, i = b"", b"", 1
-    while len(out) < length:
-        t = hmac.new(prk, t + info + bytes([i]), hashlib.sha256).digest()
-        out += t
-        i += 1
-    return out[:length]
+# Bound into the handshake, so a pairing handshake and a link handshake can never complete against
+# each other.  The protocol version is deliberately not part of it: a version mismatch has to get as
+# far as HELLO to be reported as one, and in pairing it must not look like a wrong code.
+LINK_PROLOGUE = b"clipsync link"
+PAIR_PROLOGUE = b"clipsync pair"
 
 
 # ----------------------------------------------------------------------------- HELLO field contract
@@ -293,9 +296,9 @@ def hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes
 # Keep these in lockstep with the HELLO that clipsync.py builds (both the dialling and the accepting
 # path) and with read_hello() below. Costs one set lookup per session and catches that class of bug
 # at the moment it is introduced rather than the week a file will not transfer.
-HELLO_SENT = frozenset({"v", "id", "device", "type", "persistent", "battery",
+HELLO_SENT = frozenset({"v", "session", "id", "device", "type", "persistent", "battery",
                         "clip_ts", "clip_sha", "lan", "port", "data_out", "max_file", "max_file_local"})
-HELLO_READ = frozenset({"v", "id", "device", "type", "persistent", "battery",
+HELLO_READ = frozenset({"v", "session", "id", "device", "type", "persistent", "battery",
                         "port", "data_out", "lan", "role", "clip_ts", "clip_sha", "sha256",
                         "max_file", "max_file_local"})
 # Genuinely optional: a field whose absence is a legitimate state rather than an omission.
@@ -330,7 +333,7 @@ def audit_hello(ch: "SecureChannel", theirs: dict) -> None:
     """
     if theirs.get("role") in ("data", "pair"):
         return
-    key = str(theirs.get("id") or id(ch))
+    key = str(theirs.get("session") or id(ch))
     with _audit_lock:
         if key in _audited:
             return
@@ -347,42 +350,51 @@ def audit_hello(ch: "SecureChannel", theirs: dict) -> None:
 
 class AuthError(ConnectionError):
     """
-    The first frame arrived whole and did not authenticate under any key this end holds.
+    The third handshake message arrived whole and did not authenticate under any key this end
+    accepts from the device that sent it.
 
     A class of its own because it is the one ending that says something about the peer's secret:
-    every other ConnectionError before it (a drop, a timeout, a bad length) is the network or a
-    stranger, and a pairing provider counts only this one towards MAX_TRIES. It stays a
-    ConnectionError so that every caller that treats a failed handshake as a lost link still does.
+    every other ConnectionError in the handshake (a drop, a timeout, a bad length, a message that
+    does not authenticate earlier on) is the network or a stranger, and a pairing provider counts
+    only this one towards MAX_TRIES. It stays a ConnectionError so that every caller that treats a
+    failed handshake as a lost link still does.
     """
 
 
 class SecureChannel:
     """
-    One TCP connection with per-direction AEAD keys and nonce counters.
+    One TCP connection, opened with the Noise handshake and then carrying AEAD frames.
 
-    `initiator` says which half of the nonce exchange to perform. The two key labels are named for
-    who opened the connection, not for who is a server, because this PC dials as well as accepts,
-    and a channel it dialled is the "c" side of its own link. Getting this backwards does not fail at
-    the handshake, which exchanges plaintext nonces; it fails at the first frame, as a decrypt error.
+    `initiator` is the end that opened the socket, and it takes the initiator's half of the
+    handshake (clipsync_noise.Handshake). Exactly one of three ways of keying it is given:
 
-    `psk` is whatever secret this channel is keyed on, and it is not always the PSK: a pairing
-    channel passes a key derived from the nine-digit code instead, and everything below (the nonces,
-    the per-direction keys, the AEAD, the replay resistance) comes along unchanged.  That is the
-    whole of what makes pairing possible without new machinery, and a caller without the code fails
-    here in exactly the way a wrong PSK does.
+    * `psk`, the initiator of a link: this end's current key, the only one it ever offers.
+    * `psks`, the responder of a link: a function of the handshake, called once the initiator's
+      identity is known, that returns the keys worth trying for it (clipsync_trust).
+    * `pair_key`, either end of a pairing: a function of the joiner's ephemeral public key that
+      returns the key derived from the code. The joiner calls it once its first message is out, the
+      provider once it has read that message, so both derivations run at the same time.
 
-    Multi-key accept: `psk` may be a list of secrets.  All are candidates for the first `recv()`;
-    the one that decrypts it wins, and the channel commits to it.  `matched_secret` holds the
-    winner so the caller can tell whether the peer is on the current key, the successor, or an old
-    one.
+    `static` is this installation's identity key (clipsync_node.identity). After the handshake,
+    `remote_static` and `device_id` name the peer's, as proved, and `matched_secret` is the key the
+    handshake used, which is how the caller tells a peer on the current key or the successor from
+    one on an old key.
+
+    Each handshake message travels as a 4-byte big-endian length and the message. With empty
+    payloads every length is fixed, so a length that is not the expected one is refused before
+    anything is read. After the handshake every frame is a 4-byte big-endian length and
+    ChaCha20-Poly1305 over the type byte and payload, with a nonce of four zero bytes and a 64-bit
+    big-endian counter from 0 per direction and no associated data; the initiator sends with the
+    first key Split() gives and the responder with the second.
     """
 
-    def __init__(self, sock: socket.socket, psk, max_frame: int, initiator: bool = False):
+    def __init__(self, sock: socket.socket, static: bytes, max_frame: int, *, initiator: bool = False,
+                 psk: bytes = None, psks=None, pair_key=None):
         self.sock = sock
         self.max_frame = max_frame
         self.initiator = initiator
         self.device = "?"
-        self.node_id = None            # peer's id, set from HELLO
+        self.session = None            # the peer's session, set from HELLO
         self.node_type = "?"
         self.persistent = False
         self.battery = "medium"
@@ -406,7 +418,6 @@ class SecureChannel:
         # thread sees only a closed socket, which is indistinguishable from the peer going away,
         # and a dialler that cannot tell those apart redials into the link it just lost.
         self.superseded = False
-        self.matched_secret = None     # the secret that authenticated (set on first recv)
         # Offset to the peer's clock in ms: peer_clock = my_clock + offset, used to normalise an
         # incoming clip's version into this node's own clock domain before comparing it.
         #
@@ -417,62 +428,76 @@ class SecureChannel:
         # so carrying the four timestamps on it makes this nearly free.
         self.clock_offset = 0
         self.send_lock = threading.Lock()
-        # Pre-authentication state, and it is only ever about *accepted* connections. `authed` flips
-        # on the first frame that decrypts; until then an accepted channel caps frames at
-        # PRE_AUTH_MAX_FRAME and bounds the whole exchange by one absolute deadline.
-        #
-        # A channel we opened is exempt from both, because there is no unauthenticated party on it:
-        # we chose the address, we hold the key, and the first frame we read may legitimately be a
-        # 512 KiB CHUNK on a data connection, which a HELLO-sized cap would reject and a 15-second
-        # deadline would kill while the peer was still seeking to the right offset. Android draws
-        # the same line: its cap keys off `keyResolved`, which an outbound single-key connection has
-        # from the moment it is constructed.
-        #
-        # Set before the nonce exchange below, because that exchange is part of what it bounds.
-        self.authed = False
-        self.handshake_deadline = time.monotonic() + HANDSHAKE_TIMEOUT
-        mine = os.urandom(32)
-        if initiator:
-            sock.sendall(mine)
-            theirs = self._recv_exact(32)
-            salt = mine + theirs       # nc || ns
-        else:
-            theirs = self._recv_exact(32)
-            sock.sendall(mine)
-            salt = theirs + mine
-
-        secrets = psk if isinstance(psk, list) else [psk]
-        if len(secrets) == 1:
-            c2s = ChaCha20Poly1305(hkdf_sha256(secrets[0], salt, b"clipsync c2s"))
-            s2c = ChaCha20Poly1305(hkdf_sha256(secrets[0], salt, b"clipsync s2c"))
-            self.tx, self.rx = (c2s, s2c) if initiator else (s2c, c2s)
-            self.matched_secret = secrets[0]
-            self._candidates = None
-        else:
-            # Derive key pairs for every candidate; the first recv() picks the winner.
-            cands = []
-            for s in secrets:
-                c2s = ChaCha20Poly1305(hkdf_sha256(s, salt, b"clipsync c2s"))
-                s2c = ChaCha20Poly1305(hkdf_sha256(s, salt, b"clipsync s2c"))
-                tx, rx = (s2c, c2s) if not initiator else (c2s, s2c)
-                cands.append((tx, rx, s))
-            self._candidates = cands
-            self.tx = None
-            self.rx = None
         self.rx_ctr = 0
         self.tx_ctr = 0
+        # Set while read_hello waits: a close then is the one a refused key causes, while a data
+        # connection, whose first frame is the file, can be closed for reasons of its own.
+        self._reading_hello = False
+        # Bounds the handshake as a whole, on both ends: until the third message is through, the
+        # other end has proved nothing, and an initiator can be held as long as a responder.
+        self._deadline = time.monotonic() + HANDSHAKE_TIMEOUT
+
+        # Decided by the channel and never by what the peer later says about itself, so a HELLO on a
+        # link cannot claim the pairing exemption from the id check in read_hello.
+        self.pairing = pair_key is not None
+        hs = Handshake(initiator, static, PAIR_PROLOGUE if pair_key else LINK_PROLOGUE, psk)
+        try:
+            if initiator:
+                self._send_message(hs.write_message())
+                if pair_key:
+                    hs.psk = pair_key(hs.e_pub)
+                hs.read_message(self._recv_message(MSG2_LEN))
+                self._send_message(hs.write_message())
+            else:
+                hs.read_message(self._recv_message(MSG1_LEN))
+                if pair_key:
+                    hs.psk = pair_key(hs.remote_ephemeral)
+                self._send_message(hs.write_message())
+                hs.read_message(self._recv_message(MSG3_LEN), psks)
+        except WrongKey as e:
+            raise AuthError(str(e)) from None
+        self._deadline = None
+        self.remote_static = hs.remote_static
+        self.device_id = fingerprint(hs.remote_static)
+        self.matched_secret = hs.psk
+        i2r, r2i = hs.split()
+        self.tx = ChaCha20Poly1305(i2r if initiator else r2i)
+        self.rx = ChaCha20Poly1305(r2i if initiator else i2r)
+
+    def _send_message(self, msg: bytes):
+        self.sock.sendall(struct.pack(">I", len(msg)) + msg)
+
+    def _recv_message(self, expected: int) -> bytes:
+        (length,) = struct.unpack(">I", self._recv_exact(4))
+        if length != expected:
+            raise ConnectionError("handshake message of %d bytes, expected %d" % (length, expected))
+        return self._recv_exact(length)
 
     def read_hello(self) -> dict:
-        """The first frame on a control connection, and the only one read before anything is trusted."""
-        typ, payload = self.recv()
+        """
+        The first frame on a connection, and the only one read before anything is trusted.
+
+        Its `id` has to be the fingerprint of the identity key the handshake proved, or a device
+        could claim another's place on the trust list just by naming it. A pairing HELLO may leave
+        `id` out, because the handshake already names the device.
+        """
+        self._reading_hello = True
+        try:
+            typ, payload = self.recv()
+        finally:
+            self._reading_hello = False
         if typ != T_HELLO:
             raise ConnectionError("expected HELLO")
         hello = json.loads(payload.decode("utf-8"))
         if hello.get("v") != PROTOCOL_VERSION:
             raise ConnectionError("protocol version mismatch (peer speaks %s, we speak %d)"
                                   % (hello.get("v"), PROTOCOL_VERSION))
+        claimed = hello.get("id")
+        if (claimed is not None or not self.pairing) and claimed != self.device_id:
+            raise ConnectionError("HELLO names device %s but the handshake proved %s"
+                                  % (claimed, self.device_id))
         self.device = str(hello.get("device", "?"))
-        self.node_id = hello.get("id")
+        self.session = hello.get("session")
         self.node_type = str(hello.get("type", "?"))
         self.persistent = bool(hello.get("persistent", False))
         self.battery = str(hello.get("battery", "medium"))
@@ -482,10 +507,6 @@ class SecureChannel:
         self.peer_max_file_local = int(hello.get("max_file_local", 0) or 0)
         audit_hello(self, hello)
         return hello
-
-    def _unauthenticated(self) -> bool:
-        """Is this a connection someone else opened that has not yet proved it holds a key?"""
-        return not (self.authed or self.initiator)
 
     def drives_transfer(self) -> bool:
         """Does this end open the data connections for files on this link?
@@ -503,13 +524,21 @@ class SecureChannel:
     def _recv_exact(self, n: int) -> bytes:
         buf = bytearray()
         while len(buf) < n:
-            # Checked per read, and only before authentication: the socket's own timeout bounds each
+            # Checked per read, and only during the handshake: the socket's own timeout bounds each
             # individual read, and this bounds the sum of them. A slow trickle satisfies every
             # per-read timeout and would otherwise hold a worker for as long as it cared to.
-            if self._unauthenticated() and time.monotonic() > self.handshake_deadline:
+            if self._deadline is not None and time.monotonic() > self._deadline:
                 raise ConnectionError("handshake did not finish within %d s" % HANDSHAKE_TIMEOUT)
-            chunk = self.sock.recv(min(n - len(buf), 256 * 1024))
+            try:
+                chunk = self.sock.recv(min(n - len(buf), 256 * 1024))
+            except (ConnectionResetError, ConnectionAbortedError):
+                chunk = b""            # a close with our frame still unread arrives as a reset
             if not chunk:
+                # A responder that refuses our key has nothing to say to us: it closes once the third
+                # handshake message is in, and we find out at the first read after it. A peer that
+                # closes for any other reason says why in a BYE, or has already answered our HELLO.
+                if self.initiator and self._reading_hello and self.rx_ctr == 0:
+                    raise ConnectionError("closed during the handshake (the peer may hold another key)")
                 raise ConnectionError("peer closed")
             buf += chunk
         return bytes(buf)
@@ -520,48 +549,21 @@ class SecureChannel:
 
     def recv(self):
         (length,) = struct.unpack(">I", self._recv_exact(4))
-        # The cap before anything has authenticated is the small one: the length prefix is the first
-        # thing an unauthenticated caller controls, and max_frame is sized for a 512 KiB chunk.
-        cap = min(self.max_frame, PRE_AUTH_MAX_FRAME) if self._unauthenticated() else self.max_frame
         # The floor is the 16-byte tag plus the type byte: a shorter frame could at best decrypt to
         # an empty plaintext, which has no type to dispatch on.
-        if length < 17 or length > cap:
-            raise ConnectionError(f"bad frame length ({length} bytes, cap {cap})")
+        if length < 17 or length > self.max_frame:
+            raise ConnectionError(f"bad frame length ({length} bytes, cap {self.max_frame})")
         ct = self._recv_exact(length)
-
-        if self._candidates is not None:
-            # Trial-decrypt with each candidate; the first that succeeds wins.
-            for tx, rx, secret in self._candidates:
-                try:
-                    pt = rx.decrypt(self._nonce(self.rx_ctr), ct, None)
-                    self.tx, self.rx = tx, rx
-                    self.matched_secret = secret
-                    self._candidates = None
-                    self.rx_ctr += 1
-                    self.authed = True
-                    return pt[0], pt[1:]
-                except Exception:
-                    pass
-            raise AuthError("no accepted key could authenticate this peer")
-
         try:
             pt = self.rx.decrypt(self._nonce(self.rx_ctr), ct, None)
         except InvalidTag:
             # Named explicitly rather than left to propagate, because `InvalidTag`'s str() is the
             # empty string: letting it escape unhandled would produce a log line that ends in
-            # "dropped: " with no reason attached.
-            #
-            # On the FIRST frame it means the peer holds a different key: the frame arrived whole
-            # and did not authenticate, which is the only common cause and the only one the user
-            # can act on. Later in a session it means the stream desynchronised, which is a bug
-            # here rather than a misconfiguration, so the two are worth telling apart.
-            if self.rx_ctr == 0:
-                raise AuthError(
-                    "first frame did not authenticate: the peer holds another key") from None
+            # "dropped: " with no reason attached. The handshake has already settled the key, so
+            # this is the stream out of step, a bug here rather than a misconfiguration.
             raise ConnectionError(
                 "frame %d did not authenticate (stream out of step)" % self.rx_ctr) from None
         self.rx_ctr += 1
-        self.authed = True
         return pt[0], pt[1:]
 
     def send(self, typ: int, payload: bytes = b""):

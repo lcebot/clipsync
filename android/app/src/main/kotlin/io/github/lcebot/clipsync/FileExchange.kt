@@ -58,18 +58,18 @@ internal class FileExchange internal constructor(
         /** Every live link. */
         fun links(): Iterable<Link>
 
-        /** The live link to one peer id, or null. */
-        fun linkTo(peerId: String?): Link?
+        /** The live link to one peer session, or null. */
+        fun linkTo(peerSession: String?): Link?
 
-        /** Direct ∪ indirect peer ids: the `to` set an OFFER header carries. */
-        fun knownPeerIds(): Set<String>
+        /** Direct ∪ indirect peer sessions: the `to` set an OFFER header carries. */
+        fun knownPeerSessions(): Set<String>
 
         /** The limit of `via`'s link to `to`, from `via`'s roster, or null when it has no such link. */
         fun leg(via: String, to: String): Long?
 
         /**
          * A peer that could fetch a file of `size` from this device and pass it on to the peer at
-         * `l`, which its own link cannot carry: the id, null when there is none, or "" when `l`'s
+         * `l`, which its own link cannot carry: its session, null when there is none, or "" when `l`'s
          * peer has not said who it reaches yet and nobody can tell.
          */
         fun relayRoute(l: Link, size: Long): String?
@@ -115,8 +115,8 @@ internal class FileExchange internal constructor(
         return host.links()
     }
 
-    override fun linkTo(peerId: String?): Link? {
-        return host.linkTo(peerId)
+    override fun linkTo(peerSession: String?): Link? {
+        return host.linkTo(peerSession)
     }
 
     // ---- files: an OFFER (hash) is answered with WANT {ranges}, HAVE, or SKIP, then chunks flow over
@@ -207,7 +207,7 @@ internal class FileExchange internal constructor(
         rememberOffered(f.sha256, f)
         val now = System.currentTimeMillis()
         c.sendJson(Connection.T_OFFER, offerHeader(f.name, f.mime, f.size, f.sha256, now, ts,
-                Node.id(), host.knownPeerIds(), forwarded = false, waived = f.limitWaived))
+                Node.session(), host.knownPeerSessions(), forwarded = false, waived = f.limitWaived))
         Logger.i("offered local file to remote: $f")
     }
 
@@ -219,10 +219,10 @@ internal class FileExchange internal constructor(
     internal fun offerGroup(link: Link, g: Files.Group, ts: Long = 0) {
         clip.markSent(g.sha256)
         val now = System.currentTimeMillis()
-        offerGroup(link, g, false, now, ts, Node.id(), host.knownPeerIds())
+        offerGroup(link, g, false, now, ts, Node.session(), host.knownPeerSessions())
     }
 
-    private fun offerGroup(link: Link, g: Files.Group, forwarded: Boolean, seq: Long, ts: Long, fromId: String,
+    private fun offerGroup(link: Link, g: Files.Group, forwarded: Boolean, seq: Long, ts: Long, fromSession: String,
                            to: Collection<String>) {
         val c = link.connection()
         if (!reaches(link, g.size, g.limitWaived)) {
@@ -236,7 +236,7 @@ internal class FileExchange internal constructor(
         }
         for ((i, m) in g.members.withIndex()) {
             rememberOffered(m.sha256, m)
-            c.sendJson(Connection.T_OFFER, offerHeader(m.name, m.mime, m.size, m.sha256, seq, ts, fromId, to,
+            c.sendJson(Connection.T_OFFER, offerHeader(m.name, m.mime, m.size, m.sha256, seq, ts, fromSession, to,
                     forwarded, g.limitWaived, g, i))
         }
         Logger.i("offered " + g + " to " + c.peerLabel + (if (forwarded) " (forwarded)" else ""))
@@ -321,12 +321,12 @@ internal class FileExchange internal constructor(
             // when it was chosen.
             val d = download.get()
             if (!relay.relayAnswered(sha) && d != null && d.sha256 == sha && !d.isAborted()) {
-                Logger.i("offer: " + name + " from relay " + Node.shortId(l.peerId()) + ", already on its way")
+                Logger.i("offer: " + name + " from relay " + Node.shortId(l.peerSession()) + ", already on its way")
                 return
             }
             // Offered again with nothing arriving: a relay that drives the link holds a WANT for a
             // file it is still receiving, and offers it again once it has it.
-            Logger.i("offer: " + name + " from relay " + Node.shortId(l.peerId()) + ", want directly")
+            Logger.i("offer: " + name + " from relay " + Node.shortId(l.peerSession()) + ", want directly")
             wantFromPeer(l, sha, name, hdr, size)
             return
         }
@@ -647,7 +647,7 @@ internal class FileExchange internal constructor(
         val seq: Long = hdr.optLong("seq", 0)
         /** The group's version, already in this device's clock (see [onOffer]). */
         val ts: Long = hdr.optLong("ts", 0)
-        val fromId: String = hdr.optString("from", "")
+        val fromSession: String = hdr.optString("from", "")
         val to: List<String> = hdr.optJSONArray("to").let { a ->
             if (a == null) emptyList() else (0 until a.length()).map { a.optString(it, "") }
         }
@@ -785,7 +785,7 @@ internal class FileExchange internal constructor(
 
     /**
      * Every member of a group is here: put them all on the clipboard, and pass the group on where a
-     * single file would go, under the originator's seq and id.
+     * single file would go, under the originator's seq and session.
      */
     private fun applyGroup(g: GroupRx) {
         val cfg = config()
@@ -799,20 +799,20 @@ internal class FileExchange internal constructor(
             Logger.w("group " + Frames.shortSha(g.id) + " does not match its members, dropped")
             return
         }
-        if (!clip.adoptGroup(g.origin, group, g.ts, g.fromId)) return
+        if (!clip.adoptGroup(g.origin, group, g.ts, g.fromSession)) return
         cache.prune(cfg.keepHours, cfg.keepMaxBytes, members[0].uri, inFlight())
         if (g.forwarded) return
         val has: MutableSet<String> = java.util.HashSet(g.to)
-        val from = g.fromId.ifEmpty { g.origin.peerId() ?: "" }
+        val from = g.fromSession.ifEmpty { g.origin.peerSession() ?: "" }
         has.add(from)
-        has.add(Node.id())
-        val to = host.knownPeerIds() + has
+        has.add(Node.session())
+        val to = host.knownPeerSessions() + has
         for (peer in host.links()) {
-            val peerId = peer.peerId()
-            if (!peer.isOpen() || peerId == null) continue
-            if (peer === g.origin || has.contains(peerId)) continue
+            val peerSession = peer.peerSession()
+            if (!peer.isOpen() || peerSession == null) continue
+            if (peer === g.origin || has.contains(peerSession)) continue
             try {
-                offerGroup(peer, group, true, g.seq, g.ts, from.ifEmpty { Node.id() }, to)
+                offerGroup(peer, group, true, g.seq, g.ts, from.ifEmpty { Node.session() }, to)
             } catch (e: Exception) {
                 Logger.i("forwarding " + group + " to " + peer.connection().peer + " failed: " + e)
             }
@@ -841,16 +841,16 @@ internal class FileExchange internal constructor(
         val to: JSONArray? = hdr.optJSONArray("to")
         if (to != null) for (i in 0 until to.length()) has.add(to.optString(i, ""))
         has.add(hdr.optString("from", ""))
-        has.add(Node.id())
+        has.add(Node.session())
         for (peer in host.links()) {
-            val peerId = peer.peerId()
-            if (!peer.isOpen() || peerId == null) continue
-            if (peer === from || has.contains(peerId)) continue
+            val peerSession = peer.peerSession()
+            if (!peer.isOpen() || peerSession == null) continue
+            if (peer === from || has.contains(peerSession)) continue
             try {
                 rememberOffered(sha, f)
                 peer.connection().sendJson(Connection.T_OFFER, offerHeader(f.name, f.mime, f.size, f.sha256,
                         hdr.optLong("seq", System.currentTimeMillis()), hdr.optLong("ts", 0),
-                        hdr.optString("from", Node.id()), host.knownPeerIds(), forwarded = true,
+                        hdr.optString("from", Node.session()), host.knownPeerSessions(), forwarded = true,
                         waived = hdr.optBoolean("limit_waived", false)))
                 Logger.i("forwarded " + f.name + " to " + peer.connection().peer)
             } catch (e: Exception) {
@@ -909,7 +909,7 @@ internal class FileExchange internal constructor(
                 // done from our side: no longer "outstanding" (screen-off burst may end), but still
                 // servable should the peer ask again for a lost stream
                 retire(ref)
-                CopyProgress.settled(c.peerId, ref.sha256)
+                CopyProgress.settled(c.peerSession, ref.sha256)
             }
             if (mine) nextQueued()
         })
@@ -1238,7 +1238,7 @@ internal class FileExchange internal constructor(
                 for (i in r[0] until r[1]) {
                     val len = src.read(i, buf)
                     c.sendChunk(i, buf, len)
-                    CopyProgress.sent(c.peerId, sha, len.toLong())
+                    CopyProgress.sent(c.peerSession, sha, len.toLong())
                 }
         }
         c.sendJson(Connection.T_END, Frames.shaMsg(sha))
@@ -1325,7 +1325,7 @@ internal class FileExchange internal constructor(
     internal fun onHave(c: Connection, msg: JSONObject) {
         val sha = msg.optString("sha256")
         val f = answered(sha)
-        CopyProgress.settled(c.peerId, sha)
+        CopyProgress.settled(c.peerSession, sha)
         Logger.i("peer already has " + (if (f != null) f.name else Frames.shortSha(sha)) + ", nothing transferred")
     }
 
@@ -1333,7 +1333,7 @@ internal class FileExchange internal constructor(
         val sha = msg.optString("sha256")
         val f = answered(sha)
         // Not coming to that device at all, so it is not one the copy is waiting for.
-        CopyProgress.drop(c.peerId)
+        CopyProgress.drop(c.peerSession)
         Logger.i("peer skipped " + (if (f != null) f.name else Frames.shortSha(sha)) + ": " + msg.optString("reason"))
     }
 
@@ -1593,7 +1593,7 @@ internal class FileExchange internal constructor(
          * The OFFER header for a file going on the wire, built here for every path that sends one:
          * this device's own clip, a forward, and a relay's offers to its waiters.
          *
-         * @param seq       with [fromId], the seen-set key. A forwarder and a relay pass on the
+         * @param seq       with [fromSession], the seen-set key. A forwarder and a relay pass on the
          *                  originator's pair and never restamp it, because a file that reaches a
          *                  device by two routes has to carry the same pair both times or the second
          *                  copy looks new and lands on the clipboard.
@@ -1612,7 +1612,7 @@ internal class FileExchange internal constructor(
          * @param group     the group this file is a member of, at [index], or null for a single file
          */
         internal fun offerHeader(
-            name: String, mime: String, size: Long, sha: String, seq: Long, ts: Long, fromId: String,
+            name: String, mime: String, size: Long, sha: String, seq: Long, ts: Long, fromSession: String,
             to: Collection<String>, forwarded: Boolean, waived: Boolean,
             group: Files.Group? = null, index: Int = 0,
         ): JSONObject {
@@ -1623,11 +1623,11 @@ internal class FileExchange internal constructor(
             hdr.put("mime", mime)
             hdr.put("size", size)
             hdr.put("sha256", sha)
-            hdr.put("from", fromId)
+            hdr.put("from", fromSession)
             hdr.put("forwarded", forwarded)
-            val ids = JSONArray()
-            for (id in to) ids.put(id)
-            hdr.put("to", ids)
+            val sessions = JSONArray()
+            for (session in to) sessions.put(session)
+            hdr.put("to", sessions)
             if (group != null) {
                 // A member of a group: which group, where in it, and the group's total, so the receiver
                 // can refuse the whole group on its first OFFER rather than part of the way through.

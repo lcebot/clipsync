@@ -66,9 +66,8 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
             }
         }
 
-        /** Is `secret` the key this hex names? Null (an outbound link) counts as the current PSK. */
-        private fun matches(secret: ByteArray?, hex: String?): Boolean {
-            if (secret == null) return true    // outbound connections always use the current PSK
+        /** Is `secret` the key this hex names? */
+        private fun matches(secret: ByteArray, hex: String?): Boolean {
             if (hex == null || hex.length != secret.size * 2) return false
             for (i in secret.indices) {
                 val b = (Character.digit(hex[2 * i], 16) shl 4) or Character.digit(hex[2 * i + 1], 16)
@@ -145,7 +144,7 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
      *
      * Both halves of that condition matter. Rate-limiting alone would swallow a real change that
      * happened to follow a reconciliation closely: a generated successor announced nowhere waits
-     * until the next phase transition, which is a day away. Comparing alone would not bound a loop
+     * until the next phase transition, which is half a day away. Comparing alone would not bound a loop
      * that alternates between two schedules. Together they silence the repetition and nothing else.
      */
     private fun announceKeys() {
@@ -190,12 +189,13 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
     private fun reconcile(l: Link, theirPsk: String, theirNext: String): Boolean {
         synchronized(scheduleLock) {
             val before = device.config().keys
-            // Which key let this connection in decides whether it may lead. A peer on the current key or
-            // on the successor is where the network is going; one that authenticated with a superseded
-            // ring key is behind, and rotation exists precisely because a superseded key may have
-            // leaked, so letting it nominate the next key would turn a past compromise into a present
-            // takeover. Its right to *connect* is untouched: the ring still accepts it, and the "peer is
-            // behind" branch of reconcile teaches it our schedule instead.
+            // Which key the handshake used decides whether the peer may lead. A peer on the current key
+            // or on the successor is where the network is going; one that authenticated with a
+            // superseded ring key is behind, and rotation exists precisely because a superseded key may
+            // have leaked, so letting it nominate the next key would turn a past compromise into a
+            // present takeover. Its right to *connect* is the trust list's to grant: the ring key let it
+            // in only because it had connected with that key before, and the "peer is behind" branch of
+            // reconcile teaches it our schedule instead.
             val trusted = matches(l.connection().matchedSecret, before.psk) ||
                     (!before.next.isEmpty() && matches(l.connection().matchedSecret, before.next))
             if (!trusted && before.wouldAdopt(theirPsk)) {
@@ -234,12 +234,15 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
      * Persist a new key schedule to the configuration file and run on the result.
      *
      * Uses [Config.save], which merges and validates, so all other settings survive and
-     * the PSK field changes when a promotion swaps the key. Caller holds [scheduleLock].
+     * the PSK field changes when a promotion swaps the key. The trust list follows the schedule:
+     * a key that left it takes its list along. Caller holds [scheduleLock].
      */
     private fun persistSchedule(sched: Keys.Schedule) {
         try {
             val update: Properties = Config.store(sched, device.config().rotate)
-            host.adopt(Config.save(ctx, update))
+            val saved = Config.save(ctx, update)
+            host.adopt(saved)
+            TrustList.of(ctx).prune(saved.keys)
         } catch (e: Exception) {
             Logger.w("rotation: could not save schedule: $e")
         }

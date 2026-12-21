@@ -89,7 +89,7 @@ fun StatusSheet(status: StatusUi, onDismiss: () -> Unit, onCopy: (String) -> Uni
                         // from whatever follows it; later headings start a section 24dp down.
                         top = if (i == 0) SECTION_GAP else SECTION_TOP,
                     )
-                    is SheetRow.Device -> DeviceRow(row, onCopy, motion, top = deviceTop(i, row))
+                    is SheetRow.Device -> DeviceRow(row, onCopy, motion, top = deviceTop(i, row, rows.getOrNull(i - 1)))
                 }
             }
         }
@@ -109,11 +109,13 @@ private fun LazyItemScope.animateRow(): Modifier = Modifier.animateItem(
 
 /**
  * The space above a device: the segmented gap between devices of one group, none under its
- * heading, which keeps its own, and the intro's 12dp for the lone "nothing connected" row.
+ * heading, which keeps its own, the intro's 12dp for a first row, and a section's 24dp for the
+ * "nothing connected" row under this device's group, which has no heading of its own.
  */
-private fun deviceTop(position: Int, row: SheetRow.Device): Dp = when {
+private fun deviceTop(position: Int, row: SheetRow.Device, previous: SheetRow?): Dp = when {
     row.index > 0 -> ListItemDefaults.SegmentedGap
     position == 0 -> SECTION_GAP
+    previous is SheetRow.Device -> SECTION_TOP
     else -> 0.dp
 }
 
@@ -129,6 +131,8 @@ private sealed interface SheetRow {
 
     data class Device(
         override val key: String,
+        /** The heading the row sits under; consecutive rows of one group form one segmented run. */
+        val group: String,
         val name: String,
         val fields: List<Field>,
         /** What a tap copies, or null for the "nothing connected" row, which copies nothing. */
@@ -152,62 +156,92 @@ private data class Field(val label: Int, val value: String, val why: Status.Why 
  */
 private fun rowsFor(s: StatusUi): List<SheetRow> {
     val rows = ArrayList<SheetRow>()
+    s.self?.let { me ->
+        val name = me.name.orUnknown()
+        rows += SheetRow.Header("h:self", R.string.sheet_this_device)
+        rows += SheetRow.Device(
+            key = "self",
+            group = "h:self",
+            name = name,
+            fields = listOf(
+                idField(me.id),
+                sessionField(me.session),
+                Field(R.string.field_type, me.type.orUnknown(), mono = true),
+            ),
+            copy = listOf(name, me.id.orEmpty(), me.session.orEmpty()).joinToString("\n"),
+        )
+    }
     if (s.relayCount > 0) rows += SheetRow.Header("h:relay", R.string.sheet_relaying)
+    var anyDevice = false
     fun group(key: String, header: Int, peers: List<PeerUi>) {
         if (peers.isEmpty()) return
+        anyDevice = true
         rows += SheetRow.Header(key, header)
         peers.forEach { p ->
             val name = p.name.orUnknown()
             val address = p.address.orUnknown()
             rows += SheetRow.Device(
-                key = deviceKey(p.id),
+                key = deviceKey(p.session),
+                group = key,
                 name = name,
                 fields = listOf(
-                    Field(R.string.field_id, p.id?.let { Node.shortId(it) }.orUnknown(), mono = true),
+                    idField(p.id),
+                    sessionField(p.session),
                     Field(R.string.field_type, p.type.orUnknown(), mono = true),
                     Field(R.string.field_address, address, mono = true),
                 ),
-                copy = name + "\n" + p.id.orEmpty() + "\n" + address,
+                copy = listOf(name, p.id.orEmpty(), p.session.orEmpty(), address).joinToString("\n"),
             )
         }
     }
     group("h:lan", R.string.sheet_on_lan, s.peers.filter { it.lan })
     group("h:wan", R.string.sheet_over_internet, s.peers.filter { !it.lan })
     if (s.indirectPeers.isNotEmpty()) {
+        anyDevice = true
         rows += SheetRow.Header("h:indirect", R.string.sheet_indirect)
         s.indirectPeers.forEach { ip ->
             val name = ip.name.orUnknown()
             rows += SheetRow.Device(
-                key = deviceKey(ip.id),
+                key = deviceKey(ip.session),
+                group = "h:indirect",
                 name = name,
                 fields = listOf(
-                    Field(R.string.field_id, ip.id?.let { Node.shortId(it) }.orUnknown(), mono = true),
+                    idField(ip.id),
+                    sessionField(ip.session),
                     Field(R.string.field_type, ip.type.orUnknown(), mono = true),
                     Field(R.string.field_via, ip.via.orUnknown()),
                 ),
-                copy = name + "\n" + ip.id.orEmpty(),
+                copy = listOf(name, ip.id.orEmpty(), ip.session.orEmpty()).joinToString("\n"),
             )
         }
     }
     if (s.targets.isNotEmpty()) {
+        anyDevice = true
         rows += SheetRow.Header("h:down", R.string.sheet_not_connected)
         s.targets.forEach { t ->
             val target = t.target.orEmpty()
             rows += SheetRow.Device(
-                key = t.peerId?.let { deviceKey(it) } ?: "t:$target",
+                key = t.peerSession?.let { deviceKey(it) } ?: "t:$target",
+                group = "h:down",
                 name = target,
                 fields = listOf(Field(R.string.field_reason, t.reason.orUnknown(), why = t.why)),
                 copy = target,
             )
         }
     }
-    if (rows.isEmpty()) rows += SheetRow.Device("none", "", emptyList(), copy = null)
+    if (!anyDevice && s.relayCount == 0) rows += SheetRow.Device("none", "none", "", emptyList(), copy = null)
     return shaped(uniqueKeys(rows))
 }
 
+/** A device id is shown by its first 8 digits, like a session; a copied row carries it whole. */
+private fun idField(id: String?) = Field(R.string.field_id, id?.let { Node.shortId(it) }.orUnknown(), mono = true)
+
+private fun sessionField(session: String?) =
+    Field(R.string.field_session, session?.let { Node.shortId(it) }.orUnknown(), mono = true)
+
 /**
- * Each run of devices under one heading becomes one segmented group: large corners on the outside
- * of the run, small ones between its rows.
+ * Each run of devices of one group becomes one segmented group: large corners on the outside of the
+ * run, small ones between its rows.
  */
 private fun shaped(rows: List<SheetRow>): List<SheetRow> {
     val out = rows.toMutableList()
@@ -217,8 +251,9 @@ private fun shaped(rows: List<SheetRow>): List<SheetRow> {
             start++
             continue
         }
+        val group = (out[start] as SheetRow.Device).group
         var end = start
-        while (end < out.size && out[end] is SheetRow.Device) end++
+        while (end < out.size && (out[end] as? SheetRow.Device)?.group == group) end++
         val count = end - start
         for (i in start until end) {
             out[i] = (out[i] as SheetRow.Device).copy(index = i - start, count = count)
@@ -250,7 +285,7 @@ private fun uniqueKeys(rows: List<SheetRow>): List<SheetRow> {
  * slides to its new place. A target that has reached a device before takes that device's key, so a
  * device dropping out shows as its row moving to the "not connected" group.
  */
-private fun deviceKey(id: String?): String = "d:$id"
+private fun deviceKey(session: String?): String = "d:$session"
 
 private fun String?.orUnknown(): String = if (isNullOrEmpty()) "?" else this
 

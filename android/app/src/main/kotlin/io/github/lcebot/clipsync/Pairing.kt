@@ -29,10 +29,13 @@ import androidx.annotation.Keep
  *
  * ## Why the code is stretched, not just hashed
  *
- * *Online* guessing is bounded properly, since [MAX_TRIES] wrong codes end the window, but a
- * listener on the same Wi-Fi can record the exchange and try every code *offline*, at
- * whatever rate its hardware allows. With a plain HKDF that is seconds of CPU for the key to the
- * user's clipboard, permanently. The window being short does not help: the recording outlives it.
+ * *Online* guessing is bounded properly, since [MAX_TRIES] wrong codes end the window. A
+ * listener that only records the exchange learns nothing to guess against, because the handshake's
+ * ephemeral exchange is mixed in before the code-derived key is ever used. What is left is an
+ * *active* attacker: a device on the same Wi-Fi that advertises itself as the provider and lets a
+ * joiner complete one handshake with it can then try every code *offline* against that one
+ * attempt, at whatever rate its hardware allows. With a plain HKDF that is seconds of CPU for the
+ * key to the user's clipboard.
  *
  * Two knobs answer that, and they multiply. The code is **nine** digits rather than six,
  * which is the thousandfold part: a million codes is half a minute of offline work on a laptop, a
@@ -43,8 +46,8 @@ import androidx.annotation.Keep
  *
  * So the code goes through **scrypt** first. It does not remove the attack; nothing short of a
  * PAKE does, because a low-entropy secret is a low-entropy secret, but it moves the cost from
- * seconds to something a casual listener will not pay. The price on this side is **under a
- * second** (see [SCRYPT_N] for where the parameters come from), paid once per pairing. The
+ * seconds to something a casual attacker will not pay. The price is **under a second** on each
+ * side (see [SCRYPT_N] for where the parameters come from), paid once per attempt. The
  * honest summary is: **online guessing is bounded by design, offline guessing is only made
  * expensive.** A PAKE (SPAKE2 and friends) is the real answer and is a different project.
  *
@@ -76,14 +79,15 @@ import androidx.annotation.Keep
  *
  * None of which makes it safe against somebody who wants it. A fortnight on one card is a day on
  * sixteen, and a day of rented cloud time is not a deterrent to anyone who has decided to spend it.
- * What this does achieve is making recording a pairing *on the off-chance* not worth the
+ * What this does achieve is making a fake provider set up *on the off-chance* not worth the
  * electricity, which is the threat that is actually there. Against an attacker who is specifically
  * after this clipboard, the answer is not the code length; it is a PAKE, and that is a different
  * project.
  *
- * The salt is per-pairing and published in the advertisement's TXT record, which is what stops
- * one precomputed table from covering every pairing anyone ever performs. Public is fine; a salt is
- * not a secret, it only has to be unique.
+ * The salt is the provider's random salt, published in the advertisement's TXT record, followed by
+ * the joiner's ephemeral public key from the first handshake message ([channelKey]). The second
+ * half is what a fake provider cannot choose, so it cannot precompute a table for its own salt
+ * either. Public is fine; a salt is not a secret, it only has to be unique.
  */
 object Pairing {
     /** Its own service type, so ordinary discovery never has to filter it out and vice versa. */
@@ -229,7 +233,7 @@ object Pairing {
      * somebody has an actual figure, **raise it**: p=16 if the real number is at the fast end,
      * p=20 if it is faster still; the only ceiling is what a user will wait for.
      *
-     * **How to measure:** wrap the [channelKey] call in `PairJoiner.join` in a
+     * **How to measure:** wrap the [channelKey] call in `PairJoiner.dial` in a
      * `SystemClock.elapsedRealtime()` pair and log the delta on the oldest and slowest device
      * the project cares about, with the screen on and the CPU not already warm from a build.
      *
@@ -389,10 +393,12 @@ object Pairing {
     }
 
     /**
-     * The channel key both ends derive from the code.
+     * The channel key both ends derive from the code, once per attempt.
      *
-     * Handed to [Connection] exactly where the PSK would go, which is what makes the rest
-     * of the channel (nonces, per-direction keys, AEAD, replay resistance) come along unchanged.
+     * Handed to the handshake exactly where the PSK would go, which is what makes the rest
+     * of the channel (forward secrecy, per-direction keys, AEAD, replay resistance) come along
+     * unchanged. The joiner derives it right after sending the first handshake message, from its own
+     * ephemeral key; the provider right after reading that message, from the same key as received.
      * Slow on purpose: of the order of a second, and 16 MiB of it; see [SCRYPT_N].
      * **Never on the main thread**, and never without something on screen saying so: a second on
      * a mid-range phone is longer than that on a slow one, and a frozen sheet right after the user
@@ -402,9 +408,11 @@ object Pairing {
      *             spaces; [digitsOnly] is what guarantees that of anything a user typed.
      *             A grouped string derives a different key, silently, and is reported as a wrong
      *             code
-     * @param salt from the advertisement, so no table covers two pairings
+     * @param salt      from the advertisement, so no table covers two pairings
+     * @param ephemeral the joiner's ephemeral public key, so no table covers two attempts and a fake
+     *                  provider cannot build one ahead of the attempt it lures
      */
-    internal fun channelKey(code: String, salt: ByteArray): ByteArray {
+    internal fun channelKey(code: String, salt: ByteArray, ephemeral: ByteArray): ByteArray {
         // The algorithm name is upper-case SCRYPT, which is how Conscrypt's provider registers it
         // (`put("SecretKeyFactory.SCRYPT", ...)`). JCA lookup is case-insensitive, so this is
         // documentation rather than a requirement, but it is the name to grep for in AOSP.
@@ -414,7 +422,7 @@ object Pairing {
         // the highest-priority provider on Android and nothing else registers SCRYPT anyway.
         val password = code.toCharArray()
         try {
-            val spec: KeySpec = ScryptSpec(password, salt)
+            val spec: KeySpec = ScryptSpec(password, salt + ephemeral)
             return SecretKeyFactory.getInstance("SCRYPT").generateSecret(spec).encoded
         } catch (e: Exception) {
             // Not a condition to recover from. Two things can land here and both mean the same to a

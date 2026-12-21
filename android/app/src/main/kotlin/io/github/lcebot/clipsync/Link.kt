@@ -175,9 +175,9 @@ internal class Link private constructor(
         return conn
     }
 
-    /** The peer's node id, known once the handshake is done. */
-    internal fun peerId(): String? {
-        return conn.peerId
+    /** The peer's session, known once its HELLO is read. */
+    internal fun peerSession(): String? {
+        return conn.peerSession
     }
 
     internal fun isOpen(): Boolean {
@@ -336,7 +336,7 @@ internal class Link private constructor(
          *
          * That does mean an outbound link to a peer and an inbound one from the same peer keep two
          * cursors. The cost is one redundant catch-up offer on the second route, which the far end
-         * answers with HAVE; the alternative, keying by node id, would put a UUID in front of the user
+         * answers with HAVE; the alternative, keying by session, would put a UUID in front of the user
          * wherever the target appears.
          */
         fun accepted(ctx: Context, o: Owner, c: Connection, hello: Hello): Link {

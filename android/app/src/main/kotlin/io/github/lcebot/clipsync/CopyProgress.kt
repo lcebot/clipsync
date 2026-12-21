@@ -52,7 +52,7 @@ internal object CopyProgress {
     @Volatile private var watch: Watch? = null
 
     /**
-     * The clip is on this device's clipboard and starts going out to `peers`, the ids of the devices
+     * The clip is on this device's clipboard and starts going out to `peers`, the sessions of the devices
      * it is going to. With none, it is done for the sheet at once: it goes out as devices connect.
      */
     @Synchronized

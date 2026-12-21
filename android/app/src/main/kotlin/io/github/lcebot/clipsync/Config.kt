@@ -52,7 +52,7 @@ class Config private constructor(p: Properties) {
     /**
      * The names and literals that point at THIS device, typically a domain a dynamic DNS client
      * here keeps pointed at it. Empty unless [direct] is on: they only tell a listed address apart
-     * as this device, and discovery recognises this device by its id instead.
+     * as this device, and discovery recognises this device by its session instead.
      */
     val ownAddresses: List<String>
     /** [ownAddresses] normalised, for the membership tests that actually run. */
@@ -211,7 +211,7 @@ class Config private constructor(p: Properties) {
          * while pairing, because [save] merges over what is stored, so a caller that sets only
          * `psk` inherits the *previous* key's activation time and successor. The key would then be
          * pre-retired on the strength of how long the one it replaced had been in use, which for a key
-         * two days old is within minutes of being written.
+         * twelve hours old is within minutes of being written.
          */
         fun freshKey(v: Properties, pskHex: String) {
             v.setProperty("psk", pskHex)

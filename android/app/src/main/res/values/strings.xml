@@ -151,6 +151,7 @@
 
     <!-- connection sheet -->
     <string name="sheet_title">Devices</string>
+    <string name="sheet_this_device">This device</string>
     <string name="sheet_on_lan">On this network</string>
     <string name="sheet_over_internet">Direct over the internet</string>
     <string name="sheet_indirect">Relayed through other devices</string>
@@ -171,6 +172,7 @@
          columns is what separates a label from its value, and a colon in front of that gap reads as
          punctuation left over from a sentence that is not there. -->
     <string name="field_id">ID</string>
+    <string name="field_session">Session</string>
     <string name="field_type">Type</string>
     <string name="field_address">Address</string>
     <string name="field_via">Via</string>
@@ -263,11 +265,11 @@
     <string name="pair_cancel">Cancel</string>
     <string name="pair_done">Done</string>
     <!-- Two labels for one button press, and the split is not cosmetic. Turning the nine digits
-         into a channel key is a deliberately slow scrypt (Pairing.SCRYPT_N), and no socket is
-         opened until it is done, so a single "Connecting" would describe something that had not
-         started, at the exact moment the user is watching to see whether their typing did anything.
-         This one covers the derivation, pair_connecting covers the part that is actually on the
-         network.
+         into a channel key is a deliberately slow scrypt (Pairing.SCRYPT_N) that starts once the
+         provider has answered, inside the handshake, so a single "Connecting" would describe
+         something that had already happened, at the exact moment the user is watching to see
+         whether their typing did anything. pair_connecting covers reaching the provider, and this
+         one covers the derivation and the check that follows it.
 
          Kept even though the derivation is usually brief (Pairing.SCRYPT_P, where the estimate and
          its uncertainty are written out): on a slow or loaded phone it is the only true thing the
@@ -276,8 +278,8 @@
 
          Both are short on purpose, as are pair_opening, pair_searching and pair_waiting_for: they
          all land in the same one-line row beside the loading indicator, and one of them wrapping to
-         two would make the sheet grow in the middle of a wait, including the changeover from this
-         one to pair_connecting, which happens on its own with nobody touching anything. Keep every
+         two would make the sheet grow in the middle of a wait, including the changeover from
+         pair_connecting to this one, which happens on its own with nobody touching anything. Keep every
          string in that row to a few words, in every translation. -->
     <string name="pair_checking">Checking the code</string>
     <string name="pair_connecting">Connecting</string>
@@ -327,7 +329,7 @@
     <string name="settings_lan_title">Grant the Nearby devices permission</string>
     <string name="settings_lan_blocked">Devices on the local network can connect once Nearby devices is granted</string>
     <string name="settings_psk_replace_body">Other devices keep the old key and cannot connect until they get the new one</string>
-    <string name="settings_psk_rotate_body">Every 48 hours, a new key is generated and sent to the other devices, which lowers the risk from a leaked key. Once this is on, older keys stay valid for about a week, so a device disconnected for longer has to be paired again.</string>
+    <string name="settings_psk_rotate_body">Every 24 hours, a new key is generated and sent to the other devices, which lowers the risk from a leaked key. Once this is on, older keys stay valid for about a week for devices that already connected with them, and a device disconnected for longer has to be paired again.</string>
 
     <!-- welcome screen -->
     <string name="welcome_summary">Copy text, images or files on one device and paste them on the others</string>

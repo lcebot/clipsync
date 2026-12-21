@@ -2,10 +2,13 @@
 Pairing on the PC: taking the PSK from a device that has it, and giving it to one that does not.
 
 The flow: the provider opens a window, advertises `_clipsync-pair._tcp` with a random salt in its
-TXT record, and shows a nine-digit code.  The joiner browses, picks a device, and types the code.
-Both derive the same channel key from the code and the salt, and the joiner then speaks the ordinary
-protocol on an ordinary SecureChannel, sending HELLO with `role: pair` and then PAIR_ASK, and gets
-PAIR_KEY with the PSK and the service port.  Nothing new is invented for it; only the key differs.
+TXT record, and shows a nine-digit code.  The joiner browses, picks a device, types the code and
+dials.  Both derive the same channel key from the code, the salt and the joiner's ephemeral key in
+the handshake, and the joiner then speaks the ordinary protocol on an ordinary SecureChannel, sending
+HELLO with `role: pair` and then PAIR_ASK, and gets PAIR_KEY with the PSK and the service port.
+Nothing new is invented for it; only the key and the handshake's prologue differ.  Pairing puts
+nothing on the trust list: the key handed over is the provider's current key, open to any device,
+and the joiner's first control link records it by the ordinary rule (clipsync_trust).
 
 The PC could be made a joiner only, since a provider has to listen and a listening port on Windows
 is a firewall rule somebody has to create. But that cost is not a reason to leave out the case where
@@ -23,6 +26,7 @@ import socket
 import threading
 import time
 
+from clipsync_node import identity
 from clipsync_proto import (PROTOCOL_VERSION, T_HELLO, T_PAIR_ASK, T_PAIR_KEY, AuthError,
                             SecureChannel)
 
@@ -113,22 +117,27 @@ ASK_TIMEOUT = 20
 # What one served connection turned out to be.  Only ATTEMPT_CODE spends one of MAX_TRIES, as the
 # pairing rules in clipsync_proto.py say; _serve tells the endings apart and _run counts them.
 ATTEMPT_OK = "ok"
-ATTEMPT_CODE = "code"            # the first frame did not authenticate: the code was wrong
-ATTEMPT_VERSION = "version"      # it decrypted, so the code was right; the two ends differ in version
+ATTEMPT_CODE = "code"            # the third handshake message did not authenticate: a wrong code
+ATTEMPT_VERSION = "version"      # the handshake held, so the code was right; the versions differ
 ATTEMPT_NETWORK = "network"      # nothing was ever proved either way: the caller went away
 ATTEMPT_PROTOCOL = "protocol"    # right code, wrong conversation
 ATTEMPT_DECLINED = "declined"    # the person at this PC said no
 
 
-def channel_key(code: str, salt: bytes) -> bytes:
+def channel_key(code: str, salt: bytes, ephemeral: bytes) -> bytes:
     """
-    The code, stretched.
+    The code, stretched, with the provider's advertised salt and the joiner's ephemeral public key
+    from the first handshake message as scrypt's salt.
 
-    Nine digits is 10**9 possibilities: the provider's five-try window bounds *online* guessing,
-    and nothing bounds an offline attack on a recorded handshake except the cost of trying a code.
-    scrypt makes that cost real.  It does not make it impossible: a low-entropy secret stays
-    low-entropy, and a PAKE is the only real answer, but it prices the attack out of being done on
-    the off-chance, which is the threat that is actually there.
+    Nine digits is 10**9 possibilities: the provider's five-try window bounds *online* guessing.
+    Offline, a recording of a pairing offers nothing to guess against, because the handshake's
+    ephemeral exchange keys everything a guess could be checked on.  What is left is a fake
+    provider: the joiner hands it a third handshake message, and it can try codes against that one
+    message at its leisure.  The joiner's ephemeral key in the salt makes each such attempt start
+    from nothing, since no table built in advance for the advertised salt is any use, and scrypt
+    makes each guess cost something real.  It does not make the attack impossible: a low-entropy
+    secret stays low-entropy, and a PAKE is the only real answer, but it prices the attack out of
+    being done on the off-chance, which is the threat that is actually there.
 
     **The numbers, one RTX 4090 walking the whole code space**, from a single published hashcat
     v6.2.6 run: scrypt at exactly our N and r with p=1 is hashcat mode 8900 and measures 7 126 H/s;
@@ -142,15 +151,16 @@ def channel_key(code: str, salt: bytes) -> bytes:
     Android, which is why minSdk is 35, since that registration only exists from the android15 branch
     up), so the derivation costs something under a second on either side, and the timeouts in this
     file are sized around the parts of pairing that actually dominate: a four-second browse, and up
-    to ASK_TIMEOUT of a person at the other device deciding. Both implementations derive the key
-    *before* opening a socket, so the derivation is never inside anybody else's timeout.
+    to ASK_TIMEOUT of a person at the other device deciding. The derivation runs inside the
+    handshake, the joiner's once its first message is out and the provider's once it has read it, so
+    the two overlap and the handshake deadline (clipsync_proto.HANDSHAKE_TIMEOUT) covers both.
     """
     # maxmem is explicit and must be; see SCRYPT_MAXMEM.  dklen is in bytes here; Android's
     # equivalent is in bits.  ASCII, matching Java's `new String(password).getBytes("UTF-8")` over a
     # char[] of digits: for [0-9] the two encodings are byte-identical, which is the only reason the
     # two ends agree, and the reason `join` below refuses a code that is not ASCII digits.
-    return hashlib.scrypt(code.encode("ascii"), salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P,
-                          maxmem=SCRYPT_MAXMEM, dklen=DK_LEN)
+    return hashlib.scrypt(code.encode("ascii"), salt=salt + ephemeral, n=SCRYPT_N, r=SCRYPT_R,
+                          p=SCRYPT_P, maxmem=SCRYPT_MAXMEM, dklen=DK_LEN)
 
 
 def format_code(code: str) -> str:
@@ -211,9 +221,9 @@ def find(timeout: float = 4.0) -> list:
                 return
             # from_hex, not bytes(): the TXT value is the salt written as 32 hex characters, so
             # bytes() gives the ASCII of the digits rather than the sixteen bytes they spell.  The
-            # two ends then derive different keys from the same correct code, the joiner's HELLO
-            # fails to decrypt, the provider closes, and every code, right or wrong, reports
-            # "peer closed".  Nothing about that failure points at this line, which is why it is
+            # two ends then derive different keys from the same correct code, the joiner's third
+            # handshake message fails to authenticate, the provider closes, and every code, right
+            # or wrong, reports "peer closed".  Nothing about that failure points at this line, which is why it is
             # worth a paragraph.
             try:
                 salt = bytes.fromhex(raw.decode("ascii"))
@@ -247,14 +257,15 @@ def join(addrs, salt: bytes, code: str, device: str) -> dict:
     Ask one provider for the key.
 
     A wrong code does not produce a "wrong code" message and cannot: the code *is* the channel key,
-    so getting it wrong fails at the first frame as a decrypt error.  That is the design working:
+    so getting it wrong fails at the third handshake message, which the provider cannot
+    authenticate and answers by closing.  That is the design working:
     there is no cheaper way to test a guess than by spending one of the provider's five attempts,
     and it is why the error raised here says what the user can act on rather than what the cipher
     reported.
 
     :param addrs: every address of ONE device, tried in turn.  Not raced: an attempt that reaches
                   the far end with the wrong code costs one of its five.
-    :return: the PAIR_KEY payload, with keys {"psk", "device", "type"}
+    :return: the PAIR_KEY payload, with keys {"psk", "port", "device", "type"}
     """
     # Checked here as well as in the window that collected it: a code of the wrong length cannot be
     # right, and finding that out from the provider would spend one of its five attempts on a typo.
@@ -268,19 +279,18 @@ def join(addrs, salt: bytes, code: str, device: str) -> dict:
     # somebody handing a spaced string to channel_key.  Nine ASCII digits or nothing.
     if len(code) != CODE_DIGITS or not (code.isascii() and code.isdigit()):
         raise ValueError("the code is %d digits" % CODE_DIGITS)
-    key = channel_key(code, salt)
     last = None
     for host, port in addrs:
         # The connect is separated from everything after it, and the split is exactly where the
         # meaning changes.  Only reaching the address can fail in a way another address might fix;
-        # once a socket is open we are talking to the device, and the nonce exchange is plaintext,
-        # so a failure past this point is the code being wrong, which every address would report
-        # identically while spending one of the provider's five attempts each time.
+        # once a socket is open we are talking to the device, so a failure past this point is most
+        # likely the code being wrong, which every address would report identically while spending
+        # one of the provider's five attempts each time.
         #
         # This distinction matters because ConnectionError is an OSError: a provider that cannot
-        # decrypt closes the socket, the joiner's next read raises ConnectionError, and treating that
-        # the same as a genuinely unreachable address would misreport a wrong code as "no address
-        # answered".
+        # authenticate the third handshake message closes the socket, the joiner's next read raises
+        # ConnectionError, and treating that the same as a genuinely unreachable address would
+        # misreport a wrong code as "no address answered".
         try:
             sock = socket.create_connection((host, port), timeout=CONNECT_TIMEOUT)
         except OSError as e:
@@ -289,10 +299,11 @@ def join(addrs, salt: bytes, code: str, device: str) -> dict:
         ch = None
         try:
             sock.settimeout(CONNECT_TIMEOUT)
-            ch = SecureChannel(sock, key, MAX_FRAME, initiator=True)
-            # role=pair, and nothing a configured node would claim: no id, no cursor, no capability
-            # flags.  A device without a key has no business enrolling itself into the machinery
-            # those fields drive.
+            ch = SecureChannel(sock, identity(), MAX_FRAME, initiator=True,
+                               pair_key=lambda e: channel_key(code, salt, e))
+            # role=pair, and nothing a configured node would claim: no session, no cursor, no
+            # capability flags.  A device without a key has no business enrolling itself into the
+            # machinery those fields drive, and its device id is in the handshake already.
             ch.send_json(T_HELLO, {"v": PROTOCOL_VERSION, "role": "pair", "device": device, "type": "pc"})
             ch.send(T_PAIR_ASK)
             # The wait for PAIR_KEY is a person, not a network. The provider shows its user who
@@ -355,8 +366,8 @@ class Provider:
     def __init__(self, psk_hex: str, base_port: int, device: str, on_ask, on_paired, on_closed,
                  on_attempt=None):
         """
-        Opens the window.  Blocking, because the key derivation is deliberately slow and binding and
-        advertising are network calls, so call it off the UI thread.
+        Opens the window.  Blocking, because reading the identity key, binding and advertising
+        take a moment between them, so call it off the UI thread.
 
         :param on_ask: (device, type) -> bool, called on the provider's thread BEFORE the key is
                        sent, and blocking until the person at this PC answers.  Knowing the code is
@@ -400,11 +411,8 @@ class Provider:
                 break
         self.code = "%0*d" % (CODE_DIGITS, n % CODE_SPACE)
         salt = os.urandom(16)
-        # Once per window, not once per connection: being slow and 16 MiB heavy is the point of the
-        # exercise, and paying it per caller would let anyone on the network cost this PC the better
-        # part of a second of the one thread that serves everybody, just by opening a socket.  (See
-        # channel_key for why this costs the phone about the same amount of time.)
-        self._key = channel_key(self.code, salt)
+        self._salt = salt
+        self._static = identity()
 
         self._sock, self.port = self._bind(base_port)
         self._sock.settimeout(1.0)          # so the accept loop can notice close() promptly
@@ -508,24 +516,29 @@ class Provider:
         ch = None
         try:
             conn.settimeout(HANDSHAKE_TIMEOUT)
+            # The key is derived per attempt, once the caller's first handshake message is in,
+            # because its ephemeral key is part of the salt (see channel_key). Each caller that gets
+            # that far costs this PC a fraction of a second and 16 MiB on the one thread that serves
+            # everybody, and serving callers one at a time keeps a flood of them a queue rather than
+            # a load.
             try:
-                ch = SecureChannel(conn, self._key, MAX_FRAME)
+                ch = SecureChannel(conn, self._static, MAX_FRAME,
+                                   pair_key=lambda e: channel_key(self.code, self._salt, e))
+            except AuthError:
+                # The third handshake message arrived whole and did not authenticate under the key
+                # this caller's code derives: a wrong code, and the one ending the rules count.
+                return ATTEMPT_CODE, "the code did not match"
             except OSError as e:
-                # The nonce exchange is plaintext, so nothing that fails here says anything about
-                # the code.  (ConnectionError is an OSError, and both land here.)
+                # Anything else in the handshake, a drop, a stall or a malformed message, tests no
+                # guess.  (ConnectionError is an OSError, and both land here.)
                 return ATTEMPT_NETWORK, str(e)
             try:
                 hello = ch.read_hello()
-            except AuthError:
-                # The frame arrived whole and did not authenticate under the key this window's code
-                # derives: a wrong code, and the one ending the rules count.
-                return ATTEMPT_CODE, "the code did not match"
             except ConnectionError as e:
-                # Any other ConnectionError is one of two unrelated things, and rx_ctr tells them
-                # apart without parsing the message: it only advances once a frame has decrypted, so
-                # a non-zero counter means the caller already proved it knows the code and this is a
-                # version or protocol disagreement, while zero means the socket died before anything
-                # was proved either way.
+                # The handshake held, so the caller knows the code, and rx_ctr tells the rest apart
+                # without parsing the message: it only advances once a frame has decrypted, so a
+                # non-zero counter means a version or protocol disagreement, while zero means the
+                # socket died before HELLO.
                 if not ch.rx_ctr:
                     return ATTEMPT_NETWORK, str(e)
                 return (ATTEMPT_VERSION if "version" in str(e) else ATTEMPT_PROTOCOL), str(e)

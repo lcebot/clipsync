@@ -24,8 +24,8 @@ import java.util.concurrent.TimeUnit
  *
  * Several services on the LAN at once is the normal case, not a conflict to arbitrate: there is
  * no server role in this protocol, only peers. What a service advertises is only a label; who a
- * peer is comes from the node id in its HELLO, so a rogue advertiser costs one failed handshake and
- * nothing else.
+ * peer is comes from the session in its HELLO and the identity its handshake proves, so a rogue
+ * advertiser costs one failed handshake and nothing else.
  */
 object Mdns {
     internal const val SERVICE_TYPE = "_clipsync._tcp."
@@ -101,7 +101,7 @@ object Mdns {
      * Note that the name may come back changed: mDNS resolves a collision by suffixing, so two
      * devices that call themselves the same thing both keep advertising. That is the right outcome
      * and the reason the advertised name is only ever a label; who a peer *is* comes from
-     * the node id in its HELLO, never from what it advertises.
+     * its HELLO and its handshake, never from what it advertises.
      */
     class Advert internal constructor(private val nsd: NsdManager) : NsdManager.RegistrationListener, AutoCloseable {
 

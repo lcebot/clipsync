@@ -52,7 +52,7 @@ object Files {
      * Replace a file's contents, or leave the old contents untouched. Never anything in between.
      *
      * Used by every file that must not be left half-written if the process dies mid-save:
-     * `cache.json`, `status.json`, and `clipsync.conf`, which carries the PSK and
+     * `cache.json`, `status.json`, `trust.json`, and `clipsync.conf`, which carries the PSK and
      * is rewritten most often: a truncated key file would leave the service unable to start until
      * the user re-paired every device.
      *

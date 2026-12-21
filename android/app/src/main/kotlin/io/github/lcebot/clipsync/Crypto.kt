@@ -12,7 +12,7 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * HKDF-SHA256 + ChaCha20-Poly1305 (Conscrypt, API 28+). Mirrors clipsync.py.
+ * HKDF-SHA256 + ChaCha20-Poly1305 (Conscrypt, API 28+). Mirrors clipsync_aead.py and the framing in clipsync.py.
  *
  * ## Why the nonce counter is private to [Sealer] and [Opener]
  *
@@ -146,9 +146,9 @@ object Crypto {
      *
      * - **Extract** (RFC 5869 §2.2): `PRK = HMAC-Hash(salt, IKM)`, where the salt is the
      *   HMAC *key* and the IKM is the message, which is the way round that is easy to
-     *   get backwards. Salt is always 64 bytes here (two 32-byte nonces), never empty, so the
-     *   RFC's "substitute HashLen zeros when absent" case cannot arise, which matters because
-     *   [SecretKeySpec] rejects a zero-length key with IllegalArgumentException.
+     *   get backwards. The one caller is [Noise], whose salt is its 32-byte chaining key and never
+     *   empty, so the RFC's "substitute HashLen zeros when absent" case cannot arise, which matters
+     *   because [SecretKeySpec] rejects a zero-length key with IllegalArgumentException.
      * - **Expand** (RFC 5869 §2.3): `T(0) = empty`, `T(i) = HMAC-Hash(PRK,
      *   T(i-1) ‖ info ‖ i)` with `i` a single byte counting from 1, and the output is
      *   the first `length` bytes of `T(1) ‖ T(2) ‖ …`. `Mac.doFinal` resets
@@ -156,7 +156,7 @@ object Crypto {
      *   every block.
      *
      * @param length at most 255 × 32 = 8160, the RFC's limit; beyond it the one-byte counter would
-     *     wrap and silently repeat blocks. Every call here asks for 32.
+     *     wrap and silently repeat blocks. [Noise] asks for two or three blocks.
      */
     fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int): ByteArray {
         if (length < 0 || length > 255 * 32) throw IllegalArgumentException("bad HKDF length")
@@ -263,19 +263,15 @@ object Crypto {
      * Same thread rule as [Sealer]: [Connection] reads on one thread and that is the
      * whole of what keeps this safe.
      *
-     * The counter advances **only on success**, which is what makes the multi-key path work
-     * without any special entry point: an inbound connection builds one Opener per accepted key and
-     * offers the first frame to each in turn. Every one that fails is still at counter 0, the one
-     * that succeeds is at 1, and the connection simply keeps the winner. A failed decryption has
-     * consumed no nonce because no frame was ever accepted under it.
+     * The counter advances **only on success**: a failed decryption has consumed no nonce because
+     * no frame was accepted under it. A failed open ends the connection anyway, since the keys come
+     * from a handshake both ends finished.
      *
-     * One Opener per candidate is also what keeps the provider happy. A failed AEAD open throws
-     * out of `doFinalInternal` before its `reset()` runs, so the Conscrypt instance is
-     * left mid-operation; it is only harmless because the very next use is an `init`, which
-     * clears the input buffer and the counters itself. Sharing one Cipher across candidates and
-     * relying on that would be betting on an implementation detail. Note also that the
-     * `mustInitialize` latch Conscrypt sets after encrypting is *not* set after
-     * decrypting, because decryption has no nonce-reuse hazard to guard, so nothing here depends on it.
+     * A failed AEAD open throws out of `doFinalInternal` before its `reset()` runs, so the
+     * Conscrypt instance is left mid-operation; that is harmless because the very next use is an
+     * `init`, which clears the input buffer and the counters itself. Note also that the
+     * `mustInitialize` latch Conscrypt sets after encrypting is *not* set after decrypting,
+     * because decryption has no nonce-reuse hazard to guard, so nothing here depends on it.
      */
     class Opener internal constructor(key: ByteArray) {
         private val cipher: Cipher
@@ -308,6 +304,31 @@ object Crypto {
             counter++
             return n
         }
+    }
+
+    /**
+     * One ChaCha20-Poly1305 seal with the caller's nonce and associated data: the handshake's
+     * cipher ([Noise]), whose nonce is little-endian and whose associated data is the handshake hash,
+     * so it cannot use [Sealer]. A fresh [Cipher] per call, because a handshake seals a handful of
+     * times and Conscrypt refuses a second encryption under one key and nonce on the same instance.
+     * [IvParameterSpec] for the reason given in the class comment.
+     */
+    internal fun aeadSeal(key: ByteArray, nonce: ByteArray, ad: ByteArray, pt: ByteArray): ByteArray {
+        val c = Cipher.getInstance("ChaCha20-Poly1305")
+        c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "ChaCha20"), IvParameterSpec(nonce))
+        c.updateAAD(ad)
+        return c.doFinal(pt)
+    }
+
+    /**
+     * The opening half of [aeadSeal]. Throws a [java.security.GeneralSecurityException]
+     * (`AEADBadTagException` from Conscrypt) when the ciphertext does not authenticate.
+     */
+    internal fun aeadOpen(key: ByteArray, nonce: ByteArray, ad: ByteArray, ct: ByteArray): ByteArray {
+        val c = Cipher.getInstance("ChaCha20-Poly1305")
+        c.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "ChaCha20"), IvParameterSpec(nonce))
+        c.updateAAD(ad)
+        return c.doFinal(ct)
     }
 
     fun sha256Hex(text: String): String {

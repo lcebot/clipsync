@@ -64,10 +64,11 @@ sealed interface PairUi {
     }
 
     /**
-     * The typed code is being turned into a channel key ([connecting] false), then used on the
-     * network ([connecting] true). Two phases because the derivation is a deliberately slow scrypt
-     * and no socket opens until it is done: "Connecting" over a derivation would describe something
-     * that has not started, at the moment the user is watching for a sign their typing did anything.
+     * The provider is being reached ([connecting] true), then the typed code is turned into a
+     * channel key and checked in the handshake ([connecting] false). Two phases because the
+     * derivation is a deliberately slow scrypt that starts only once the provider has answered:
+     * "Connecting" over a derivation would describe something that has already happened, at the
+     * moment the user is watching for a sign their typing did anything.
      */
     data class Checking(val device: Mdns.Instance, val connecting: Boolean) : PairUi {
         override val offering = false
@@ -276,10 +277,10 @@ class PairController(
             set(PairUi.EnteringCode(device, app.getString(R.string.pair_code_length)))
             return
         }
-        set(PairUi.Checking(device, connecting = false))
+        set(PairUi.Checking(device, connecting = true))
         launchIo {
             try {
-                val r = PairJoiner.join(app, device, code) { set(PairUi.Checking(device, connecting = true)) }
+                val r = PairJoiner.join(app, device, code) { set(PairUi.Checking(device, connecting = false)) }
                 PairJoiner.apply(app, r)
                 // Past this line the key is in the file, so the service and the form hear about it
                 // even if the sheet has gone: otherwise the next Apply would save the old key back

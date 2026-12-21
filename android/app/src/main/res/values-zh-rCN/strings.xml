@@ -75,6 +75,7 @@
     <string name="target_discovery">局域网</string>
     <string name="discovery_none">当前网络上未发现其他设备</string>
     <string name="sheet_title">设备</string>
+    <string name="sheet_this_device">本机</string>
     <string name="sheet_on_lan">当前网络</string>
     <string name="sheet_over_internet">互联网直连</string>
     <string name="sheet_indirect">经其他设备中继连接</string>
@@ -85,6 +86,7 @@
     <string name="peer_disconnected">已断开</string>
     <string name="peer_idle">设备屏幕已关闭，处于空闲状态</string>
     <string name="field_id">ID</string>
+    <string name="field_session">会话</string>
     <string name="field_type">类型</string>
     <string name="field_address">地址</string>
     <string name="field_via">经由</string>
@@ -143,7 +145,7 @@
     <string name="settings_lan_title">授予“附近设备”权限</string>
     <string name="settings_lan_blocked">授予“附近设备”权限后，才能连接局域网内的设备</string>
     <string name="settings_psk_replace_body">其他设备仍在使用旧密钥，换上新密钥前将无法连接</string>
-    <string name="settings_psk_rotate_body">每隔 48 小时，设备会自动生成一个新密钥并发送给其他设备，从而降低密钥泄露带来的风险。开启后，旧密钥在约一周内仍然有效，断线超过一周的设备则需要重新配对。</string>
+    <string name="settings_psk_rotate_body">每隔 24 小时，设备会自动生成一个新密钥并发送给其他设备，从而降低密钥泄露带来的风险。开启后，旧密钥在约一周内对既有设备仍然有效，断线超过一周的设备则需要重新配对。</string>
     <string name="welcome_summary">在一个设备上复制文本、图片或文件，即可在其他设备上粘贴</string>
     <string name="first_run_join_existing">配对并获取已有密钥</string>
     <string name="first_run_first_device">生成新密钥</string>

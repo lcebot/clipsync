@@ -171,10 +171,12 @@ class SyncService : Service() {
     // ------------------------------------------------------------------ lifecycle
     override fun onCreate() {
         super.onCreate()
-        // First line of every run. The id is per-process (see Node), so this line is what ties every
-        // later "connected" line to the session it belongs to.
-        Logger.i("ClipSync " + Node.name() + ", node " + Node.shortId(Node.id()) +
-                " (protocol " + Connection.PROTOCOL_VERSION + ")")
+        // First line of every run. The session is per-process (see Node), so this line is what ties
+        // every later "connected" line to the run it belongs to. The identity is loaded here, before
+        // anything that publishes the status or opens a connection asks for it.
+        val me = Node.identity(this)
+        Logger.i("ClipSync " + Node.name() + ", session " + Node.shortId(Node.session()) +
+                ", device " + Node.shortId(me.id) + " (protocol " + Connection.PROTOCOL_VERSION + ")")
         startForegroundQuiet()             // must happen promptly after startForegroundService()
         try {
             cfg = Config.load(this)
@@ -188,6 +190,7 @@ class SyncService : Service() {
             return
         }
         started = true
+        trust.prune(cfg.keys)
         keys.recordKeyAge()
         cache = FileCache(this)
         startupReport()
@@ -308,6 +311,8 @@ class SyncService : Service() {
         Node.setFileLimits(cfg.maxFileBytes, cfg.maxFileBytesLocal)
         Logger.i("config reloaded: " + targets(cfg) +
                 ", " + cfg.threads + " streams, files in " + cfg.filesDir)
+        // A key typed in or paired since the last read replaces the schedule the lists belong to.
+        trust.prune(cfg.keys)
         files.abortAll("configuration changed")
         // The size limits may be exactly what just changed, so a clip already reported as stuck
         // deserves to be judged again rather than stay silently written off.
@@ -487,7 +492,7 @@ class SyncService : Service() {
 
         override fun links(): Iterable<Link> { return peers.links() }
 
-        override fun knownPeerIds(): Set<String> { return peers.knownPeerIds() }
+        override fun knownPeerSessions(): Set<String> { return peers.knownPeerSessions() }
 
         override fun sendClip(l: Link, clip: Any, ts: Long) { this@SyncService.sendClip(l, clip, ts) }
 
@@ -510,9 +515,9 @@ class SyncService : Service() {
 
         override fun links(): Iterable<Link> { return peers.links() }
 
-        override fun linkTo(peerId: String?): Link? { return peers.linkTo(peerId) }
+        override fun linkTo(peerSession: String?): Link? { return peers.linkTo(peerSession) }
 
-        override fun knownPeerIds(): Set<String> { return peers.knownPeerIds() }
+        override fun knownPeerSessions(): Set<String> { return peers.knownPeerSessions() }
 
         override fun leg(via: String, to: String): Long? { return peers.leg(via, to) }
 
@@ -582,7 +587,7 @@ class SyncService : Service() {
                 // Recorded against the peer rather than the link, because the dialler that needs to
                 // know may not be the one this arrived on. See PeerRegistry.markIdle.
                 if (Connection.BYE_IDLE == why) {
-                    val pid = c.peerId
+                    val pid = c.peerSession
                     if (pid != null) peers.markIdle(pid)
                 }
                 l.close()
@@ -712,7 +717,10 @@ class SyncService : Service() {
             val what = (if (c.lanPeer) "LAN link" else "internet link") +
                     ", file limit " + FileExchange.limitFor(cfg, c) / (1024 * 1024) + " MB"
             Logger.i("connected via " + c.via + " to " + c.peer + " [" +
-                    Node.shortId(c.peerId) + "] (" + what + ")")
+                    Node.shortId(c.peerSession) + ", device " + Node.shortId(c.peerDeviceId) + "] (" + what + ")")
+            // The device completed a link with this key, so the key stays open to it once it moves
+            // into the ring.
+            trust.record(c.matchedSecret, c.peerDeviceId)
             // Tell the peer our key schedule, so it can align its successor with ours. Both ends
             // send one if rotation is on; the frame is harmless either way (a peer without rotation
             // simply ignores it), so it goes out unconditionally when the schedule has anything to
@@ -759,9 +767,21 @@ class SyncService : Service() {
     private val serverHandler: Server.Handler = object : Server.Handler {
         override fun onControl(c: Connection, hello: Hello) { serveInbound(c, hello) }
 
-        override fun onData(c: Connection, hello: Hello) { files.serveData(c, hello) }
+        override fun onData(c: Connection, hello: Hello) {
+            // A data connection rides on a live link: the session it names has to be one, and the
+            // identity it proved has to be that link's. Server closes it on return.
+            val l = peers.linkTo(hello.session)
+            if (l == null || !l.isOpen() || !l.connection().remoteStatic.contentEquals(c.remoteStatic)) {
+                Logger.i("data connection from " + c.peer + " names no live link of device " +
+                        Node.shortId(c.peerDeviceId) + ", closed")
+                return
+            }
+            files.serveData(c, hello)
+        }
 
         override fun config(): Config { return cfg }
+
+        override fun trust(): TrustList { return trust }
     }
 
     // ------------------------------------------------------------------ the parts
@@ -780,6 +800,9 @@ class SyncService : Service() {
 
         override fun hasNetwork(): Boolean { return hasNetwork }
     }
+
+    /** Which devices have connected with which key; see [TrustList]. */
+    private val trust: TrustList by lazy { TrustList.of(this) }
 
     private val keys = KeyRotation(this, device, object : KeyRotation.Host {
         override fun adopt(cfg: Config) { this@SyncService.cfg = cfg }

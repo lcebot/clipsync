@@ -23,6 +23,8 @@ data class StatusUi(
     /** The system blocks this app's LAN traffic until local network access is granted. */
     val lanBlocked: Boolean,
     val relayCount: Int,
+    /** This device, while its service runs; null otherwise. */
+    val self: PeerUi?,
     val peers: List<PeerUi>,
     val indirectPeers: List<IndirectPeerUi>,
     val targets: List<TargetUi>,
@@ -53,6 +55,7 @@ data class StatusUi(
             battery = Battery.HIDDEN,
             lanBlocked = false,
             relayCount = 0,
+            self = null,
             peers = emptyList(),
             indirectPeers = emptyList(),
             targets = emptyList(),
@@ -61,13 +64,20 @@ data class StatusUi(
 }
 
 @Immutable
-data class PeerUi(val id: String?, val name: String?, val type: String?, val address: String?, val lan: Boolean)
+data class PeerUi(
+    val id: String?,
+    val session: String?,
+    val name: String?,
+    val type: String?,
+    val address: String?,
+    val lan: Boolean,
+)
 
 @Immutable
-data class IndirectPeerUi(val id: String?, val name: String?, val type: String?, val via: String?)
+data class IndirectPeerUi(val id: String?, val session: String?, val name: String?, val type: String?, val via: String?)
 
 @Immutable
-data class TargetUi(val target: String?, val reason: String?, val why: Status.Why, val peerId: String?)
+data class TargetUi(val target: String?, val reason: String?, val why: Status.Why, val peerSession: String?)
 
 /**
  * The rules from one status snapshot to the screen.
@@ -95,13 +105,16 @@ object StatusRules {
             "idle" -> R.string.state_idle
             else -> R.string.state_stopped
         }
-        val peers = if (killed) emptyList() else s.peers.map { PeerUi(it.id, it.name, it.type, it.addr, it.lan) }
-        val indirect = if (killed) emptyList() else s.indirectPeers.map { IndirectPeerUi(it.id, it.name, it.type, it.via) }
+        val self = if (killed || stopped) null else PeerUi(s.id, s.session, s.name, s.type, null, lan = false)
+        val peers = if (killed) emptyList() else s.peers.map { PeerUi(it.id, it.session, it.name, it.type, it.addr, it.lan) }
+        val indirect = if (killed) emptyList() else s.indirectPeers.map {
+            IndirectPeerUi(it.id, it.session, it.name, it.type, it.via)
+        }
         // A target that turned out to be this device is left out, so it can neither fill the
         // "not connected" group on its own nor keep the sheet from saying nothing is connected.
         val targets = if (killed) emptyList() else s.targets
             .filter { it.why != Status.Why.SELF }
-            .map { TargetUi(it.target, it.reason, it.why, it.peerId) }
+            .map { TargetUi(it.target, it.reason, it.why, it.peerSession) }
 
         val battery = when {
             exemptFromBatteryOptimisation && !s.suspended -> StatusUi.Battery.HIDDEN
@@ -124,6 +137,7 @@ object StatusRules {
             battery = battery,
             lanBlocked = !lanAllowed,
             relayCount = if (killed) 0 else s.relayCount,
+            self = self,
             peers = peers,
             indirectPeers = indirect,
             targets = targets,
