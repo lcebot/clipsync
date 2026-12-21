@@ -86,7 +86,7 @@ T_PING, T_PONG = 3, 4
 # delivers its burst and closes, and that close, unannounced, arrives as a reset and reads as a
 # fault.
 #
-# Recorded against the **peer**, not the link (SyncState.idle_peers / SyncService.idlePeers): two
+# Recorded against the **peer**, not the link (SyncState.idle_peers / PeerRegistry.idlePeers): two
 # devices that found each other over mDNS both dial, one of the two links is dropped as a duplicate,
 # and the survivor may be the inbound one, so the goodbye can arrive on a link the dialler does not
 # own and would never hear about.

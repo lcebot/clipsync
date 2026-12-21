@@ -556,7 +556,7 @@ class Connection : AutoCloseable {
      * The secret that authenticated this channel, or null for outbound connections where it is
      * always the current PSK.
      *
-     * Exposed so that `SyncService` can tell whether the peer is using the current key,
+     * Exposed so that [KeyRotation] can tell whether the peer is using the current key,
      * the successor, or an old one, and act accordingly: a peer on the successor has promoted
      * ahead of us, and one on an old key is behind.
      */

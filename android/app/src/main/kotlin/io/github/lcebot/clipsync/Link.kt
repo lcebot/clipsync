@@ -1,5 +1,6 @@
 package io.github.lcebot.clipsync
 
+import android.content.Context
 import android.net.Network
 
 /**
@@ -307,10 +308,10 @@ internal class Link private constructor(
         // ------------------------------------------------------------------ opening
 
         /** Completes the dialler's handshake, or throws having closed the socket it was given. */
-        private fun dialled(s: SyncService, o: Owner, target: String, c: Connection): Link {
+        private fun dialled(ctx: Context, o: Owner, target: String, c: Connection): Link {
             val hello: Hello
             try {
-                hello = c.hello(s, o.clipTs(), o.clipSha())
+                hello = c.hello(ctx, o.clipTs(), o.clipSha())
             } catch (e: Exception) {
                 c.close()                     // the socket is ours from the moment we were handed it
                 throw e
@@ -318,8 +319,8 @@ internal class Link private constructor(
             return Link(o, target, c, hello)
         }
 
-        fun toPeer(s: SyncService, o: Owner, peer: String, net: Network?): Link {
-            return dialled(s, o, peer, Connection.toPeer(s, o.config(), peer, net))
+        fun toPeer(ctx: Context, o: Owner, peer: String, net: Network?): Link {
+            return dialled(ctx, o, peer, Connection.toPeer(ctx, o.config(), peer, net))
         }
 
         /**
@@ -338,10 +339,10 @@ internal class Link private constructor(
          * answers with HAVE; the alternative, keying by node id, would put a UUID in front of the user
          * wherever the target appears.
          */
-        fun accepted(s: SyncService, o: Owner, c: Connection, hello: Hello): Link {
+        fun accepted(ctx: Context, o: Owner, c: Connection, hello: Hello): Link {
             val target = c.peerLabel
             try {
-                c.sendHello(s, o.clipTs(), o.clipSha())
+                c.sendHello(ctx, o.clipTs(), o.clipSha())
             } catch (e: Exception) {
                 c.close()
                 throw e
@@ -358,8 +359,8 @@ internal class Link private constructor(
          *               HELLO (`Connection.peerLabel`), which is where a display name belongs.
          * @param inst   the advertisement this dialer was created for, with every address it named
          */
-        fun viaMdns(s: SyncService, o: Owner, target: String, inst: Mdns.Instance, net: Network?): Link {
-            return dialled(s, o, target, Connection.toInstance(s, o.config(), inst, net))
+        fun viaMdns(ctx: Context, o: Owner, target: String, inst: Mdns.Instance, net: Network?): Link {
+            return dialled(ctx, o, target, Connection.toInstance(ctx, o.config(), inst, net))
         }
 
         private const val BURST_CAP_MS = 120_000L

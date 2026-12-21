@@ -688,23 +688,12 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
     }
 
     /**
-     * A link went away: walk past it if it was the relay we were waiting on, and stop counting it
-     * as a waiter if it was one.
+     * A peer went away: walk past it in every relay wait that was counting on it.
      *
-     * A relay that stays connected through another link gets the same ask again over that one when
-     * the file was coming over this link. It dropped this device as a waiter with the old link and
-     * this device's fetch from it ended there, so nobody would send RELAY_NO, and the fetching stage
-     * runs no clock.
-     *
-     * Removing the empty sets is not tidiness. [busy] asks whether any hash still has a
-     * waiter, so a finished relay left as an empty set would read as "busy" for the life of the
-     * process, and the screen-off disconnect would never fire again, so the phone would hold its
-     * links, and its radio, indefinitely.
-     *
-     * @param peerId the peer that left, or null when it is still connected through another link
+     * Called once per peer, by whoever let it go, so a candidate is never marked failed twice.
      */
-    internal fun onLinkGone(l: Link, peerId: String?) {
-        if (peerId != null) for (rw in ArrayList(relayWaits.values)) {
+    internal fun onPeerGone(peerId: String) {
+        for (rw in ArrayList(relayWaits.values)) {
             val walkOn = synchronized(rw) {
                 val waitingOnIt = peerId == currentRelayFor(rw)
                 if (waitingOnIt) {
@@ -715,8 +704,26 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
             }
             if (walkOn) askRelay(rw)
         }
+    }
+
+    /**
+     * A link went away: ask again over another link if the file was coming over this one, and
+     * stop counting it as a waiter if it was one.
+     *
+     * Called once per link, from its teardown. A release that let the peer go, there or earlier,
+     * has walked past it with [onPeerGone], so nothing here asks it again. A relay that stays connected
+     * through another link gets the same ask again over that one when the file was coming over this
+     * link. It dropped this device as a waiter with the old link and this device's fetch from it
+     * ended there, so nobody would send RELAY_NO, and the fetching stage runs no clock.
+     *
+     * Removing the empty sets is not tidiness. [busy] asks whether any hash still has a
+     * waiter, so a finished relay left as an empty set would read as "busy" for the life of the
+     * process, and the screen-off disconnect would never fire again, so the phone would hold its
+     * links, and its radio, indefinitely.
+     */
+    internal fun onLinkGone(l: Link) {
         val pid = l.peerId()
-        if (peerId == null && pid != null) for (rw in ArrayList(relayWaits.values)) {
+        if (pid != null) for (rw in ArrayList(relayWaits.values)) {
             val again = synchronized(rw) { pid == currentRelayFor(rw) && rw.fetching } && host.wantedOver(rw.sha256, l)
             if (again) askRelay(rw)         // stepWalk asks the same candidate, over its live link
         }

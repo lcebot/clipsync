@@ -681,7 +681,7 @@ internal class ClipboardBridge internal constructor(
      * Let go of the pending clip once every live link has it.
      *
      * **This is what keeps the radio asleep.** With the screen off, a dialer or a browse runs only
-     * while [worthWaking] says so (SyncService waits on `(!screenOn && !worthWaking()) || !hasNetwork`),
+     * while [worthWaking] says so (a [Discovery] dialer waits on `(!screenOn && !worthWaking()) || !hasNetwork`),
      * and [worthWaking] is true while `pendingLocal` is set and younger than [PENDING_WAKE_MS]. This
      * method is what clears `pendingLocal` once delivery is actually done, rather than on the first
      * flush, since the clip is a broadcast to every link and not something a single flush consumes.

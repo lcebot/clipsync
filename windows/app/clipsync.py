@@ -1199,7 +1199,7 @@ class SyncState:
         # not answer at all is not merely asleep and the real error is the better thing to show.
         # Those two are also what keeps a peer switched off while idle from reading as idle for the
         # life of the process, which is why the idle claim only stretches the back-off to its
-        # maximum instead of suppressing the dial outright. Mirrors SyncService.idlePeers.
+        # maximum instead of suppressing the dial outright. Mirrors PeerRegistry.idlePeers.
         self.idle_peers: set[str] = set()
         # Key rotation state, mirroring SyncService.java's cfg.keys / cfg.rotate.
         self.schedule = cfg.keys
@@ -2934,7 +2934,7 @@ def announce_keys(state: SyncState):
     A plain time window would be wrong: a real change that lands a second after the previous
     broadcast, a freshly generated successor say, would be swallowed and would not go out until
     the next phase change, possibly a day later. So the window only suppresses an announcement whose
-    content is identical to the last one. Matches SyncService.announceKeys().
+    content is identical to the last one. Matches KeyRotation.announceKeys().
     """
     now = time.monotonic()
     with state.lock:
@@ -2942,7 +2942,7 @@ def announce_keys(state: SyncState):
         # suppress a *repeat*, and a repeat is a frame identical to the last one. `since` moves on
         # its own when a schedule is adopted from a peer that started the key earlier than we
         # thought, and a peer that never hears the corrected value keeps a key age that is wrong in
-        # the direction that delays rotation. SyncService.announceKeys compares the whole schedule
+        # the direction that delays rotation. KeyRotation.announceKeys compares the whole schedule
         # for the same reason.
         what = (state.schedule.psk, state.schedule.since, state.schedule.next)
         if what == state.last_announced_keys and now - state.last_announce < ANNOUNCE_MIN_INTERVAL:
@@ -3731,7 +3731,7 @@ ROTATION_CHECK_INTERVAL = 30   # seconds, same cadence as Android's heartbeat
 
 
 def check_rotation(state: SyncState):
-    """The rotation clock, called every ~30 s. Mirrors SyncService.checkRotation()."""
+    """The rotation clock, called every ~30 s. Mirrors KeyRotation.checkRotation()."""
     if not state.rotate:
         return
     s = state.schedule
