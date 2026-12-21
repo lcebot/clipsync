@@ -52,6 +52,20 @@ object Node {
         relayOptOut = optOut
     }
 
+    /**
+     * The two file limits this node keeps, as HELLO declares them: set from the configuration like
+     * [relayOptOut], because a connection builds its HELLO with no configuration in hand.
+     */
+    @Volatile internal var maxFile: Long = 0
+        private set
+    @Volatile internal var maxFileLocal: Long = 0
+        private set
+
+    internal fun setFileLimits(internet: Long, lan: Long) {
+        maxFile = internet
+        maxFileLocal = lan
+    }
+
     /** The first 8 characters, which is what logs and the peer list show beside the friendly name. */
     fun shortId(id: String?): String {
         return if (id == null) "?" else id.substring(0, Math.min(8, id.length))

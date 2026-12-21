@@ -172,7 +172,7 @@
     <string name="share_lan">局域网</string>
     <string name="share_internet">互联网</string>
     <string name="share_limit">上限 %1$s</string>
-    <string name="share_lan_only">局域网内复制</string>
+    <string name="share_skip_over">跳过超限设备</string>
     <string name="share_all">全部设备复制</string>
     <plurals name="share_copied">
         <item quantity="other">已复制到 %d 个设备</item>

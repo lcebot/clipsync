@@ -39,6 +39,9 @@ import java.util.TreeSet
  *   role        "role"         string   OPTIONAL: absent on an ordinary peer link, "data" on a
  *                                       file-transfer connection, "pair" on a pairing one
  *   sha256      "sha256"       string   on a "data" connection, which transfer it belongs to
+ *   maxFile     "max_file"     long     the file limit this node keeps for links over the internet
+ *   maxFileLocal "max_file_local" long  ... and for links on the LAN; each end of a link takes the
+ *                                       smaller of its own and the peer's for that kind of link
  * ```
  *
  * Immutable, and parsed with `opt*` throughout: a HELLO arrives from the network, so a
@@ -69,6 +72,9 @@ class Hello private constructor(
     @JvmField val clipTs: Long,
     /** 0 when absent; the caller keeps whatever it already believed. */
     @JvmField val port: Int,
+    /** 0 when absent, which leaves this end's own limit in force on the link. */
+    @JvmField val maxFile: Long,
+    @JvmField val maxFileLocal: Long,
     present: Set<String>,
 ) {
     /**
@@ -111,6 +117,8 @@ class Hello private constructor(
         if (present.contains(K_DATA_OUT)) o.put(K_DATA_OUT, dataOut)
         if (present.contains(K_ROLE)) o.put(K_ROLE, role)
         if (present.contains(K_SHA256)) o.put(K_SHA256, sha256)
+        if (present.contains(K_MAX_FILE)) o.put(K_MAX_FILE, maxFile)
+        if (present.contains(K_MAX_FILE_LOCAL)) o.put(K_MAX_FILE_LOCAL, maxFileLocal)
         return o
     }
 
@@ -185,6 +193,8 @@ class Hello private constructor(
         internal const val K_DATA_OUT = "data_out"
         internal const val K_ROLE = "role"
         internal const val K_SHA256 = "sha256"
+        internal const val K_MAX_FILE = "max_file"
+        internal const val K_MAX_FILE_LOCAL = "max_file_local"
 
         /** The two connections that are not peer links, and say so. */
         const val ROLE_DATA = "data"
@@ -200,13 +210,14 @@ class Hello private constructor(
         fun control(
             id: String?, device: String, type: String, persistent: Boolean,
             battery: String, clipTs: Long, clipSha: String?, lan: Boolean, port: Int,
+            maxFile: Long, maxFileLocal: Long,
         ): Hello {
             val keys: MutableSet<String> = LinkedHashSet()
             Collections.addAll(keys, K_V, K_ID, K_DEVICE, K_TYPE, K_PERSISTENT, K_BATTERY, K_CLIP_TS)
             if (clipSha != null) keys.add(K_CLIP_SHA)
-            Collections.addAll(keys, K_LAN, K_PORT, K_DATA_OUT)
+            Collections.addAll(keys, K_LAN, K_PORT, K_DATA_OUT, K_MAX_FILE, K_MAX_FILE_LOCAL)
             return Hello(Connection.PROTOCOL_VERSION, id, device, type, "", clipSha ?: "",
-                "", persistent, true, lan, battery, clipTs, port, keys)
+                "", persistent, true, lan, battery, clipTs, port, maxFile, maxFileLocal, keys)
         }
 
         /**
@@ -221,7 +232,7 @@ class Hello private constructor(
             val keys: MutableSet<String> = LinkedHashSet()
             Collections.addAll(keys, K_V, K_ID, K_DEVICE, K_ROLE, K_SHA256)
             return Hello(Connection.PROTOCOL_VERSION, id, device, "?", ROLE_DATA, "", sha256,
-                false, false, false, "medium", 0, 0, keys)
+                false, false, false, "medium", 0, 0, 0, 0, keys)
         }
 
         /**
@@ -237,7 +248,7 @@ class Hello private constructor(
             val keys: MutableSet<String> = LinkedHashSet()
             Collections.addAll(keys, K_V, K_ROLE, K_DEVICE, K_TYPE)
             return Hello(Connection.PROTOCOL_VERSION, null, device, type, ROLE_PAIR, "", "",
-                false, false, false, "medium", 0, 0, keys)
+                false, false, false, "medium", 0, 0, 0, 0, keys)
         }
 
         /** Parse what a peer sent. Never throws: every field is optional at this layer. */
@@ -259,6 +270,8 @@ class Hello private constructor(
                 o.optString(K_BATTERY, "medium"),
                 o.optLong(K_CLIP_TS, 0),
                 o.optInt(K_PORT, 0),
+                o.optLong(K_MAX_FILE, 0),
+                o.optLong(K_MAX_FILE_LOCAL, 0),
                 keys)
         }
 
@@ -268,12 +281,12 @@ class Hello private constructor(
          */
         internal val HELLO_SENT: Set<String> = java.util.Set.of(
             K_V, K_ID, K_DEVICE, K_TYPE, K_PERSISTENT, K_BATTERY, K_CLIP_TS, K_CLIP_SHA,
-            K_LAN, K_PORT, K_DATA_OUT)
+            K_LAN, K_PORT, K_DATA_OUT, K_MAX_FILE, K_MAX_FILE_LOCAL)
 
         /** Fields this end actually consumes from a peer's HELLO. Keep in lockstep with [parse]. */
         internal val HELLO_READ: Set<String> = java.util.Set.of(
             K_V, K_ID, K_DEVICE, K_TYPE, K_PERSISTENT, K_BATTERY, K_PORT, K_DATA_OUT, K_LAN,
-            K_ROLE, K_CLIP_TS, K_CLIP_SHA)
+            K_ROLE, K_CLIP_TS, K_CLIP_SHA, K_MAX_FILE, K_MAX_FILE_LOCAL)
 
         /**
          * The three that may legitimately be missing, so the audits do not cry wolf over them.

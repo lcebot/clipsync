@@ -26,6 +26,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
@@ -40,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -102,7 +104,7 @@ internal fun ShareSheet(onAnswer: (Choice) -> Unit, onBackground: () -> Unit, on
                 onAnswer(Choice.CANCEL)
                 closer.close()
             }
-            Act.LAN_ONLY -> onAnswer(Choice.LAN_ONLY)
+            Act.SKIP_OVER -> onAnswer(Choice.SKIP_OVER)
             Act.ANYWAY, Act.ALL -> onAnswer(Choice.ALL)
             Act.BACKGROUND -> onBackground()
             Act.CLOSE -> closer.close()
@@ -198,7 +200,7 @@ internal fun ShareSheet(onAnswer: (Choice) -> Unit, onBackground: () -> Unit, on
 private enum class Act(val label: Int, val primary: Boolean) {
     CANCEL(R.string.share_cancel, false),
     ANYWAY(R.string.share_anyway, true),
-    LAN_ONLY(R.string.share_lan_only, false),
+    SKIP_OVER(R.string.share_skip_over, false),
     ALL(R.string.share_all, true),
     BACKGROUND(R.string.share_background, false),
     CLOSE(R.string.share_close, true),
@@ -207,7 +209,7 @@ private enum class Act(val label: Int, val primary: Boolean) {
 private fun acts(ui: Ui): List<Act> = when (ui) {
     is Ui.Reading, is Ui.Copying -> listOf(Act.BACKGROUND)
     is Ui.OverLimit -> listOf(Act.CANCEL, Act.ANYWAY)
-    is Ui.SomeOver -> listOf(Act.CANCEL, Act.LAN_ONLY, Act.ALL)
+    is Ui.SomeOver -> listOf(Act.CANCEL, Act.SKIP_OVER, Act.ALL)
     is Ui.Copied -> emptyList()
     is Ui.Local, is Ui.Unreadable -> listOf(Act.CLOSE)
 }
@@ -286,7 +288,8 @@ private fun Progress(c: Ui.Copying) {
 /**
  * The connected devices, one row each, with the kind of connection and its limit in two containers
  * side by side; the limit a copy is over takes the error colours, so the rows that the choice is
- * about stand out.
+ * about stand out. A device that fetches through another sits under it behind a branch arrow, and
+ * its row names the relay's link and the smaller limit of the two legs.
  */
 @Composable
 private fun Devices(devices: List<ShareJob.Device>) {
@@ -304,6 +307,14 @@ private fun Devices(devices: List<ShareJob.Device>) {
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(LINE_PADDING),
                 ) {
+                    if (d.relayed) {
+                        Icon(
+                            painterResource(R.drawable.ic_subdirectory_arrow_right),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(end = CONTROL_GAP),
+                        )
+                    }
                     Text(
                         d.name,
                         style = MaterialTheme.typography.bodyLarge,

@@ -88,6 +88,9 @@ internal class ClipboardBridge internal constructor(
         /** The file-size limit in force on one link, for the diagnosis in [reportStalePending]. */
         fun limitOn(c: Connection): Long
 
+        /** May a clip of `size` go to the peer at `l`: within its link's limit, or through a relay. */
+        fun reaches(l: Link, size: Long, waived: Boolean): Boolean
+
         /**
          * Files the share sheet copied into the received files folder: kept and aged out like
          * received files, and servable from there once their offer is gone.
@@ -360,10 +363,7 @@ internal class ClipboardBridge internal constructor(
             val waived = isShare && sh.waived
             val refs: List<Files.Ref> = if (isShare) sh.refs else readFiles(uris, cfg.maxFileAny(), source)
             if (refs.isNotEmpty()) {
-                // A share goes as a group even when it is one file. A group is fetched by every
-                // receiver straight from this device, never through a relay, so every byte the
-                // share sheet is waiting for passes through here and can be counted.
-                if (refs.size == 1 && !isShare) {
+                if (refs.size == 1) {
                     refs[0].limitWaived = waived
                     out = refs[0]
                 } else {
@@ -656,8 +656,9 @@ internal class ClipboardBridge internal constructor(
     }
 
     /**
-     * The devices a clip is going to now: every connected one whose limit it fits, or every one when
-     * the user lifted the limits. What the share sheet counts its progress over.
+     * The devices a clip is going to now: every connected one it reaches, within its link's limit or
+     * through a relay, or every one when the user lifted the limits. What the share sheet counts its
+     * progress over; each one is done when its receipt arrives.
      */
     private fun recipients(clip: Any): Set<String> {
         val size = filesOf(clip).sumOf { it.size }
@@ -666,7 +667,7 @@ internal class ClipboardBridge internal constructor(
         for (l in host.links()) {
             val id = l.peerId() ?: continue
             if (!l.isOpen()) continue
-            if (waived || size <= host.limitOn(l.connection())) out.add(id)
+            if (host.reaches(l, size, waived)) out.add(id)
         }
         return out
     }

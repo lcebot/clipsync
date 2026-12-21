@@ -252,9 +252,10 @@ def hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes
 # path) and with read_hello() below. Costs one set lookup per session and catches that class of bug
 # at the moment it is introduced rather than the week a file will not transfer.
 HELLO_SENT = frozenset({"v", "id", "device", "type", "persistent", "battery",
-                        "clip_ts", "clip_sha", "lan", "port", "data_out"})
+                        "clip_ts", "clip_sha", "lan", "port", "data_out", "max_file", "max_file_local"})
 HELLO_READ = frozenset({"v", "id", "device", "type", "persistent", "battery",
-                        "port", "data_out", "lan", "role", "clip_ts", "clip_sha", "sha256"})
+                        "port", "data_out", "lan", "role", "clip_ts", "clip_sha", "sha256",
+                        "max_file", "max_file_local"})
 # Genuinely optional: a field whose absence is a legitimate state rather than an omission.
 HELLO_OPTIONAL = frozenset({"role", "sha256", "clip_sha", "lan"})
 
@@ -340,7 +341,10 @@ class SecureChannel:
         # drives_transfer().
         self.peer_port = 0
         self.peer_data_out = False
-        self.limit = 0                 # file size limit for this client (set after HELLO)
+        self.limit = 0                 # file size limit on this link (set after HELLO, see link_limit)
+        # The limits the peer keeps for itself, from its HELLO; 0 when it did not say.
+        self.peer_max_file = 0
+        self.peer_max_file_local = 0
         # Which of two links to one peer is the older. Only needed for the third duplicate rule,
         # when both links were opened by the *same* node, two names for one machine, the older one
         # is kept because it is the one already carrying traffic.
@@ -421,6 +425,8 @@ class SecureChannel:
         self.battery = str(hello.get("battery", "medium"))
         self.peer_port = int(hello.get("port", 0) or 0)
         self.peer_data_out = bool(hello.get("data_out", False))
+        self.peer_max_file = int(hello.get("max_file", 0) or 0)
+        self.peer_max_file_local = int(hello.get("max_file_local", 0) or 0)
         audit_hello(self, hello)
         return hello
 

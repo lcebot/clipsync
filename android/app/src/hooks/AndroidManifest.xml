@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The test build's adb hooks (see README.md here). DUMP keeps them to the shell. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <receiver
+            android:name=".TestHooksReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:process=":sync" />
+        <activity
+            android:name=".TestShareActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:process=":sync"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <provider
+            android:name=".TestFilesProvider"
+            android:authorities="io.github.lcebot.clipsync.testhooks"
+            android:exported="false"
+            android:process=":sync" />
+    </application>
+</manifest>

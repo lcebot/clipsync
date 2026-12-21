@@ -1,0 +1,70 @@
+package io.github.lcebot.clipsync.ui.share
+
+import android.content.Context
+import io.github.lcebot.clipsync.Node
+import io.github.lcebot.clipsync.RelayCoordinator
+import io.github.lcebot.clipsync.Status
+
+/**
+ * How each connected device is expected to fetch a copy of a given size: straight from here, or
+ * through one of this device's LAN peers that shares its LAN.
+ *
+ * Each device makes that choice itself when the offer arrives, from what it sees then, so this is
+ * the same election run ahead of time on the rosters in the status file. It only decides what the
+ * sheet shows and asks; a device whose view differs still corrects the outcome on its own.
+ */
+internal object Routes {
+
+    /**
+     * The way to one device. [via] is the relay's id, or null when it fetches from here. [limit] is
+     * the smallest limit along the way, and [over] says the copy only gets there with the limits
+     * lifted.
+     */
+    data class Route(val peer: Status.Peer, val via: String?, val limit: Long, val over: Boolean)
+
+    fun plan(ctx: Context, peers: List<Status.Peer>, size: Long): List<Route> {
+        val me = Candidate(Node.id(), Node.persistent(ctx), Node.type(ctx), Node.battery(ctx))
+        return peers.mapNotNull { p ->
+            if (p.id == null) return@mapNotNull null
+            // The way it takes as things stand, and otherwise the way it would take with the limits
+            // lifted, which is what the question offers.
+            elect(me, p, peers, size, waived = false)?.let { (via, limit) -> Route(p, via, limit, false) }
+                ?: elect(me, p, peers, size, waived = true)?.let { (via, limit) -> Route(p, via, limit, true) }
+        }
+    }
+
+    private class Candidate(val id: String, val persistent: Boolean, val type: String, val battery: String) {
+        val key = RelayCoordinator.priorityKey(persistent, type, battery)
+    }
+
+    /**
+     * Device [p]'s own election, as the receiving side runs it: itself and this device when the copy
+     * fits their link, and each LAN peer of its own that this device also reaches, when the copy fits
+     * both legs. The relay has to fetch the copy straight from here, which is all the receiving side
+     * can count on too.
+     *
+     * @return the relay's id (null for straight from here) and the limit along the way, or null when
+     *         no way takes the copy
+     */
+    private fun elect(me: Candidate, p: Status.Peer, peers: List<Status.Peer>, size: Long,
+                      waived: Boolean): Pair<String?, Long>? {
+        val pid = p.id ?: return null
+        val direct = waived || size <= p.limit
+        val cands = ArrayList<Pair<Candidate, Long>>()
+        if (direct) {
+            cands.add(Candidate(pid, p.persistent, p.type ?: "phone", p.battery) to p.limit)
+            if (p.lan) cands.add(me to p.limit)
+        }
+        for (leg in p.links) {
+            if (!leg.lan || leg.id == pid || leg.id == me.id) continue
+            val r = peers.firstOrNull { it.id == leg.id } ?: continue
+            if (!waived && size > r.limit) continue
+            val cap = if (leg.limit > 0) Math.min(r.limit, leg.limit) else r.limit
+            if (waived || size <= cap) cands.add(Candidate(leg.id, r.persistent, r.type ?: "phone", r.battery) to cap)
+        }
+        val best = cands.minWithOrNull { a, b ->
+            RelayCoordinator.comparePriority(a.first.key, a.first.id, b.first.key, b.first.id)
+        } ?: return null
+        return if (best.first.id == pid || best.first.id == me.id) null to p.limit else best.first.id to best.second
+    }
+}

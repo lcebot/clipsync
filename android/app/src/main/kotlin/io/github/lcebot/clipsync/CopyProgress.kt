@@ -43,7 +43,7 @@ internal object CopyProgress {
         val sha: String,
         val members: Map<String, Pair<String, Long>>,   // member sha: (name, size)
         val total: Long,
-        val peers: Set<String>,
+        val peers: MutableSet<String>,
     ) {
         /** Bytes each peer has been sent of each member, capped at the member's size. */
         val got = HashMap<String, Long>()
@@ -64,7 +64,7 @@ internal object CopyProgress {
             flow.value = State(sha, true, members.size, total, total, null, peers.size)
             return
         }
-        watch = Watch(sha, members.associate { it.sha256 to Pair(it.name, it.size) }, total, peers)
+        watch = Watch(sha, members.associate { it.sha256 to Pair(it.name, it.size) }, total, HashSet(peers))
         flow.value = State(sha, false, members.size, total, 0, members[0].name, peers.size)
     }
 
@@ -93,6 +93,25 @@ internal object CopyProgress {
         }
     }
 
+    /**
+     * `peer` is not getting the clip after all: it turned it down, or went away. It gets it when it
+     * reconnects, like any other device, so the copy does not wait for it.
+     */
+    fun drop(peer: String?) {
+        val w = watch ?: return
+        if (peer == null) return
+        synchronized(this) {
+            if (watch !== w || !w.peers.remove(peer)) return
+            w.got.keys.removeIf { it.startsWith("$peer:") }
+            if (w.peers.isEmpty()) {
+                watch = null
+                flow.value = flow.value?.copy(finished = true, done = w.total, devices = 0)
+                return
+            }
+            publish(w, null)
+        }
+    }
+
     /** A newer clip replaced the one being watched: the sheet has nothing more to follow. */
     @Synchronized
     fun superseded(sha: String) {
@@ -110,7 +129,7 @@ internal object CopyProgress {
     }
 
     private fun publish(w: Watch, current: String?) {
-        val sum = w.got.values.sum()
+        val sum = w.got.filterKeys { it.substringBefore(':') in w.peers }.values.sum()
         val complete = sum >= w.total * w.peers.size
         flow.value = State(
             w.sha, complete, w.members.size, w.total, Math.min(sum / w.peers.size, w.total),

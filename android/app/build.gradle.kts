@@ -85,6 +85,14 @@ android {
                 "proguard-rules.pro"
             )
         }
+        // The release build plus commands over adb (src/hooks), for testing several devices on one
+        // desk. Removing it takes this block, src/hooks, src/release, the calls to TestHooks and the
+        // workflow's test build step.
+        create("hooks") {
+            initWith(getByName("release"))
+            isDebuggable = true
+            versionNameSuffix = "-hooks"
+        }
     }
 
     compileOptions {

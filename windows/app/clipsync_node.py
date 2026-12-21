@@ -95,4 +95,8 @@ def declaration(cfg=None) -> dict:
         "battery": "mains",
         "data_out": True,
         **({"port": cfg.port} if cfg is not None else {}),
+        # The two file limits this node keeps, so each end of a link can take the smaller of the two
+        # for it and a sender never offers what the receiver would only refuse.
+        **({"max_file": cfg.max_file_bytes, "max_file_local": cfg.max_file_bytes_local}
+           if cfg is not None else {}),
     }

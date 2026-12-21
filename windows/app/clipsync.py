@@ -89,6 +89,7 @@ from clipsync_config import (CHUNK, LOG_PATH, Cfg, is_self, Schedule, schedule_f
                              short_key, as_bool, check_psk, EXTEND_MS, PRE_RETIRE_MS)
 from clipsync_image import bmp_to_png, png_and_dib   # noqa: E402
 from clipsync_node import declaration, node_id, node_name, short_id   # noqa: E402
+import clipsync_testhooks   # noqa: E402
 # Frame types, the key schedule and SecureChannel, so that clipsync_pair.py can speak the protocol
 # without importing this module and its side effects.  A star import, unusually, because these are
 # the protocol's vocabulary and the whole file refers to them unqualified, which is what `__all__`
@@ -103,12 +104,14 @@ LOG_MAX_BYTES = 128 * 1024  # roll clipsync.log over at this size; see RotatingL
 # together than this count as one, so a capture goes out once; a person copying something again
 # because a peer missed it does so seconds later and is unaffected. See SyncState.on_local_change.
 REPEAT_COPY_WINDOW_S = 1.0
-# One step of the relay fallback walk, not the walk as a whole, and it only ever has to cover one
-# case. "Will not do it" is answered immediately by RELAY_NO; "died mid-transfer" shows up as a
-# closed TCP connection, because the waiter is on the same LAN as the relay. Only "alive but stuck"
-# needs a timeout at all, and that is rare enough that the value can be generous without making
-# failures slow. It is a backstop, not a scheduler, so do not "optimise" it downwards.
-RELAY_ASK_TIMEOUT_S = 30
+# The two clocks on one step of the relay fallback walk. "Will not do it" comes back at once as
+# RELAY_NO and a relay that dies closes its connection, so these only catch one that is alive but
+# stuck. The first covers the answer to RELAY_ASK, which a live link gives within a fraction of a
+# second. The second starts when the relay accepts and covers its starting to pass the file on: its
+# OFFER goes out with the first chunk it receives, which takes its own WANT to the origin first.
+# Once that OFFER is here the transfer is an ordinary one and neither clock runs.
+RELAY_ASK_TIMEOUT_S = 5
+RELAY_START_TIMEOUT_S = 15
 # Parallel data connections this end opens for one file, matching Android's `threads` default. Not
 # a configuration key here on purpose: there is no settings window field for it and the number that
 # matters is the one the *opener* picks, which on a link between a PC and a phone is usually the phone.
@@ -120,6 +123,14 @@ MAX_INBOUND = 24           # concurrent inbound connections, matching Server.MAX
 # seconds of a worker held by anyone who can open a socket. The absolute deadline inside
 # SecureChannel bounds the whole handshake; this bounds each read within it.
 HANDSHAKE_READ_TIMEOUT = 10
+
+
+def link_limit(cfg: Cfg, ch: SecureChannel) -> int:
+    """The file limit on one link: the smaller of what this node and the peer each keep for that kind
+    of link. Both ends compute the same number, so a sender only offers what the receiver will take."""
+    own = cfg.max_file_bytes_local if ch.lan else cfg.max_file_bytes
+    theirs = ch.peer_max_file_local if ch.lan else ch.peer_max_file
+    return min(own, theirs) if theirs > 0 else own
 
 
 def priority_key(persistent: bool, node_type: str, battery: str) -> tuple:
@@ -181,15 +192,24 @@ class RelayWait:
     skipped for the rest of the transfer.
     """
     __slots__ = ("sha256", "offer_hdr", "origin", "candidates", "next_idx",
-                 "ask_time", "failed", "retried")
+                 "ask_time", "timeout", "failed", "retried", "size", "waived", "direct", "fetching")
 
-    def __init__(self, sha: str, hdr: dict, origin, candidates: list):
+    def __init__(self, sha: str, hdr: dict, origin, candidates: list, size: int, waived: bool,
+                 direct: bool):
         self.sha256 = sha
         self.offer_hdr = hdr
         self.origin = origin           # SecureChannel of the originator
         self.candidates = candidates   # priority-sorted node ids
+        # What the candidates were chosen for: the size the limits are checked against (a group's
+        # total for one of its files), whether the originator lifted the limits, and whether this
+        # node may fall back to fetching from the origin itself once the walk runs out.
+        self.size = size
+        self.waived = waived
+        self.fetching = False          # the current relay has offered it and it is on its way
+        self.direct = direct
         self.next_idx = 0
-        self.ask_time = 0.0            # monotonic time when RELAY_ASK was sent
+        self.ask_time = 0.0            # monotonic time the current step of the walk started
+        self.timeout = RELAY_ASK_TIMEOUT_S   # how long that step may take
         self.failed = set()
         self.retried = False
 
@@ -1145,6 +1165,7 @@ class SyncState:
         # have agreed to fetch for someone else.
         self.relay_waits = {}        # maps a sha to its RelayWait
         self.relay_accepted = {}     # maps a sha to the set of SecureChannel waiters we accepted
+        self.relay_waived = set()    # shas we relay with the limits lifted, which our offers pass on
         # What each direct peer told us about *its* direct peers, so this node knows the two-hop
         # neighbourhood and can build an OFFER `to` list naming devices it has no connection to.
         # A full snapshot, replaced entirely on each T_PEERS; dropped when the sender disconnects.
@@ -1266,27 +1287,30 @@ class SyncState:
     def unregister(self, ch: "SecureChannel"):
         """Conditional on still being the registered link: a replacement may already have taken it."""
         with self.lock:
+            # Only the link that holds the peer counts. A data connection ends here after every
+            # transfer, and so does a link that lost a duplicate race, while the peer is still
+            # connected; taking either for the peer leaving would drop its roster and walk away
+            # from a relay that is still there.
+            held = bool(ch.node_id) and self.by_peer.get(ch.node_id) is ch
             self.clients.discard(ch)
-            if ch.node_id and self.by_peer.get(ch.node_id) is ch:
+            if held:
                 del self.by_peer[ch.node_id]
-            # Drop what this peer told us about its peers: the roster is a snapshot of one node's
-            # direct links, so with that node gone there is nothing left to vouch for it.
-            if ch.node_id:
+                # Drop what this peer told us about its peers: the roster is a snapshot of one
+                # node's direct links, so with that node gone there is nothing left to vouch for it.
                 self.indirect.pop(ch.node_id, None)
-        # The remaining peers need to know this one is gone, or their own `to` lists go on naming a
-        # device that cannot be reached through us any more.
-        if ch.node_id:
+        if held:
+            # The remaining peers need to know this one is gone, or their own `to` lists go on
+            # naming a device that cannot be reached through us any more.
             broadcast_peers(self)
-        # If a relay we were waiting on disconnected, walk to the next candidate rather than falling
-        # back to the origin; see _ask_relay.
-        if ch.node_id:
+            # If a relay we were waiting on disconnected, walk to the next candidate rather than
+            # falling back to the origin; see _ask_relay.
             for rw in list(self.relay_waits.values()):
                 if ch.node_id == self._current_relay_for(rw) and self._advance(rw, ch.node_id):
                     self._ask_relay(rw)
-            # Remove this channel from relay-accepted waiter sets.
-            with self.lock:
-                for waiters in self.relay_accepted.values():
-                    waiters.discard(ch)
+        # Remove this channel from relay-accepted waiter sets.
+        with self.lock:
+            for waiters in self.relay_accepted.values():
+                waiters.discard(ch)
 
     def holds(self, node: str) -> bool:
         """Is some link to that node still up?  Dial-time duplicate suppression asks this."""
@@ -1419,9 +1443,9 @@ class SyncState:
                         "sha256": item.sha256,
                         "data": item.text,
                     })
-                elif item.size > c.limit and not item.limit_waived:
-                    log.info("not offering %s to %s: %d bytes > %d (%s link)", item.name, c.device, item.size,
-                             c.limit, "lan" if c.lan else "internet")
+                elif item.size > c.limit and not item.limit_waived and self.relay_route(c, item.size) is None:
+                    log.info("not offering %s to %s: %d bytes > %d (%s link), and no relay can take it",
+                             item.name, c.device, item.size, c.limit, "lan" if c.lan else "internet")
                 elif item.kind == "files":
                     # Every member at once, under one seq: the receiver fetches them in order
                     # itself, so the offers only have to tell it what the group holds.
@@ -1551,9 +1575,14 @@ class SyncState:
         # time, and in a three-node network the same file circulates until something else is
         # copied. Hitting the set means we have already decided about this exact file from this
         # exact sender, so answer HAVE if we have it, and otherwise say nothing.
+        #
+        # The relay we asked is the exception: its OFFER carries the originator's seq and from, so it
+        # has the very key the originator's OFFER put in the set, and is the answer we are waiting for.
+        rw = self.relay_waits.get(sha)
+        from_relay = rw is not None and bool(origin.node_id) and origin.node_id == self._current_relay_for(rw)
         seen_key = "%s:%s:%s" % (int(hdr.get("seq", 0) or 0), str(hdr.get("from", "")), sha)
         with self.lock:
-            seen = seen_key in self.seen_set
+            seen = seen_key in self.seen_set and not from_relay
             if not seen:
                 self.seen_set[seen_key] = int(hdr.get("seq", 0) or 0)
                 while len(self.seen_set) > 64:
@@ -1578,12 +1607,10 @@ class SyncState:
             self.cache.touch(path)
             return
         waived = bool(hdr.get("limit_waived", False))
-        if size < 0 or (size > origin.limit and not waived):
-            origin.send_json(T_SKIP, {"sha256": sha, "reason": f"{size} bytes > {origin.limit} ({'lan' if origin.lan else 'internet'} link)"})
-            log.info("offer from %s: %s (%d bytes) skipped, over the %s limit", origin.device, name, size,
-                     "lan" if origin.lan else "internet")
+        if size < 0:
+            origin.send_json(T_SKIP, {"sha256": sha, "reason": "no size"})
             return
-        if size > origin.limit:
+        if size > origin.limit and waived:
             log.info("offer from %s: %s (%d bytes) is over the %s limit, which its sender lifted for it",
                      origin.device, name, size, "lan" if origin.lan else "internet")
         # A single file from this device replaces any group it was still giving us.
@@ -1593,32 +1620,66 @@ class SyncState:
         # A file offered to N peers is otherwise uploaded N times, and the origin is often the
         # phone, on the link that can least afford it. Receivers coordinate and the sender does not:
         # the OFFER says who it went to, and each receiver picks the single highest-priority node in
-        # `(to ∩ my LAN peers) ∪ {me} ∪ {origin if on my LAN}`. Us or the origin means WANT as
-        # usual; anyone else means ask that one node to fetch it and wait.
+        # `(to ∩ my LAN peers) ∪ {me} ∪ {origin if on my LAN}`, each only if its links take the file
+        # (see _build_candidate_list). Us or the origin means WANT as usual; anyone else means ask
+        # that one node to fetch it and wait.
         #
         # The *single highest* matters rather than merely someone who could serve: with a looser
         # rule D asks C while C is itself waiting on B, a chain forms, latency stacks and one
         # failure cascades.
-        rw = self.relay_waits.get(sha)
-        if rw is not None and origin.node_id and origin.node_id == self._current_relay_for(rw):
-            # This OFFER is from the relay we asked, so skip election and WANT directly.
-            self.relay_waits.pop(sha, None)
+        if from_relay:
+            # This OFFER is from the relay we asked, so skip election and WANT directly. Its size
+            # was checked against our link to it when it was chosen. The wait stays until the file
+            # is here, so that a relay lost halfway still moves the walk on and in the end back to
+            # the origin, where the partial file resumes.
+            with self.lock:
+                again = rw.fetching
+                rw.fetching = True
+            pt = self.cache.partials.get(sha)
+            if again and pt is not None and pt.streams > 0:
+                log.info("offer from relay %s: %s, already on its way", short_id(origin.node_id), name)
+                return
+            # Offered again with nothing arriving: a relay that drives the link puts off a WANT
+            # for a file it is still receiving, and offers it again once it has it.
             log.info("offer from relay %s: %s, want directly", short_id(origin.node_id), name)
-        else:
-            offer_from = str(hdr.get("from", ""))
-            to_list = hdr.get("to") or []
-            if to_list and offer_from:
-                recipients = set(str(x) for x in to_list)
-                best = self._elect_relay(offer_from, origin, recipients)
-                if best and best != node_id() and best != offer_from:
-                    candidates = self._build_candidate_list(offer_from, origin, recipients)
-                    wait = RelayWait(sha, hdr, origin, candidates)
-                    self.relay_waits[sha] = wait
-                    self._ask_relay(wait)
-                    return
+            self._want_from_peer(hdr, origin)
+            return
+        self._fetch(hdr, origin, size, waived)
 
-        # Normal WANT path.
+    def _fetch(self, hdr: dict, origin: SecureChannel, size: int, waived: bool):
+        """
+        Get one offered file: from the origin, or through the relay the election names. `size` is
+        what the limits are checked against, the group's total for a file of a group.
+
+        A file over this link's limit is not refused outright when a LAN peer could fetch it for us
+        over links that take it; the walk then ends in a SKIP to the origin instead of a WANT, since
+        we may not fetch it ourselves. Every way a relay can fail (declining, timing out, its link
+        dropping) moves the walk on, so a stale view of who reaches whom costs time, never the file.
+        """
+        sha = str(hdr.get("sha256", ""))
+        name = safe_name(str(hdr.get("name", "clip")))
+        if sha in self.relay_waits:
+            return                              # a relay is already being asked for it
+        direct = waived or size <= origin.limit
+        offer_from = str(hdr.get("from", ""))
+        to_list = hdr.get("to") or []
+        if to_list and offer_from:
+            candidates = self._build_candidate_list(offer_from, origin, set(str(x) for x in to_list),
+                                                    size, waived)
+            if candidates and candidates[0] != node_id() and candidates[0] != offer_from:
+                wait = RelayWait(sha, hdr, origin, candidates, size, waived, direct)
+                self.relay_waits[sha] = wait
+                self._ask_relay(wait)
+                return
+        if not direct:
+            self._skip_over_limit(origin, sha, name, size)
+            return
         self._want_from_peer(hdr, origin)
+
+    def _skip_over_limit(self, origin: SecureChannel, sha: str, name: str, size: int):
+        origin.send_json(T_SKIP, {"sha256": sha, "reason": f"{size} bytes > {origin.limit} ({'lan' if origin.lan else 'internet'} link)"})
+        log.info("offer from %s: %s (%d bytes) skipped, over the %s limit and no relay can take it",
+                 origin.device, name, size, "lan" if origin.lan else "internet")
 
     # -- a peer offers a group of files --
     def _on_group_offer(self, hdr: dict, origin: SecureChannel):
@@ -1648,11 +1709,12 @@ class SyncState:
         if known:
             origin.send_json(T_HAVE, {"sha256": sha})
             return
-        if total > origin.limit and not waived:
+        if total > origin.limit and not waived and not self._build_candidate_list(
+                str(hdr.get("from", "")), origin, set(str(x) for x in (hdr.get("to") or [])), total, False):
             origin.send_json(T_SKIP, {"sha256": sha, "reason": f"group of {total} bytes > {origin.limit} ({'lan' if origin.lan else 'internet'} link)"})
             if index == 0:
-                log.info("group from %s: %d files, %d bytes, skipped, over the %s limit", origin.device,
-                         count, total, "lan" if origin.lan else "internet")
+                log.info("group from %s: %d files, %d bytes, skipped, over the %s limit and no relay can"
+                         " take it", origin.device, count, total, "lan" if origin.lan else "internet")
             return
         with self.lock:
             g = self.groups.get(bid)
@@ -1663,8 +1725,9 @@ class SyncState:
                 g = GroupRx(bid, count, total, hdr, origin)
                 self.groups[bid] = g
                 if total > origin.limit:
-                    log.info("group from %s: %d files, %d bytes, over the %s limit, which its sender lifted",
-                             origin.device, count, total, "lan" if origin.lan else "internet")
+                    log.info("group from %s: %d files, %d bytes, over the %s limit, %s", origin.device,
+                             count, total, "lan" if origin.lan else "internet",
+                             "which its sender lifted" if waived else "so through a relay")
             elif g.origin not in self.clients:
                 g.origin = origin               # the same group again, over a link that is still up
             g.members[index] = hdr
@@ -1705,7 +1768,7 @@ class SyncState:
         if complete:
             self._apply_group(g)
             return
-        self._want_from_peer(hdr, origin)
+        self._fetch(hdr, origin, g.total, g.limit_waived)
 
     def _member_done(self, sha: str, path: str) -> bool:
         """A file finished arriving. True when it is a member of a group, which then moves on."""
@@ -1937,18 +2000,33 @@ class SyncState:
             self.cache.partials.pop(pt.sha, None)
             return
         self.cache.partials.pop(pt.sha, None)
+        self.relay_waits.pop(pt.sha, None)     # here, whichever way it came
         self.cache.put(pt.sha, path, origin="remote")
         log.info("saved %s", path)
+        self._receipt(pt.sha, pt.origin_id)
+        # Offer it to every waiter that asked us to relay this file, carrying the originator's
+        # seq/from, since this is the only caller that still holds them, and without them the completed
+        # offer would land under a different seen-set key than the early one already sent.
+        self.offer_to_waiters(pt.sha, seq=pt.seq, from_id=pt.origin_id)
         if self._member_done(pt.sha, path):
             return
         received = Item.from_path(path, pt.mime, pt.sha)
         received.limit_waived = pt.limit_waived
         self._apply_remote(received, pt.origin or ch,
                            forwarded=pt.forwarded, to=pt.to, from_id=pt.origin_id, seq=pt.seq)
-        # Offer it to every waiter that asked us to relay this file, carrying the originator's
-        # seq/from, since this is the only caller that still holds them, and without them the completed
-        # offer would land under a different seen-set key than the early one already sent.
-        self.offer_to_waiters(pt.sha, seq=pt.seq, from_id=pt.origin_id)
+
+    def _receipt(self, sha: str, origin_id: str):
+        """Tell the originator a file is here, whichever way it came. A HAVE after the fact: it is
+        what lets the originator count a device that got the file through a relay, or by pulling
+        it, as done."""
+        with self.lock:
+            ch = self.by_peer.get(origin_id) if origin_id else None
+        if ch is None:
+            return
+        try:
+            ch.send_json(T_HAVE, {"sha256": sha})
+        except Exception as e:
+            log.info("receipt for %s to %s failed: %s", sha[:12], ch.device, e)
 
     def _reask(self, pt: Partial):
         # Released first thing, so a stream that ends while this one is deciding can arm the next
@@ -2308,8 +2386,26 @@ class SyncState:
                           seq=seq, extra_to=to_set)
 
     # -- relay coordination --
-    def _build_candidate_list(self, offer_from: str, origin_ch: SecureChannel, recipients: set) -> list:
-        """Compute the candidate list for relay election, sorted by priority (best first)."""
+    def _leg(self, via: str, to: str):
+        """The limit of `via`'s link to `to`, from the roster `via` reported, or None when it reported
+        no such link."""
+        with self.lock:
+            entries = list(self.indirect.get(via, ()))
+        for e in entries:
+            if isinstance(e, dict) and e.get("id") == to:
+                return int(e.get("limit", 0) or 0)
+        return None
+
+    def _build_candidate_list(self, offer_from: str, origin_ch: SecureChannel, recipients: set,
+                              size: int, waived: bool) -> list:
+        """Compute the candidate list for relay election, sorted by priority (best first).
+
+        Only nodes that can carry the file are in it: this node and the origin when our own link to
+        the origin takes `size`, and a LAN peer when its link to the origin, as its roster reports
+        it, and its link to us both do. A peer whose roster names no link to the origin cannot fetch
+        from it, so it is no candidate at all. With the limits lifted, every one of them can.
+        """
+        direct = waived or size <= origin_ch.limit
         cands = []
         # Me. A PC is type pc on mains, so it wins this order against anything else on the LAN,
         # which is the intended outcome: in a normal household the relay resolves to the PC every
@@ -2320,9 +2416,10 @@ class SyncState:
         # on electing *itself* while every other node had already written it out of their candidate
         # lists, so nobody would ask it to relay and it would never ask anyone else either, and the
         # file would go the expensive way round with no log line anywhere saying why.
-        cands.append((node_id(), priority_key(not self.cfg.relay_opt_out, "pc", "mains")))
+        if direct:
+            cands.append((node_id(), priority_key(not self.cfg.relay_opt_out, "pc", "mains")))
         # Origin, if on LAN.
-        if origin_ch.lan:
+        if origin_ch.lan and direct:
             cands.append((offer_from, priority_key(origin_ch.persistent, origin_ch.node_type,
                                                     origin_ch.battery)))
         # LAN peers that are in the recipient list.
@@ -2330,14 +2427,39 @@ class SyncState:
             peers = [(pid, ch) for pid, ch in self.by_peer.items()
                      if pid != offer_from and ch.lan and pid in recipients]
         for pid, ch in peers:
-            cands.append((pid, priority_key(ch.persistent, ch.node_type, ch.battery)))
+            leg = self._leg(pid, offer_from)
+            if leg is None:
+                continue
+            cap = min(ch.limit, leg) if leg > 0 else ch.limit
+            if waived or size <= cap:
+                cands.append((pid, priority_key(ch.persistent, ch.node_type, ch.battery)))
         cands.sort(key=lambda x: (x[1], x[0]))
         return [c[0] for c in cands]
 
-    def _elect_relay(self, offer_from: str, origin_ch: SecureChannel, recipients: set):
-        """Return the best relay candidate id, or None."""
-        ids = self._build_candidate_list(offer_from, origin_ch, recipients)
-        return ids[0] if ids else None
+    def relay_route(self, ch: SecureChannel, size: int):
+        """
+        A LAN peer of `ch` that could fetch a file of `size` from this node and pass it on: one of
+        our own peers, on `ch`'s LAN by `ch`'s roster, whose link to us and to `ch` both take it.
+        None when there is none, and "" when `ch` has not reported its roster yet: the caller cannot
+        tell, so it offers anyway and leaves the decision to the receiver, whose SKIP says if it was
+        wrong.
+        """
+        with self.lock:
+            entries = self.indirect.get(ch.node_id or "")
+            entries = list(entries) if entries is not None else None
+            peers = dict(self.by_peer)
+        if entries is None:
+            return ""
+        for e in entries:
+            if not isinstance(e, dict) or not e.get("lan"):
+                continue
+            r = peers.get(str(e.get("id", "")))
+            if r is None or r is ch:
+                continue
+            leg = int(e.get("limit", 0) or 0)
+            if size <= (min(r.limit, leg) if leg > 0 else r.limit):
+                return r.node_id
+        return None
 
     def _current_relay_for(self, rw: RelayWait):
         """Return the node id of the relay we are currently asking, or None."""
@@ -2364,6 +2486,36 @@ class SyncState:
             rw.next_idx += 1
             return True
 
+    @staticmethod
+    def _relay_ask(rw: RelayWait) -> dict:
+        """A RELAY_ASK: the file, the size the limits are checked against, the originator the relay
+        has to fetch it from, and whether the originator lifted the limits, which the relay then
+        lifts for this file too."""
+        ask = {"sha256": rw.sha256, "size": rw.size, "from": str(rw.offer_hdr.get("from", ""))}
+        if rw.waived:
+            ask["limit_waived"] = True
+        return ask
+
+    def _arm_relay_timeout(self, rw: RelayWait, cid: str, seconds: float):
+        """Start the clock on the current step of the walk: `cid` has `seconds` to answer the ask,
+        or once it has accepted, to start passing the file on. Each step arms its own timer, and a
+        timer that finds a later step in place does nothing."""
+        with self.lock:
+            rw.ask_time = time.monotonic()
+            rw.timeout = seconds
+
+        def _timeout():
+            with self.lock:
+                late = (self.relay_waits.get(rw.sha256) is rw and not rw.fetching and rw.ask_time > 0
+                        and time.monotonic() - rw.ask_time >= rw.timeout)
+            if late and self._advance(rw, cid):
+                log.info("relay: %s timed out for %s", short_id(cid), rw.sha256[:12])
+                self._ask_relay(rw)
+
+        t = threading.Timer(seconds + 0.5, _timeout)
+        t.daemon = True
+        t.start()
+
     def _ask_relay(self, rw: RelayWait):
         """Walk the candidate list: send RELAY_ASK to the next viable candidate, or fall back
         to the origin when the list is exhausted."""
@@ -2386,27 +2538,13 @@ class SyncState:
                     return
                 continue
             try:
-                # `size` lets the candidate refuse immediately when the file is over its own limit.
-                # Without it an over-limit file cost the full RELAY_ASK timeout at every step of
-                # the walk: 30 seconds each, three candidates, a minute and a half of silence
-                # before falling back to the origin.
-                relay_ch.send_json(T_RELAY_ASK, {"sha256": rw.sha256,
-                                                 "size": int(rw.offer_hdr.get("size", -1))})
-                rw.ask_time = time.monotonic()
+                # `size` lets the candidate refuse immediately when the file is over its own limit,
+                # rather than leaving the walk to its timeout at every step.
+                relay_ch.send_json(T_RELAY_ASK, self._relay_ask(rw))
                 rw.retried = False
+                rw.fetching = False
+                self._arm_relay_timeout(rw, cid, RELAY_ASK_TIMEOUT_S)
                 log.info("relay: asking %s to relay %s", short_id(cid), rw.sha256[:12])
-
-                def _timeout(sha=rw.sha256, rw_ref=rw, cid_ref=cid):
-                    w = self.relay_waits.get(sha)
-                    if (w is rw_ref and w.ask_time > 0
-                            and time.monotonic() - w.ask_time >= RELAY_ASK_TIMEOUT_S):
-                        log.info("relay: %s timed out for %s", short_id(cid_ref), sha[:12])
-                        if self._advance(rw_ref, cid_ref):
-                            self._ask_relay(rw_ref)
-
-                t = threading.Timer(RELAY_ASK_TIMEOUT_S + 0.5, _timeout)
-                t.daemon = True
-                t.start()
                 return
             except Exception:
                 if not self._advance(rw, cid):
@@ -2421,6 +2559,11 @@ class SyncState:
         if not alive:
             return
         try:
+            if not rw.direct:
+                # Over our own link's limit: no relay took it, and we may not fetch it ourselves.
+                self._skip_over_limit(rw.origin, rw.sha256, safe_name(str(rw.offer_hdr.get("name", "clip"))),
+                                      rw.size)
+                return
             self._want_from_peer(rw.offer_hdr, rw.origin)
             log.info("relay: fell back to origin for %s", rw.sha256[:12])
         except Exception as e:
@@ -2438,13 +2581,23 @@ class SyncState:
             origin.send_json(T_RELAY_NO, {"sha256": sha, "reason": "refused"})
             log.info("relay: declined %s from %s (opted out)", sha[:12], origin.device)
             return
-        # Over our own limit: say so now. The asker's walk is driven by our answer, and without
-        # this it had nothing to go on but the 30-second timeout, per candidate.
+        # Over what our link to the originator or to the asker takes: say so now. The asker's walk is
+        # driven by our answer, and without one it has nothing to go on but the timeout, per
+        # candidate. Lifted limits are lifted here too.
         size = int(msg.get("size", -1))
-        if size >= 0 and size > self.cfg.max_file_any:
+        waived = bool(msg.get("limit_waived", False))
+        src = str(msg.get("from", ""))
+        with self.lock:
+            src_ch = self.by_peer.get(src) if src else None
+        if src and src_ch is None:
             origin.send_json(T_RELAY_NO, {"sha256": sha, "reason": "refused"})
-            log.info("relay: declined %s from %s (%d bytes > our %d limit)", sha[:12],
-                     origin.device, size, self.cfg.max_file_any)
+            log.info("relay: declined %s from %s (no link to its origin)", sha[:12], origin.device)
+            return
+        cap = min(origin.limit, src_ch.limit) if src_ch is not None else origin.limit
+        if size >= 0 and size > cap and not waived:
+            origin.send_json(T_RELAY_NO, {"sha256": sha, "reason": "refused"})
+            log.info("relay: declined %s from %s (%d bytes > %d on the links it needs)", sha[:12],
+                     origin.device, size, cap)
             return
         # PC is on mains, so there is no low-battery refusal.
         # A node that is itself waiting declines with `busy`, and that is what caps the depth at one
@@ -2460,6 +2613,8 @@ class SyncState:
         origin.send_json(T_RELAY_OK, {"sha256": sha})
         with self.lock:
             self.relay_accepted.setdefault(sha, set()).add(origin)
+            if waived:
+                self.relay_waived.add(sha)
         log.info("relay: accepted %s for %s", sha[:12], origin.device)
         # If we already have the file, offer immediately.
         if self.cache.get(sha) is not None:
@@ -2475,9 +2630,10 @@ class SyncState:
         """Relay accepted our request; wait for its OFFER."""
         sha = str(msg.get("sha256", ""))
         rw = self.relay_waits.get(sha)
-        if rw is None:
+        if rw is None or not origin.node_id or origin.node_id != self._current_relay_for(rw):
             return
         log.info("relay: %s accepted relay for %s", short_id(origin.node_id), sha[:12])
+        self._arm_relay_timeout(rw, origin.node_id, RELAY_START_TIMEOUT_S)
 
     def on_relay_no(self, msg: dict, origin: SecureChannel):
         """Relay declined; walk to the next candidate."""
@@ -2500,11 +2656,10 @@ class SyncState:
                 if relay_ch is not None:
                     try:
                         # size goes on the retry too: a relay that refuses on its own file limit can
-                        # only do so if it is told the size, and leaving it off here would make the
-                        # busy path fall back to the 30 s timeout the size field exists to avoid.
-                        relay_ch.send_json(T_RELAY_ASK, {"sha256": sha_ref,
-                                                         "size": int(rw_ref.offer_hdr.get("size", -1))})
-                        rw_ref.ask_time = time.monotonic()
+                        # only do so if it is told the size, and leaving it off here would leave the
+                        # busy path to the timeout the size field exists to avoid.
+                        relay_ch.send_json(T_RELAY_ASK, self._relay_ask(rw_ref))
+                        self._arm_relay_timeout(rw_ref, pid, RELAY_ASK_TIMEOUT_S)
                         log.info("relay: retrying %s for %s", short_id(pid), sha_ref[:12])
                         return
                     except Exception:
@@ -2537,6 +2692,8 @@ class SyncState:
         """
         with self.lock:
             waiters = self.relay_accepted.pop(sha, None)
+            waived = sha in self.relay_waived
+            self.relay_waived.discard(sha)
         if not waiters:
             return
         path = self.cache.get(sha)
@@ -2552,7 +2709,7 @@ class SyncState:
                 # forwarded=True: we are a relay handing on someone else's file, so the waiter that
                 # asked for it must not pass it along again. Matches SyncService.offerToWaiters.
                 ch.send_json(T_OFFER, self.header(item, forwarded=True, seq=seq,
-                                                  from_id=from_id, to=[ch.node_id]))
+                                                  from_id=from_id, to=[ch.node_id], limit_waived=waived))
                 log.info("relay: offered %s to waiter %s", item.name, ch.device)
             except Exception as e:
                 log.warning("relay: offer to %s failed: %s", ch.device, e)
@@ -2568,6 +2725,7 @@ class SyncState:
         """
         with self.lock:
             waiters = list(self.relay_accepted.get(sha) or ())
+            waived = sha in self.relay_waived
         for ch in waiters:
             with self.lock:
                 alive = ch in self.clients
@@ -2581,7 +2739,7 @@ class SyncState:
                 ch.send_json(T_OFFER, {"seq": pt.seq, "name": pt.name,
                                        "mime": pt.mime, "size": pt.size, "sha256": pt.sha,
                                        "forwarded": True, "from": pt.origin_id or node_id(),
-                                       "to": [ch.node_id]})
+                                       "to": [ch.node_id], **({"limit_waived": True} if waived else {})})
                 log.info("relay: early offer %s to waiter %s (streaming)", pt.name, ch.device)
             except Exception as e:
                 log.warning("relay: early offer to %s failed: %s", ch.device, e)
@@ -2699,10 +2857,12 @@ def send_peers(ch: SecureChannel, state: SyncState):
         entries = []
         for c in state.clients:
             if c.node_id and c.node_id != ch.node_id:
+                # `lan` and `limit` describe our link to that peer, which is what lets the receiver of
+                # this roster tell whether we could fetch a file for it, and how large.
                 entries.append({
                     "id": c.node_id, "name": c.device,
                     "type": c.node_type, "persistent": c.persistent,
-                    "battery": c.battery,
+                    "battery": c.battery, "lan": c.lan, "limit": c.limit,
                 })
     try:
         ch.send_json(T_PEERS, {"peers": entries})
@@ -2900,8 +3060,7 @@ def client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
             except Exception:
                 pass                           # it is closing regardless
             raise ConnectionError("that is this device")
-        ch.lan = bool(hello.get("lan", False))
-        ch.limit = cfg.max_file_bytes_local if ch.lan else cfg.max_file_bytes
+        ch.lan = clipsync_testhooks.lan(ch.node_id, ch.device, bool(hello.get("lan", False)))
         # The accepter answers with its own declaration, so both ends know who they are talking to.
         # Before protocol 2 this was one-way and only the PC learned anything.
         # clip_ts/clip_sha carry the local clip version so the peer can decide whether to catch us up.
@@ -2910,6 +3069,7 @@ def client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
         ch.send_json(T_HELLO, {"v": PROTOCOL_VERSION,
                                "clip_ts": my_clip_ts, "clip_sha": my_clip_sha or "",
                                **declaration(cfg)})
+        ch.limit = link_limit(cfg, ch)
         refusal = state.register(ch)
         if refusal is not None:
             # Announced, not just dropped: the peer dialled us, and a silent close is the thing its
@@ -3226,8 +3386,8 @@ def dial_thread(peer: str, cfg: Cfg, state: SyncState):
                 log.info("%s is this PC; not dialling it again", peer)
                 return
             last_peer_id = ch.node_id
-            ch.lan = lan
-            ch.limit = cfg.max_file_bytes_local if lan else cfg.max_file_bytes
+            ch.lan = clipsync_testhooks.lan(ch.node_id, ch.device, lan)
+            ch.limit = link_limit(cfg, ch)
             refusal = state.register(ch)
             if refusal is not None:
                 # This name reaches a peer another route already holds. Say so and defer below,
@@ -3238,7 +3398,7 @@ def dial_thread(peer: str, cfg: Cfg, state: SyncState):
                 defer = ch.node_id
             else:
                 log.info("dialled %s (%s %s, %s link, file limit %d MB), %d online", peer, ch.device,
-                         short_id(ch.node_id), "lan" if lan else "internet",
+                         short_id(ch.node_id), "lan" if ch.lan else "internet",
                          ch.limit // (1024 * 1024), state.online())
                 backoff = DIAL_RETRY_MIN
                 send_keys(ch, state)

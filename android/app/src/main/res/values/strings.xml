@@ -363,7 +363,7 @@
     <string name="share_lan">LAN</string>
     <string name="share_internet">Internet</string>
     <string name="share_limit">Limit %1$s</string>
-    <string name="share_lan_only">Copy on LAN</string>
+    <string name="share_skip_over">Skip devices over the limit</string>
     <string name="share_all">Copy to all devices</string>
     <plurals name="share_copied">
         <item quantity="one">Copied to %d device</item>

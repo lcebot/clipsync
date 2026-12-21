@@ -31,7 +31,17 @@ object Status {
         val via: String?,
         val addr: String?,
         val lan: Boolean,
+        /** The file limit on the link, the smaller of the two ends' own. */
+        val limit: Long = 0,
+        /** Its relay priority, as its HELLO declared it. */
+        val persistent: Boolean = false,
+        val battery: String = "medium",
+        /** The links it reported in its roster: who it reaches, on its LAN or not, and how large. */
+        val links: List<Leg> = emptyList(),
     )
+
+    /** One link a peer reported. */
+    class Leg internal constructor(val id: String, val lan: Boolean, val limit: Long)
 
     /**
      * What kind of thing a not-connected reason is, namely the four answers to "so what do I do?".
@@ -152,8 +162,13 @@ object Status {
     }
 
     // Factories rather than public constructors: the service builds these, the UI only reads them.
-    fun peer(id: String?, name: String?, type: String?, via: String?, addr: String?, lan: Boolean): Peer {
-        return Peer(id, name, type, via, addr, lan)
+    fun peer(id: String?, name: String?, type: String?, via: String?, addr: String?, lan: Boolean,
+             limit: Long, persistent: Boolean, battery: String, links: List<Leg>): Peer {
+        return Peer(id, name, type, via, addr, lan, limit, persistent, battery, links)
+    }
+
+    fun leg(id: String, lan: Boolean, limit: Long): Leg {
+        return Leg(id, lan, limit)
     }
 
     fun indirectPeer(id: String?, name: String?, type: String?, via: String?): IndirectPeer {
@@ -214,8 +229,12 @@ object Status {
             try {
                 val ps = JSONArray()
                 for (p in peers) {
+                    val links = JSONArray()
+                    for (k in p.links) links.put(JSONObject().put("id", k.id).put("lan", k.lan).put("limit", k.limit))
                     ps.put(JSONObject().put("id", str(p.id)).put("name", str(p.name)).put("type", str(p.type))
-                            .put("via", str(p.via)).put("addr", str(p.addr)).put("lan", p.lan))
+                            .put("via", str(p.via)).put("addr", str(p.addr)).put("lan", p.lan)
+                            .put("limit", p.limit).put("persistent", p.persistent).put("battery", p.battery)
+                            .put("links", links))
                 }
                 val ips = JSONArray()
                 for (ip in indirectPeers) {
@@ -255,8 +274,15 @@ object Status {
                 while (ps != null && i < ps.length()) {
                     val p = ps.optJSONObject(i)
                     if (p != null) {
+                        val links = ArrayList<Leg>()
+                        val ks = p.optJSONArray("links")
+                        for (k in 0 until (ks?.length() ?: 0)) {
+                            val e = ks!!.optJSONObject(k) ?: continue
+                            links.add(Leg(e.optString("id"), e.optBoolean("lan"), e.optLong("limit")))
+                        }
                         peers.add(Peer(get(p, "id"), get(p, "name"), get(p, "type"),
-                                get(p, "via"), get(p, "addr"), p.optBoolean("lan")))
+                                get(p, "via"), get(p, "addr"), p.optBoolean("lan"), p.optLong("limit"),
+                                p.optBoolean("persistent"), p.optString("battery", "medium"), links))
                     }
                     i++
                 }

@@ -601,6 +601,10 @@ class Connection : AutoCloseable {
     /** `mains` | `high` | `medium` | `low`. */
     var peerBattery: String = "medium"
 
+    /** The file limits the peer keeps for itself, from its HELLO; 0 when it did not say. */
+    var peerMaxFile: Long = 0
+    var peerMaxFileLocal: Long = 0
+
     /**
      * Where the peer listens, from its HELLO; the port of [remote] until it says.
      *
@@ -675,7 +679,8 @@ class Connection : AutoCloseable {
         // our listening port any other way) and lanPeer, which is this end's verdict on whether the
         // two are on one LAN and which the accepter takes as final.
         val mine = Hello.control(Node.id(), Node.name(), Node.type(ctx),
-            Node.persistent(ctx), Node.battery(ctx), clipTs, clipSha, lanPeer, listenPort)
+            Node.persistent(ctx), Node.battery(ctx), clipTs, clipSha, lanPeer, listenPort,
+            Node.maxFile, Node.maxFileLocal)
         // Once per process, and here rather than at start-up because this is the only place a real
         // outgoing declaration exists: the thing being checked is what control() built, not a
         // reconstruction of it. See Hello.auditSent.
@@ -711,6 +716,8 @@ class Connection : AutoCloseable {
         // have, which is the right number on a connection we opened.
         if (theirs.has(Hello.K_PORT)) peerPort = theirs.port
         peerDataOut = theirs.dataOut
+        peerMaxFile = theirs.maxFile
+        peerMaxFileLocal = theirs.maxFileLocal
         if (!theirs.device.isEmpty()) peerLabel = theirs.device
         socket.setSoTimeout(READ_TIMEOUT_MS)      // it has spoken; the short leash was for silence
         // A stream or a pairing exchange, not a peer: neither enrols anything, so neither needs the
@@ -730,6 +737,7 @@ class Connection : AutoCloseable {
         // `has` test is what distinguishes "the peer says we are not on one LAN" from "the peer said
         // nothing", which are different answers and must not collapse into false.
         if (inbound && theirs.has(Hello.K_LAN)) lanPeer = theirs.lan
+        if (TestHooks.internet(id, peerLabel)) lanPeer = false      // the test build's, see src/hooks
         return theirs
     }
 

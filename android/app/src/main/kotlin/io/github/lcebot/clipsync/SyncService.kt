@@ -342,8 +342,16 @@ class SyncService : Service() {
             // peerLabel, not peerName: once HELLO has arrived this is what the peer calls itself,
             // which is more use than the address we happened to reach it at. It falls back to the
             // address until then, so there is never a blank.
+            // Its roster too, which is what the share sheet works out the relays from.
+            val links = ArrayList<Status.Leg>()
+            val roster = c.peerId?.let { indirect[it] }
+            for (i in 0 until (roster?.length() ?: 0)) {
+                val e = roster!!.optJSONObject(i) ?: continue
+                links.add(Status.leg(e.optString("id"), e.optBoolean("lan"), e.optLong("limit")))
+            }
             peers.add(Status.peer(c.peerId, c.peerLabel, c.peerType, c.via,
-                    c.remote.toString().replaceFirst(Regex("^[^/]*/"), ""), c.lanPeer))
+                    c.remote.toString().replaceFirst(Regex("^[^/]*/"), ""), c.lanPeer,
+                    FileExchange.limitFor(cfg, c), c.peerPersistent, c.peerBattery, links))
         }
         // Indirect peers: ones this device knows about only because a direct peer listed them in its
         // roster (T_PEERS), so they are reachable in two hops but not connected to us.
@@ -507,10 +515,12 @@ class SyncService : Service() {
         // later "connected" line to the session it belongs to.
         Logger.i("ClipSync " + Node.name() + ", node " + Node.shortId(Node.id()) +
                 " (protocol " + Connection.PROTOCOL_VERSION + ")")
+        TestHooks.init(this)            // the test build's, see src/hooks
         startForegroundQuiet()             // must happen promptly after startForegroundService()
         try {
             cfg = Config.load(this)
             Node.setRelayOptOut(cfg.relayOptOut)
+            Node.setFileLimits(cfg.maxFileBytes, cfg.maxFileBytesLocal)
         } catch (e: RuntimeException) {
             Logger.w("invalid config: " + e.message + "; open the app and fix it")
             setStatus("stopped", "invalid config")
@@ -658,6 +668,7 @@ class SyncService : Service() {
         }
         cfg = next
         Node.setRelayOptOut(cfg.relayOptOut)
+        Node.setFileLimits(cfg.maxFileBytes, cfg.maxFileBytesLocal)
         Logger.i("config reloaded: " + targets(cfg) +
                 ", " + cfg.threads + " streams, files in " + cfg.filesDir)
         files.abortAll("configuration changed")
@@ -859,6 +870,8 @@ class SyncService : Service() {
 
         override fun limitOn(c: Connection): Long { return FileExchange.limitFor(cfg, c) }
 
+        override fun reaches(l: Link, size: Long, waived: Boolean): Boolean { return files.reaches(l, size, waived) }
+
         override fun keepShared(refs: List<Files.Ref>) {
             for (r in refs) cache.put(r.sha256, r.uri, r.name, r.mime, r.size)
         }
@@ -873,6 +886,29 @@ class SyncService : Service() {
         override fun linkTo(peerId: String?): Link? { return if (peerId == null) null else byPeer[peerId] }
 
         override fun knownPeerIds(): MutableSet<String> { return this@SyncService.knownPeerIds() }
+
+        override fun leg(via: String, to: String): Long? {
+            val entries = indirect[via] ?: return null
+            for (i in 0 until entries.length()) {
+                val e = entries.optJSONObject(i) ?: continue
+                if (e.optString("id") == to) return e.optLong("limit", 0)
+            }
+            return null
+        }
+
+        override fun relayRoute(l: Link, size: Long): String? {
+            val entries = indirect[l.peerId() ?: return ""] ?: return ""
+            for (i in 0 until entries.length()) {
+                val e = entries.optJSONObject(i) ?: continue
+                if (!e.optBoolean("lan", false)) continue
+                val r = byPeer[e.optString("id")] ?: continue
+                if (r === l || !r.isOpen()) continue
+                val mine = FileExchange.limitFor(cfg, r.connection())
+                val leg = e.optLong("limit", 0)
+                if (size <= (if (leg > 0) Math.min(mine, leg) else mine)) return r.peerId()
+            }
+            return null
+        }
     }
 
     /**
@@ -1204,6 +1240,10 @@ class SyncService : Service() {
                     entry.put("type", pc.peerType)
                     entry.put("persistent", pc.peerPersistent)
                     entry.put("battery", pc.peerBattery)
+                    // Our link to that peer, which is what lets the receiver of this roster tell
+                    // whether we could fetch a file for it, and how large.
+                    entry.put("lan", pc.lanPeer)
+                    entry.put("limit", FileExchange.limitFor(cfg, pc))
                     arr.put(entry)
                 }
             }
@@ -1482,8 +1522,7 @@ class SyncService : Service() {
         } finally {
             l.close()
             val pid = l.peerId()
-            if (pid != null) byPeer.remove(pid, l)
-            teardown(l)
+            teardown(l, pid != null && byPeer.remove(pid, l))
             refreshStatus()
         }
     }
@@ -1686,8 +1725,7 @@ class SyncService : Service() {
                     if (l != null) {
                         l.close()
                         val pid = l.peerId()
-                        if (pid != null) byPeer.remove(pid, l)
-                        teardown(l)
+                        teardown(l, pid != null && byPeer.remove(pid, l))
                     }
                     live = null
                     // A link that ended without an exception ended cleanly: the peer closed, or a
@@ -1826,18 +1864,23 @@ class SyncService : Service() {
      * correct the roster, because a peer that has gone must stop appearing in everyone else's
      * two-hop view; then let the relay walk past it and put the undelivered file back.
      */
-    private fun teardown(l: Link) {
-        val c = l.connection()
+    /**
+     * @param held whether [l] was the link holding its peer. A link that lost a duplicate race ends
+     *             here too while the peer stays connected through the other, so only what ran on
+     *             this link ends with it.
+     */
+    private fun teardown(l: Link, held: Boolean) {
         val unanswered: Any? = files.stopTransfersOn(l)
+        val pid = if (held) l.peerId() else null
         // Drop what this peer told us about its peers, and tell remaining peers it is gone.
-        val pid = c.peerId
         if (pid != null) {
+            CopyProgress.drop(pid)
             indirect.remove(pid)
             broadcastPeers()
         }
         // If a relay we were waiting on disconnected, walk to the next candidate; and stop counting
         // this link as a waiter for anything we were relaying to it.
-        files.relay().onLinkGone(l, c.peerId)
+        files.relay().onLinkGone(l, pid)
         // Back into the pending slot only if nothing newer has taken it: a clip the user copied
         // while the transfer was dying is the one that should win.
         if (unanswered != null) clip.requeue(unanswered)

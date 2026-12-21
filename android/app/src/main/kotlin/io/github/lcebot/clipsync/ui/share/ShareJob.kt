@@ -66,10 +66,14 @@ internal object ShareJob {
         data class Unreadable(val name: String) : Ui
     }
 
-    data class Device(val name: String, val lan: Boolean, val limit: Long, val over: Boolean)
+    /**
+     * A device in the question, with the link the copy takes last and the smallest limit along the
+     * way. [relayed] devices fetch through the device listed above them.
+     */
+    data class Device(val name: String, val lan: Boolean, val limit: Long, val over: Boolean, val relayed: Boolean)
 
     /** The answers to the limit question. */
-    enum class Choice { CANCEL, LAN_ONLY, ALL }
+    enum class Choice { CANCEL, SKIP_OVER, ALL }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ui = MutableStateFlow<Ui?>(null)
@@ -90,7 +94,7 @@ internal object ShareJob {
         val uris: List<Uri>,
         val names: List<String>,
         val total: Long,
-        val peers: List<Status.Peer>,
+        val routes: List<Routes.Route>,
         val alive: Boolean,
         val lan: Long,
         val internet: Long,
@@ -147,15 +151,16 @@ internal object ShareJob {
         val status = Status.read(ctx)
         val alive = status.alive()
         val peers = if (alive) status.peers else emptyList()
-        val r = Request(ctx, uris, described.map { it.first }, total, peers, alive, lan, internet, folder)
+        val routes = Routes.plan(ctx, peers, total)
+        val r = Request(ctx, uris, described.map { it.first }, total, routes, alive, lan, internet, folder)
 
-        val question: Ui? = if (peers.isNotEmpty()) {
-            val limits = peers.map { if (it.lan) lan else internet }
-            val over = limits.count { total > it }
+        val question: Ui? = if (routes.isNotEmpty()) {
+            val over = routes.count { it.over }
             when {
                 over == 0 -> null
-                over == peers.size || limits.distinct().size == 1 -> Ui.OverLimit(total, limits.max())
-                else -> Ui.SomeOver(total, peers.zip(limits) { d, l -> Device(d.name ?: "?", d.lan, l, total > l) })
+                over == routes.size || routes.map { it.limit }.distinct().size == 1 ->
+                    Ui.OverLimit(total, routes.maxOf { it.limit })
+                else -> Ui.SomeOver(total, tree(routes))
             }
         } else when {
             total <= internet -> null
@@ -173,10 +178,26 @@ internal object ShareJob {
         }
     }
 
+    /** The devices in the order the sheet lists them: each relay followed by the devices it serves. */
+    private fun tree(routes: List<Routes.Route>): List<Device> {
+        val out = ArrayList<Device>()
+        val placed = HashSet<String?>()
+        fun place(rt: Routes.Route) {
+            if (!placed.add(rt.peer.id)) return
+            // The last leg of a relayed copy is the relay's LAN, which is how it was chosen.
+            out.add(Device(rt.peer.name ?: "?", rt.via != null || rt.peer.lan, rt.limit, rt.over, rt.via != null))
+            for (c in routes) if (c.via != null && c.via == rt.peer.id) place(c)
+        }
+        for (rt in routes) if (rt.via == null || routes.none { it.peer.id == rt.via }) place(rt)
+        // Whatever a loop in stale rosters left out still gets a row.
+        for (rt in routes) place(rt)
+        return out
+    }
+
     /** Copy the files into this device's folder, put them on the clipboard, and follow them out. */
     private suspend fun copy(r: Request, waived: Boolean) {
         val ctx = r.ctx
-        val going = r.peers.count { waived || r.total <= (if (it.lan) r.lan else r.internet) }
+        val going = r.routes.count { waived || !it.over }
         // While the files are copied here and while they go out are one run, so the bar fills once:
         // the two halves of it, when there is anywhere for them to go.
         val halves = if (going > 0) 2 else 1

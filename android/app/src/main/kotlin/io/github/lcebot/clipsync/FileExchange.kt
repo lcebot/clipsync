@@ -63,6 +63,41 @@ internal class FileExchange internal constructor(
 
         /** Direct ∪ indirect peer ids: the `to` set an OFFER header carries. */
         fun knownPeerIds(): Set<String>
+
+        /** The limit of `via`'s link to `to`, from `via`'s roster, or null when it has no such link. */
+        fun leg(via: String, to: String): Long?
+
+        /**
+         * A peer that could fetch a file of `size` from this device and pass it on to the peer at
+         * `l`, which its own link cannot carry: the id, null when there is none, or "" when `l`'s
+         * peer has not said who it reaches yet and nobody can tell.
+         */
+        fun relayRoute(l: Link, size: Long): String?
+    }
+
+    override fun leg(via: String, to: String): Long? {
+        return host.leg(via, to)
+    }
+
+    override fun skipOverLimit(l: Link, sha: String, name: String, size: Long) {
+        val c = l.connection()
+        val limit = limitFor(config(), c)
+        val why = size.toString() + " bytes > " + limit + " (" + (if (c.lanPeer) "LAN" else "internet") + " limit)"
+        c.sendJson(Connection.T_SKIP, Frames.shaMsg(sha).put("reason", why))
+        Logger.i("offer: $name skipped, $why, and no relay can take it")
+    }
+
+    /**
+     * May a clip of `size` go to the peer at `l` at all: within the link's limit, lifted limits, or
+     * through a relay. With nothing known about the peer's own links, it goes, and the peer's SKIP
+     * says if it should not have.
+     */
+    internal fun reaches(l: Link, size: Long, waived: Boolean): Boolean {
+        if (waived || size <= limitFor(config(), l.connection())) return true
+        val via = host.relayRoute(l, size) ?: return false
+        if (via.isNotEmpty()) Logger.i("over the limit on the link to " + l.connection().peerLabel +
+                ", which " + Node.shortId(via) + " can relay")
+        return true
     }
 
     private val relay: RelayCoordinator
@@ -121,7 +156,12 @@ internal class FileExchange internal constructor(
     }
 
     override fun inboundOffer(sha: String): JSONObject? {
-        synchronized(inboundOffers) { return inboundOffers[sha] }
+        synchronized(inboundOffers) { inboundOffers[sha]?.let { return it } }
+        // A file of a group arrives without an entry of its own there; its header is the group's.
+        synchronized(groups) {
+            val g = groups[memberGroup[sha] ?: return null] ?: return null
+            return g.members.values.firstOrNull { it.optString("sha256") == sha }
+        }
     }
 
     override fun cached(sha: String): Boolean {
@@ -157,10 +197,9 @@ internal class FileExchange internal constructor(
      */
     internal fun offer(link: Link, f: Files.Ref) {
         val c = link.connection()
-        val limit = limitFor(config(), c)
-        if (f.size > limit && !f.limitWaived) {
-            Logger.i("not offering " + f + ": over the " + (if (c.lanPeer) "LAN" else "internet") +
-                    " limit (" + limit / (1024 * 1024) + " MB)")
+        if (!reaches(link, f.size, f.limitWaived)) {
+            Logger.i("not offering " + f + " to " + c.peerLabel + ": over the " + (if (c.lanPeer) "LAN" else "internet") +
+                    " limit (" + limitFor(config(), c) / (1024 * 1024) + " MB), and no relay can take it")
             return
         }
         clip.markSent(f.sha256)
@@ -183,10 +222,9 @@ internal class FileExchange internal constructor(
     private fun offerGroup(link: Link, g: Files.Group, forwarded: Boolean, seq: Long, fromId: String,
                            to: Collection<String>) {
         val c = link.connection()
-        val limit = limitFor(config(), c)
-        if (g.size > limit && !g.limitWaived) {
-            Logger.i("not offering " + g + ": over the " + (if (c.lanPeer) "LAN" else "internet") +
-                    " limit (" + limit / (1024 * 1024) + " MB)")
+        if (!reaches(link, g.size, g.limitWaived)) {
+            Logger.i("not offering " + g + " to " + c.peerLabel + ": over the " + (if (c.lanPeer) "LAN" else "internet") +
+                    " limit (" + limitFor(config(), c) / (1024 * 1024) + " MB), and no relay can take it")
             return
         }
         synchronized(offered) {
@@ -266,7 +304,11 @@ internal class FileExchange internal constructor(
         // ts. An OFFER that has already been dealt with is dropped outright: not answered, not
         // written to the clipboard, not passed on, which is what stops a device coming back from a
         // week offline and re-offering last week's file into a network that has moved on.
-        if (clip.seen(seq, hdr.optString("from", ""), sha)) {
+        //
+        // The relay we asked is the exception: its OFFER carries the originator's seq and from, so it
+        // has the very key the originator's OFFER put there, and is the answer we are waiting for.
+        val fromRelay = relay.isFromRelay(l, sha)
+        if (!fromRelay && clip.seen(seq, hdr.optString("from", ""), sha)) {
             Logger.i("offer: $name already seen, ignored")
             return
         }
@@ -299,27 +341,50 @@ internal class FileExchange internal constructor(
             cache.prune(cfg.keepHours, cfg.keepMaxBytes, cached, inFlight())
             return
         }
-        val limit = limitFor(cfg, c)
         val waived = hdr.optBoolean("limit_waived", false)
-        if (size < 0 || (size > limit && !waived)) {
-            val why = size.toString() + " bytes > " + limit + " (" + (if (c.lanPeer) "LAN" else "internet") + " limit)"
-            c.sendJson(Connection.T_SKIP, Frames.shaMsg(sha).put("reason", why))
-            Logger.i("offer: $name skipped, $why")
+        if (size < 0) {
+            c.sendJson(Connection.T_SKIP, Frames.shaMsg(sha).put("reason", "no size"))
             return
         }
-        if (size > limit)
+        if (size > limitFor(cfg, c) && waived)
             Logger.i("offer: $name ($size bytes) is over the limit, which its sender lifted for it")
         // A single file from this peer replaces any group it was still giving us.
         dropGroups(l)
+        if (fromRelay) {
+            // The relay we asked: WANT it from there. Its size was checked against our link to it
+            // when it was chosen.
+            val d = download.get()
+            if (!relay.relayAnswered(sha) && d != null && d.sha256 == sha && !d.isAborted()) {
+                Logger.i("offer: " + name + " from relay " + Node.shortId(l.peerId()) + ", already on its way")
+                return
+            }
+            // Offered again with nothing arriving: a relay that drives the link turns down a WANT
+            // for a file it is still receiving, and offers it again once it has it.
+            Logger.i("offer: " + name + " from relay " + Node.shortId(l.peerId()) + ", want directly")
+            wantFromPeer(l, sha, name, hdr, size, seq)
+            return
+        }
+        fetch(l, sha, name, hdr, size, waived)
+    }
 
-        // Relay election: an OFFER from outside the LAN that carries a recipient list is one several
-        // nodes here are about to pull separately. Every node computes the same priority order, the
-        // best-placed one pulls from the origin and the rest ask it to pass the file on; a RELAY_ASK
-        // going out is the whole of our part until the relay offers it back to us.
-        if (relay.intercept(l, sha, name, hdr)) return
-
-        // Normal WANT path (we are the best candidate, or no relay election applies).
-        wantFromPeer(l, sha, name, hdr, size, seq)
+    /**
+     * Get one offered file: from the origin, or through the relay the election names, or refuse it
+     * when it is over every link that could carry it. `size` is what the limits are checked
+     * against, a group's total for one of its files.
+     *
+     * Relay election: an OFFER from outside the LAN that carries a recipient list is one several
+     * nodes here are about to pull separately. Every node computes the same priority order over the
+     * nodes that can carry the file, the best-placed one pulls from the origin and the rest ask it
+     * to pass the file on; a RELAY_ASK going out is the whole of our part until the relay offers it
+     * back to us.
+     */
+    private fun fetch(l: Link, sha: String, name: String, hdr: JSONObject, size: Long, waived: Boolean) {
+        when (relay.route(l, sha, hdr, size, waived)) {
+            RelayCoordinator.Route.RELAY -> Unit
+            RelayCoordinator.Route.SKIP -> skipOverLimit(l, sha, name, size)
+            RelayCoordinator.Route.DIRECT ->
+                wantFromPeer(l, sha, name, hdr, hdr.optLong("size", -1), hdr.optLong("seq", 0))
+        }
     }
 
     /** The common WANT path: prepare a Partial, send WANT, start data connections if we drive. */
@@ -482,8 +547,10 @@ internal class FileExchange internal constructor(
         try {
             partials.remove(p.sha256)              // the file exists now; a later OFFER hits the cache
             wantOrigin.remove(p.sha256)            // nothing left to re-ask for
+            relay.relayDone(p.sha256)
             val uri = p.finalizeFile()
             cache.put(p.sha256, uri, p.name, p.mime, p.size)
+            receipt(p.sha256)
             // Offer it to any waiters that asked us to relay it.
             relay.offerToWaiters(p.sha256)
             if (memberDone(p.sha256, uri)) return
@@ -497,6 +564,22 @@ internal class FileExchange internal constructor(
             cache.prune(cfg.keepHours, cfg.keepMaxBytes, uri, inFlight())
         } catch (e: Exception) {
             Logger.w("receive file failed: " + e.message)
+        }
+    }
+
+    /**
+     * Tell the originator a file is here, whichever way it came: a HAVE after the fact. It is what
+     * lets the originator count a device that got the file through a relay, or by pulling it, as
+     * done.
+     */
+    private fun receipt(sha: String) {
+        val from = inboundOffer(sha)?.optString("from", "") ?: return
+        if (from.isEmpty()) return
+        val l = host.linkTo(from) ?: return
+        try {
+            l.connection().sendJson(Connection.T_HAVE, Frames.shaMsg(sha))
+        } catch (e: Exception) {
+            Logger.i("receipt for " + Frames.shortSha(sha) + " failed: " + e)
         }
     }
 
@@ -562,7 +645,8 @@ internal class FileExchange internal constructor(
         }
         val limit = limitFor(config(), c)
         val waived = hdr.optBoolean("limit_waived", false)
-        if (total > limit && !waived) {
+        if (total > limit && !waived && relay.buildCandidateList(hdr.optString("from", ""), c,
+                        recipientsOf(hdr), total, false).isEmpty()) {
             val why = "group of " + total + " bytes > " + limit + " (" + (if (c.lanPeer) "LAN" else "internet") + " limit)"
             c.sendJson(Connection.T_SKIP, Frames.shaMsg(sha).put("reason", why))
             if (index == 0) Logger.i("offer: $count files skipped, $why")
@@ -576,8 +660,11 @@ internal class FileExchange internal constructor(
                 x = GroupRx(bid, count, total, hdr, l)
                 groups[bid] = x
                 while (groups.size > 8) forgetGroupLocked(groups.keys.iterator().next())
-                Logger.i("offer: " + count + " files, " + total + " bytes" +
-                        (if (total > limit) ", over the limit, which its sender lifted" else ""))
+                Logger.i("offer: " + count + " files, " + total + " bytes" + when {
+                    total <= limit -> ""
+                    waived -> ", over the limit, which its sender lifted"
+                    else -> ", over the limit, so through a relay"
+                })
             } else if (!x.origin.isOpen()) {
                 x.origin = l                  // the same group again, over a link that is still up
             }
@@ -619,8 +706,7 @@ internal class FileExchange internal constructor(
             applyGroup(g)
             return
         }
-        wantFromPeer(l, h.optString("sha256"), safeName(h.optString("name", "clip")), h,
-                h.optLong("size", -1), h.optLong("seq", 0))
+        fetch(l, h.optString("sha256"), safeName(h.optString("name", "clip")), h, g.total, g.limitWaived)
     }
 
     /** A file finished arriving. True when it is a member of a group, which then moves on. */
@@ -634,6 +720,11 @@ internal class FileExchange internal constructor(
         }
         groupNext(g, false)
         return true
+    }
+
+    private fun recipientsOf(hdr: JSONObject): Set<String> {
+        val a = hdr.optJSONArray("to") ?: return emptySet()
+        return (0 until a.length()).mapTo(HashSet()) { a.optString(it) }
     }
 
     private fun forgetGroupLocked(bid: String) {
@@ -727,7 +818,6 @@ internal class FileExchange internal constructor(
     /** The peer wants (part of) a file we offered, or one we still have: push the requested chunks. */
     internal fun onWant(c: Connection, msg: JSONObject) {
         val sha = msg.optString("sha256")
-        settleEarlierMembers(c.peerId, sha)
         if (!c.drivesTransfer()) {
             // The other end opens the streams on this link (Connection.drivesTransfer), so there is
             // nothing to start: it will PULL, and servePull() answers. Exactly what the PC does in
@@ -772,18 +862,6 @@ internal class FileExchange internal constructor(
         val displaced = upload.getAndSet(t)
         if (displaced != null && displaced !== t) displaced.abort()
         t.start()
-    }
-
-    /**
-     * A peer fetches a group in order, so asking for one member means it has every member before it,
-     * whether or not this device saw all their bytes go: some may have come from a partial file.
-     */
-    private fun settleEarlierMembers(peer: String?, sha: String) {
-        val g = synchronized(offered) { outGroups[sha] } ?: return
-        for (m in g.members) {
-            if (m.sha256 == sha) break
-            CopyProgress.settled(peer, m.sha256)
-        }
     }
 
     /** Is `b` in the same outgoing group as `a`? */
@@ -1162,18 +1240,18 @@ internal class FileExchange internal constructor(
     internal fun onSkip(c: Connection, msg: JSONObject) {
         val sha = msg.optString("sha256")
         val f = answered(sha)
-        CopyProgress.settled(c.peerId, sha)
+        // Not coming to that device at all, so it is not one the copy is waiting for.
+        CopyProgress.drop(c.peerId)
         Logger.i("peer skipped " + (if (f != null) f.name else Frames.shortSha(sha)) + ": " + msg.optString("reason"))
     }
 
     /**
-     * One peer answered an offer without a transfer. A member of a group stays servable, since the
-     * other peers fetch the group at their own pace; a single file is withdrawn.
+     * One peer answered an offer: it had the file, has it now, or will not take it. The file stays
+     * servable, since the other peers fetch at their own pace and may still ask for it.
      */
     private fun answered(sha: String): Files.Ref? {
-        val grouped = synchronized(offered) { outGroups.containsKey(sha) }
-        val f: Files.Ref? = synchronized(offered) { if (grouped) offered[sha] else offered.remove(sha) }
-        if (grouped && f != null) retire(f)
+        val f: Files.Ref? = synchronized(offered) { offered[sha] }
+        if (f != null) retire(f)
         return f
     }
 
@@ -1346,9 +1424,15 @@ internal class FileExchange internal constructor(
          */
         private const val RELAY_CHUNK_WAIT_MS = 60_000L
 
-        /** File-size limit for one session: LAN peers get the larger one. */
+        /**
+         * The file limit on one link: the smaller of what this device and the peer each keep for
+         * that kind of link. Both ends compute the same number, so a sender only offers what the
+         * receiver will take.
+         */
         internal fun limitFor(cfg: Config, c: Connection): Long {
-            return if (c.lanPeer) cfg.maxFileBytesLocal else cfg.maxFileBytes
+            val own = if (c.lanPeer) cfg.maxFileBytesLocal else cfg.maxFileBytes
+            val theirs = if (c.lanPeer) c.peerMaxFileLocal else c.peerMaxFile
+            return if (theirs > 0) Math.min(own, theirs) else own
         }
 
         internal fun rangesOf(a: JSONArray?, n: Int): List<IntArray> {
