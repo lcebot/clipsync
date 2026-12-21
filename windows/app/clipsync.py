@@ -119,6 +119,10 @@ RELAY_START_TIMEOUT_S = 15
 # matters is the one the *opener* picks, which on a link between a PC and a phone is usually the phone.
 DATA_STREAMS = 8
 HEARTBEAT_INTERVAL = 30    # seconds between PINGs, matching Android's PING_WIFI_MS
+# How long the link that holds a peer has to answer a PING before a newer link to that peer takes its
+# place, matching Android's PROBE_MS. Several round trips on a slow mobile link, and short enough
+# that a peer coming back from another network is not kept waiting.
+PROBE_TIMEOUT_S = 2
 # Concurrent inbound connections. Every phone fetching a file opens up to 16 data connections beside
 # its control link, and the PC is the device several of them fetch from at once, so this sits well
 # above what three phones at 16 each need. It only has to stop a flood of sockets, and a worker
@@ -1281,6 +1285,10 @@ class SyncState:
     #      with the larger session closes the connection it opened;
     #   3. if both were opened by the *same* node, two names for one machine, keep the older.
     #
+    # The rules choose between two working links, so an established link they favour has to prove it is
+    # one: it keeps the peer only if it answers a PING. A peer that changed network leaves behind a
+    # link that looks open from here and that rules 2 and 3 can both favour.
+    #
     # Rule 2's asymmetry is essential: if both sides closed, the pair would disconnect entirely.
     # Rule 3 is not an afterthought: several names for one host is a supported configuration, and
     # without it the rule set is undefined for the case it creates.
@@ -1321,26 +1329,71 @@ class SyncState:
             # HELLO requires one, and without it none of the rules above can be applied: an
             # anonymous peer cannot be recognised as a duplicate, or as this PC.
             return "no session"
-        with self.lock:
-            # A peer that has just completed a handshake is awake, whatever it said last time it
-            # left. Dropped here and not on the BYE, so it also covers the peer coming back on a
-            # link some *other* thread dialled.
-            self.idle_peers.discard(ch.session)
-            other = self.by_peer.get(ch.session)
-            if other is None or other is ch:
-                self.clients.add(ch)
-                self.by_peer[ch.session] = ch
-                return None
-            if self._duplicate_loser(other, ch) is ch:
+        dead = None                        # a link that did not answer, see _answers
+        while True:
+            with self.lock:
+                # A peer that has just completed a handshake is awake, whatever it said last time it
+                # left. Dropped here and not on the BYE, so it also covers the peer coming back on a
+                # link some *other* thread dialled.
+                self.idle_peers.discard(ch.session)
+                other = self.by_peer.get(ch.session)
+                if other is None or other is ch:
+                    self.clients.add(ch)
+                    self.by_peer[ch.session] = ch
+                    return None
+                if dead is other or self._duplicate_loser(other, ch) is other:
+                    self.clients.discard(other)
+                    self.clients.add(ch)
+                    self.by_peer[ch.session] = ch
+                    other.superseded = True
+                    break
+            # Outside the lock, because the answer arrives through a thread that needs it.
+            if self._answers(other):
                 return "duplicate"
-            self.clients.discard(other)
-            self.clients.add(ch)
-            self.by_peer[ch.session] = ch
+            # Round again rather than straight in: the peer may have been released, or taken by a
+            # third link, during the wait.
+            dead = other
+        if dead is other:
+            log.info("the %s link to %s [%s] does not answer, replacing it",
+                     "outbound" if other.initiator else "inbound", other.device, short_id(other.session))
+            # No goodbye: nobody is there to read it, and a send can block on a link that is gone.
+            try:
+                other.sock.close()
+            except OSError:
+                pass
+            return None
         log.info("two links to %s [%s], closing the %s one", other.device,
                  short_id(other.session), "outbound" if other.initiator else "inbound")
-        other.superseded = True
         other.bye("duplicate")
         return None
+
+    def _answers(self, ch: "SecureChannel") -> bool:
+        """
+        Does the peer at the other end of this registered link answer a PING in time?
+
+        Only a PONG counts. Any other frame may be the last one the peer sent before it left, a BYE
+        above all.
+        """
+        before = ch.pongs
+
+        def ping():
+            try:
+                ch.send_json(T_PING, {"t1": int(time.time() * 1000)})
+            except Exception:
+                pass                       # no PONG will come, which is the answer
+
+        # On its own thread, because a send blocks once a dead link's buffer is full, or behind
+        # another thread that is already blocked in one.
+        threading.Thread(target=ping, daemon=True, name="clipsync-probe").start()
+        until = time.monotonic() + PROBE_TIMEOUT_S
+        while time.monotonic() < until:
+            if ch.pongs != before:
+                return True
+            with self.lock:
+                if self.by_peer.get(ch.session) is not ch:
+                    return False           # its own thread found it gone first
+            time.sleep(0.02)
+        return False
 
     def note_link(self, ch: "SecureChannel"):
         """A control link's HELLO is in, its id matching its handshake: put the device on the trust
@@ -3255,6 +3308,7 @@ def serve(ch: SecureChannel, cfg: Cfg, state: SyncState):
         elif typ == T_PEERS:
             on_peers(ch, json.loads(payload.decode("utf-8")), state)
         elif typ == T_PONG:
+            ch.pongs += 1
             t4 = int(time.time() * 1000)
             pong = json.loads(payload.decode("utf-8")) if payload else {}
             t1, t2, t3 = pong.get("t1", 0), pong.get("t2", 0), pong.get("t3", 0)

@@ -221,6 +221,11 @@ internal class PeerRegistry(
      * All three dedup rules in [duplicateLoser] apply, because the device accepts as well as
      * dials: rule 3 covers two links this device opened, and the other two need the peer to have
      * opened one of them.
+     *
+     * The rules choose between two working links, so an established link they favour has to prove it
+     * is one: it keeps the peer only if it answers a PING. A peer that changed network leaves behind
+     * a link that looks open from here and that rules 2 and 3 can both favour. Asking can take
+     * [Link.PROBE_MS], which is why this must be called on the thread that owns `l`.
      */
     fun register(l: Link): Link? {
         // never null: the HELLO check refuses a peer with no session
@@ -238,6 +243,18 @@ internal class PeerRegistry(
                 continue                               // someone got there first; re-read and re-decide
             }
             if (duplicateLoser(other, l) === l) {
+                if (!other.answers()) {
+                    // Closed while it was being asked, so the branch above is the one that applies.
+                    if (!other.isOpen()) continue
+                    if (!byPeer.replace(session, other, l)) continue
+                    Logger.i("the link to " + other.target + " [" + Node.shortId(session) +
+                            "] does not answer: replacing it")
+                    other.ended(Link.End.SUPERSEDED)
+                    // No goodbye: nobody is there to read it, and a send can block on a link that is
+                    // gone.
+                    other.close()
+                    return null
+                }
                 Logger.i(l.target + " is " + other.target + " by another name [" + Node.shortId(session) +
                         "]: closing the new link")
                 l.bye("duplicate")

@@ -427,6 +427,8 @@ class SecureChannel:
         # because phones jump when NTP corrects them; PING/PONG is already a round trip on a timer,
         # so carrying the four timestamps on it makes this nearly free.
         self.clock_offset = 0
+        # PONGs received, which is how SyncState._answers sees the peer reply to its PING.
+        self.pongs = 0
         self.send_lock = threading.Lock()
         self.rx_ctr = 0
         self.tx_ctr = 0

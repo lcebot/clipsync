@@ -2,6 +2,7 @@ package io.github.lcebot.clipsync
 
 import android.content.Context
 import android.net.Network
+import android.os.SystemClock
 
 /**
  * One session with one peer, from the moment a socket is opened to the moment it is torn down.
@@ -224,6 +225,45 @@ internal class Link private constructor(
         }
     }
 
+    /** PONGs received, which is how [answers] sees the peer reply to its PING. */
+    private val pongs = java.util.concurrent.atomic.AtomicInteger()
+
+    /** The peer answered a PING. */
+    internal fun ponged() {
+        pongs.incrementAndGet()
+    }
+
+    /**
+     * Does the peer at the other end of this link answer a PING within [PROBE_MS]?
+     *
+     * Only a PONG counts. Any other frame may be the last one the peer sent before it left, a BYE
+     * above all. Called from another link's thread, never this one's, whose read loop is what
+     * receives the answer.
+     */
+    internal fun answers(): Boolean {
+        val before = pongs.get()
+        // On its own thread, because a send blocks once a dead link's buffer is full, or behind
+        // another thread that is already blocked in one.
+        Thread({
+            try {
+                ping()
+            } catch (ignored: Exception) {
+                // no PONG will come, which is the answer
+            }
+        }, "clipsync-probe").start()
+        val until = SystemClock.elapsedRealtime() + PROBE_MS
+        while (this.open && SystemClock.elapsedRealtime() < until) {
+            if (pongs.get() != before) return true
+            try {
+                Thread.sleep(PROBE_POLL_MS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return true        // no verdict, so the established link stays
+            }
+        }
+        return false
+    }
+
     /**
      * Send the current local clip if this link has not already delivered it.
      *
@@ -364,6 +404,14 @@ internal class Link private constructor(
         }
 
         private const val BURST_CAP_MS = 120_000L
+
+        /**
+         * How long the link that holds a peer has to answer a PING before a newer link to that peer
+         * takes its place, matching PROBE_TIMEOUT_S on Windows. Several round trips on a slow mobile
+         * link, and short enough that a peer coming back from another network is not kept waiting.
+         */
+        internal const val PROBE_MS = 2_000L
+        private const val PROBE_POLL_MS = 20L
 
         // Int, because Connection.setSoTimeout takes one.
         private const val BURST_BUSY_MS = 10_000

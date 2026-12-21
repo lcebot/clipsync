@@ -567,6 +567,7 @@ class SyncService : Service() {
             Connection.T_KEYS -> keys.onKeys(l, Frames.json(f))
             Connection.T_PING -> Frames.pong(c, Frames.json(f))
             Connection.T_PONG -> {
+                l.ponged()
                 val t4 = System.currentTimeMillis()
                 val pong = Frames.json(f)
                 val t1 = pong.optLong("t1", 0)
