@@ -13,7 +13,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.SystemClock
-import android.os.UserHandle
 import android.os.UserManager
 import android.util.Log
 import java.io.FileInputStream
@@ -208,7 +207,7 @@ internal object Common {
                     -1
                 }
             }
-            if (ourUid >= 0) uid >= 0 && UserHandle.getAppId(uid) == UserHandle.getAppId(ourUid)
+            if (ourUid >= 0) uid >= 0 && uid % PER_USER_RANGE == ourUid % PER_USER_RANGE
             else pidArg is Int && isOurPid(pidArg)          // fallback: /proc/pid/cmdline
         } catch (t: Throwable) {
             false
