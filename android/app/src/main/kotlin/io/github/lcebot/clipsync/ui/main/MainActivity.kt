@@ -51,14 +51,14 @@ class MainActivity : ComponentActivity() {
     private var decided = false
 
     /**
-     * Whatever happened on the welcome screen, the key may have changed, because pairing runs
-     * there; so this is a refresh, not a dispatch on the result. Registered as a field because
-     * registration must happen before the activity is started.
+     * Pairing runs on the welcome screen too, and its answer says whether it changed the key. Without
+     * a new key there is nothing to do: the form may hold edits not applied yet, and the view model
+     * follows a key the service rotated by itself. Registered as a field because registration must
+     * happen before the activity is started.
      */
     private val welcome = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         decided = true
         if (r.data?.getBooleanExtra(WelcomeActivity.EXTRA_KEY_CHANGED, false) == true) vm.onKeyChanged()
-        else vm.reloadSettings()
     }
 
     /**

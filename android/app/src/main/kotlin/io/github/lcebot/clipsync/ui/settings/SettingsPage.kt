@@ -4,7 +4,12 @@ package io.github.lcebot.clipsync.ui.settings
 
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -19,8 +24,10 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.OutputTransformation
@@ -63,12 +70,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -109,6 +118,8 @@ import io.github.lcebot.clipsync.ui.common.SliderGrabHaptics
 import io.github.lcebot.clipsync.ui.common.SwitchRow
 import io.github.lcebot.clipsync.ui.common.TonedAlertDialog
 import io.github.lcebot.clipsync.ui.common.WARNING_ICON
+import io.github.lcebot.clipsync.ui.common.lastNonNull
+import io.github.lcebot.clipsync.ui.common.readableWidth
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.segmentColors
 import io.github.lcebot.clipsync.ui.common.segmentShape
@@ -123,6 +134,8 @@ import kotlinx.coroutines.flow.drop
  * keeps it from syncing comes right under the switch, as notices with their fix, and the sections
  * follow in the order a setup goes: bringing devices in, how this device is reached and trusted, how
  * it finds the others, what it moves and where it keeps it.
+ *
+ * Everything that shows a problem is marked for [finder], so an action refused over one can lead there.
  */
 @Composable
 internal fun SettingsPage(
@@ -140,6 +153,7 @@ internal fun SettingsPage(
     onPair: () -> Unit,
     onSetup: () -> Unit,
     keyboardAway: KeyboardAway,
+    finder: ProblemFinder,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHaptics()
@@ -162,7 +176,8 @@ internal fun SettingsPage(
             .pointerInput(keyboardAway) { detectTapGestures { keyboardAway.putAway() } }
             .verticalScroll(scroll)
             .padding(contentPadding)
-            .padding(start = PAGE_SIDE, end = PAGE_SIDE, top = PAGE_TOP),
+            .padding(start = PAGE_SIDE, end = PAGE_SIDE, top = PAGE_TOP)
+            .readableWidth(),
     ) {
         ServiceSwitch(on = serviceOn, busy = serviceBusy, onChange = onService)
         Spacer(Modifier.height(SECTION_TOP))
@@ -199,13 +214,14 @@ internal fun SettingsPage(
         // The service's own settings, under the switch's name: how this device is reached and
         // trusted, its port, then the key and how it changes.
         Section(title = stringResource(R.string.section_sync_service)) {
-            row { NumberRow(it, R.string.setting_port, settings.port, validation.port ?: problem.on("port")) }
+            row { NumberRow(it, R.string.setting_port, settings.port, validation.port ?: problem.on("port"), finder) }
             row {
-                FieldBlock(it, R.string.setting_key) { name ->
+                val error = validation.psk ?: problem.on("psk")
+                FieldBlock(it, R.string.setting_key, Modifier.problemSpot(finder, present = error != null)) { name ->
                     PskField(
                         state = settings.psk,
                         name = name,
-                        error = validation.psk ?: problem.on("psk"),
+                        problem = error?.let { e -> problemText(e) },
                         onGenerate = {
                             // Replacing a usable key cuts off every other device at once; a mis-tap
                             // that costs re-pairing the household is asked about first.
@@ -270,6 +286,7 @@ internal fun SettingsPage(
                         state = settings.peers,
                         problems = validation.peers,
                         keyboardAway = keyboardAway,
+                        finder = finder,
                         firstRowOverride = problem.on("peers") ?: problem.on("discovery"),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -284,6 +301,7 @@ internal fun SettingsPage(
                         state = settings.ownAddresses,
                         problems = validation.ownAddresses,
                         keyboardAway = keyboardAway,
+                        finder = finder,
                         firstRowOverride = problem.on("own_addresses"),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -296,17 +314,19 @@ internal fun SettingsPage(
                 text = stringResource(R.string.paths_none),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, top = SECTION_GAP),
+                modifier = Modifier
+                    .problemSpot(finder, present = validation.noPath)
+                    .padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, top = SECTION_GAP),
             )
         }
 
         Section(title = stringResource(R.string.section_limits)) {
-            row { NumberRow(it, R.string.setting_text_kb, settings.textKb, validation.textKb ?: problem.on("max_bytes")) }
-            row { NumberRow(it, R.string.setting_file_mb, settings.fileMb, validation.fileMb ?: problem.on("max_file_bytes")) }
+            row { NumberRow(it, R.string.setting_text_kb, settings.textKb, validation.textKb ?: problem.on("max_bytes"), finder) }
+            row { NumberRow(it, R.string.setting_file_mb, settings.fileMb, validation.fileMb ?: problem.on("max_file_bytes"), finder) }
             row {
                 NumberRow(
                     it, R.string.setting_file_mb_local, settings.fileMbLocal,
-                    validation.fileMbLocal ?: problem.on("max_file_bytes_local"),
+                    validation.fileMbLocal ?: problem.on("max_file_bytes_local"), finder,
                 )
             }
             row { shape ->
@@ -333,25 +353,22 @@ internal fun SettingsPage(
 
         Section(title = stringResource(R.string.section_files)) {
             row {
-                FieldBlock(it, R.string.setting_path) { name ->
-                    PathField(
-                        state = settings.path,
-                        name = name,
-                        error = validation.path ?: problem.on("files_dir"),
-                    )
+                val error = validation.path ?: problem.on("files_dir")
+                FieldBlock(it, R.string.setting_path, Modifier.problemSpot(finder, present = error != null)) { name ->
+                    PathField(state = settings.path, name = name, error = error)
                 }
             }
             row {
                 NumberRow(
                     it, R.string.setting_keep_hours, settings.keepHours,
-                    validation.keepHours ?: problem.on("keep_hours"),
+                    validation.keepHours ?: problem.on("keep_hours"), finder,
                     supporting = R.string.setting_keep_hours_help, placeholder = R.string.keep_hours_none,
                 )
             }
             row {
                 NumberRow(
                     it, R.string.setting_keep_mb, settings.keepMb,
-                    validation.keepMb ?: problem.on("keep_max_mb"),
+                    validation.keepMb ?: problem.on("keep_max_mb"), finder,
                     supporting = R.string.setting_keep_mb_help, placeholder = R.string.keep_mb_none,
                 )
             }
@@ -435,12 +452,16 @@ private fun NoticeLook.color(): Color = when (this) {
 /**
  * What keeps syncing from working as set up, with the way to fix it where the app can help. The
  * icon and the fix share one colour, so the fix reads as part of what it fixes; the icon and the
- * text crossfade as the state changes, and the row resizes with them.
+ * text crossfade as the state changes, the fix folds away toward the end when the new state has none,
+ * and the row resizes with them.
  */
 @Composable
 private fun NoticeRow(title: String, detail: String, look: NoticeLook, action: Int?, onAction: () -> Unit) {
     val haptics = rememberHaptics()
-    val tint by animateColorAsState(look.color(), MaterialTheme.motionScheme.fastEffectsSpec(), label = "notice-tint")
+    val motion = MaterialTheme.motionScheme
+    val tint by animateColorAsState(look.color(), motion.fastEffectsSpec(), label = "notice-tint")
+    // Leaving, the button keeps its label.
+    val shownAction = lastNonNull(action)
     SegmentedListItem(
         shapes = ListItemDefaults.shapes(shape = segmentShape(0, 1)),
         colors = segmentColors(),
@@ -451,13 +472,20 @@ private fun NoticeRow(title: String, detail: String, look: NoticeLook, action: I
                 Icon(painterResource(shown.icon), contentDescription = null, tint = tint, modifier = Modifier.size(shown.iconSize))
             }
         },
-        trailingContent = if (action == null) null else {
-            {
-                TextButton(
-                    onClick = { haptics.tap(); onAction() },
-                    colors = ButtonDefaults.textButtonColors(contentColor = tint),
-                    shapes = ButtonDefaults.shapes(),
-                ) { Text(stringResource(action)) }
+        trailingContent = {
+            // On the pace the detail beside it crossfades at, which takes the room the button gives up.
+            AnimatedVisibility(
+                visible = action != null,
+                enter = fadeIn(motion.fastEffectsSpec()) + expandHorizontally(motion.fastSpatialSpec()),
+                exit = fadeOut(motion.fastEffectsSpec()) + shrinkHorizontally(motion.fastSpatialSpec()),
+            ) {
+                if (shownAction != null) {
+                    TextButton(
+                        onClick = { haptics.tap(); onAction() },
+                        colors = ButtonDefaults.textButtonColors(contentColor = tint),
+                        shapes = ButtonDefaults.shapes(),
+                    ) { Text(stringResource(shownAction)) }
+                }
             }
         },
         supportingContent = {
@@ -472,7 +500,9 @@ private fun NoticeRow(title: String, detail: String, look: NoticeLook, action: I
  * The service's own switch, above everything it governs, the way the system's settings put a main
  * switch at the top of a page. It fills with the primary container while the service runs, so the
  * state reads from across the room. A flip in flight takes no second flip; the switch already
- * stands where it was sent and the chip follows the service.
+ * stands where it was sent and the chip follows the service. It keeps its enabled colours meanwhile:
+ * the switch changes to its disabled ones in one frame and back in another, which on a wait this
+ * short is a flash. Screen readers do hear it is disabled.
  */
 @Composable
 private fun ServiceSwitch(on: Boolean, busy: Boolean, onChange: (Boolean) -> Unit) {
@@ -486,7 +516,7 @@ private fun ServiceSwitch(on: Boolean, busy: Boolean, onChange: (Boolean) -> Uni
         colors = ListItemDefaults.segmentedColors(containerColor = container),
         contentPadding = ROW_PADDING,
         verticalAlignment = Alignment.CenterVertically,
-        trailingContent = { Switch(checked = on, onCheckedChange = null, enabled = !busy) },
+        trailingContent = { Switch(checked = on, onCheckedChange = null) },
         modifier = Modifier.semantics {
             role = Role.Switch
             toggleableState = ToggleableState(on)
@@ -549,17 +579,21 @@ private fun NumberRow(
     @StringRes title: Int,
     state: TextFieldState,
     error: ConfigProblem?,
+    finder: ProblemFinder,
     @StringRes supporting: Int? = null,
     @StringRes placeholder: Int? = null,
 ) {
     val name = stringResource(title)
     val note = error?.let { problemText(it) to MaterialTheme.colorScheme.error }
         ?: supporting?.let { stringResource(it) to Color.Unspecified }
+    val style = MaterialTheme.typography.bodyLarge.withTabularFigures().copy(textAlign = TextAlign.End)
+    val valueWidth = with(LocalDensity.current) { style.fontSize.toDp() } * NUMBER_FIELD_EMS
     SegmentedListItem(
         shapes = ListItemDefaults.shapes(shape = shape),
         colors = segmentColors(),
         contentPadding = NUMBER_ROW_PADDING,
         verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.problemSpot(finder, present = error != null),
         // The slot stays even when empty, so the row is always laid out as one with a supporting line,
         // and the line folds in and out within the row rather than the row jumping to make room for it.
         supportingContent = { Reveal(note) { (text, color) -> Text(text, color = color) } },
@@ -568,14 +602,17 @@ private fun NumberRow(
                 state = state,
                 isError = error != null,
                 lineLimits = TextFieldLineLimits.SingleLine,
-                textStyle = MaterialTheme.typography.bodyLarge.withTabularFigures().copy(textAlign = TextAlign.End),
+                textStyle = style,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false, imeAction = ImeAction.Next),
-                contentPadding = OutlinedTextFieldDefaults.contentPaddingWithoutLabel(top = NUMBER_FIELD_INSET, bottom = NUMBER_FIELD_INSET),
+                contentPadding = OutlinedTextFieldDefaults.contentPaddingWithoutLabel(
+                    start = NUMBER_FIELD_SIDE, top = NUMBER_FIELD_INSET, end = NUMBER_FIELD_SIDE, bottom = NUMBER_FIELD_INSET,
+                ),
                 placeholder = placeholder?.let { id ->
                     { Text(stringResource(id), textAlign = TextAlign.End, maxLines = 1, modifier = Modifier.fillMaxWidth()) }
                 },
                 modifier = Modifier
-                    .size(NUMBER_FIELD_WIDTH, NUMBER_FIELD_HEIGHT)
+                    .width(valueWidth + NUMBER_FIELD_SIDE * 2)
+                    .heightIn(min = NUMBER_FIELD_HEIGHT)
                     .semantics { contentDescription = name },
             )
         },
@@ -605,9 +642,14 @@ private fun HeaderRow(shape: Shape, title: String, supporting: String) {
  * has the whole width to wrap in rather than scrolling out of sight.
  */
 @Composable
-private fun FieldBlock(shape: Shape, @StringRes title: Int, field: @Composable (name: String) -> Unit) {
+private fun FieldBlock(
+    shape: Shape,
+    @StringRes title: Int,
+    modifier: Modifier = Modifier,
+    field: @Composable (name: String) -> Unit,
+) {
     val name = stringResource(title)
-    ContentRow(shape = shape) {
+    ContentRow(shape = shape, modifier = modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(CONTROL_GAP), modifier = Modifier.fillMaxWidth()) {
             Text(name)
             field(name)
@@ -640,38 +682,44 @@ private fun PathField(state: TextFieldState, name: String, error: ConfigProblem?
  * copied out to another device's settings, which is a thing people do with it.
  */
 @Composable
-private fun PskField(state: TextFieldState, name: String, error: ConfigProblem?, onGenerate: () -> Unit) {
+private fun PskField(state: TextFieldState, name: String, problem: String?, onGenerate: () -> Unit) {
     val haptics = rememberHaptics()
     var shown by rememberSaveable { mutableStateOf(false) }
-    OutlinedTextField(
-        state = state,
-        isError = error != null,
-        supportingText = error?.let { e -> { Text(problemText(e)) } },
-        outputTransformation = if (shown) null else MaskAll,
-        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Next),
-        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
-        inputTransformation = NoLineBreaks,
-        // Both of the key's own actions live in the field, where the key is: a fresh random key,
-        // and showing or hiding it.
-        trailingIcon = {
-            Row {
-                IconButton(onClick = { haptics.tap(); onGenerate() }, shapes = IconButtonDefaults.shapes()) {
-                    Icon(painterResource(R.drawable.ic_dice), stringResource(R.string.psk_generate), Modifier.size(DICE_ICON))
+    Column {
+        OutlinedTextField(
+            state = state,
+            isError = problem != null,
+            outputTransformation = if (shown) null else MaskAll,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Next),
+            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
+            inputTransformation = NoLineBreaks,
+            // Both of the key's own actions live in the field, where the key is: a fresh random key,
+            // and showing or hiding it.
+            trailingIcon = {
+                Row {
+                    IconButton(onClick = { haptics.tap(); onGenerate() }, shapes = IconButtonDefaults.shapes()) {
+                        Icon(painterResource(R.drawable.ic_dice), stringResource(R.string.psk_generate), Modifier.size(DICE_ICON))
+                    }
+                    IconButton(onClick = { haptics.toggle(!shown); shown = !shown }, shapes = IconButtonDefaults.shapes()) {
+                        Icon(
+                            painterResource(if (shown) R.drawable.ic_visibility_off else R.drawable.ic_visibility),
+                            contentDescription = stringResource(if (shown) R.string.psk_hide else R.string.psk_show),
+                            modifier = Modifier.size(if (shown) HIDE_ICON else SHOW_ICON),
+                        )
+                    }
                 }
-                IconButton(onClick = { haptics.toggle(!shown); shown = !shown }, shapes = IconButtonDefaults.shapes()) {
-                    Icon(
-                        painterResource(if (shown) R.drawable.ic_visibility_off else R.drawable.ic_visibility),
-                        contentDescription = stringResource(if (shown) R.string.psk_hide else R.string.psk_show),
-                        modifier = Modifier.size(if (shown) HIDE_ICON else SHOW_ICON),
-                    )
-                }
-            }
-        },
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics { contentDescription = name },
-    )
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics {
+                    contentDescription = name
+                    // The error stands outside the field, which a screen reader reads by itself.
+                    if (problem != null) error(problem)
+                },
+        )
+        FieldError(problem)
+    }
 }
 
 /** Every character drawn as a dot, one for one, so the cursor and selection still map onto the key. */
@@ -685,12 +733,14 @@ private object MaskAll : OutputTransformation {
  * The number field, sized so its row stays as low as a two-line row. The 56dp of a standard text
  * field, inside a row's 12dp padding, makes an 80dp row for one short value, taller than any other
  * row on the page. At 48dp with 12dp inside, the value keeps its 24dp line, and the row keeps 8dp
- * above and below, which comes to 64dp. The width holds the longest value a number row takes, seven
- * digits, at body size.
+ * above and below, which comes to 64dp. Under a larger font the field grows with the line. The width
+ * holds the longest value a number row takes, seven digits, and is counted in ems so that it does at
+ * every font size: a fixed one, since a field as wide as its value would push the name about.
  */
-private val NUMBER_FIELD_WIDTH = 112.dp
+private const val NUMBER_FIELD_EMS = 5
 private val NUMBER_FIELD_HEIGHT = 48.dp
 private val NUMBER_FIELD_INSET = 12.dp
+private val NUMBER_FIELD_SIDE = 16.dp
 private val NUMBER_ROW_PADDING = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
 
 private val SETTING_ICON_SIZE = 40.dp

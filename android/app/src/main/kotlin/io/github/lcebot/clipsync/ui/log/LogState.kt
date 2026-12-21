@@ -1,7 +1,10 @@
 package io.github.lcebot.clipsync.ui.log
 
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import io.github.lcebot.clipsync.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -17,6 +20,15 @@ class LogState {
     private val cursor = Logger.Cursor()
     val lines = mutableStateListOf<String>()
 
+    /** The lines the log held before it was last emptied, for the page to fade out; none while it has any. */
+    var emptied by mutableStateOf(emptyList<String>())
+        private set
+
+    /** Whether the log has been read and holds nothing, as against not having been read yet. */
+    val empty: Boolean get() = pulled && lines.isEmpty()
+
+    private var pulled by mutableStateOf(false)
+
     /**
      * Catches up with the buffer: usually an append, a full replace when the buffer has been rebuilt
      * or has dropped more than this reader can bridge.
@@ -24,10 +36,13 @@ class LogState {
      * @return whether anything changed
      */
     fun pull(): Boolean {
+        pulled = true
         val tail = Logger.read(cursor)
         if (tail.isEmpty()) return false
+        val before = lines.toList()
         if (tail.replace) lines.clear()
         lines.addAll(tail.lines)
+        emptied = if (lines.isEmpty()) before.ifEmpty { emptied } else emptyList()
         return true
     }
 

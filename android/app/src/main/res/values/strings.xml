@@ -128,6 +128,7 @@
     <!-- log page actions, icon buttons named for screen readers and tooltips -->
     <string name="log_copy">Copy</string>
     <string name="log_clear">Clear</string>
+    <string name="log_empty">No log entries</string>
 
     <!-- Status chip in the app bar. Five states, distinct because the answer to "what do I do now"
          differs for each: Stopped needs the switch, No network needs the network fixed, Idle needs
@@ -179,8 +180,9 @@
     <string name="field_via">Via</string>
     <string name="field_reason">Reason</string>
     <!-- The label for the whole card's click action, so a screen reader can say what pressing would
-         do. The "Tap a card to copy" line above is a separate node and is never read while a card
-         has focus, which left these announcing as "double tap to activate" and nothing more. -->
+         do. The sheet's own hint (status_copy_hint) is a separate node and is not read while a card
+         has focus, so without this label a card would announce as "double tap to activate" and
+         nothing more. -->
     <string name="card_copy">Copy device details</string>
 
     <!-- pairing: handing the key to a second device over the LAN instead of typing 64 hex

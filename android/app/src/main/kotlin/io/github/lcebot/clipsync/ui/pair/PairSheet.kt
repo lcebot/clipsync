@@ -92,6 +92,7 @@ import io.github.lcebot.clipsync.ui.common.rememberSheetCloser
 import io.github.lcebot.clipsync.ui.common.segmentColors
 import io.github.lcebot.clipsync.ui.common.segmentShape
 import io.github.lcebot.clipsync.ui.common.showLatest
+import io.github.lcebot.clipsync.ui.theme.withTabularFigures
 import kotlinx.coroutines.delay
 
 /**
@@ -279,12 +280,14 @@ private fun PairContent(
             )
         }
 
+        // Kept once the window has closed, for the code and the countdown to show on their way out:
+        // the code would otherwise turn back into the placeholder.
+        val offered = lastNonNull(ui as? PairUi.Offering)
         Reveal(visible = ui is PairUi.Opening || ui is PairUi.Offering) {
-            // The code stays on its way out rather than turning back into the placeholder.
-            Code(lastNonNull(ui as? PairUi.Offering))
+            Code(offered)
         }
 
-        Reveal(value = progressText(ui)) { shown ->
+        Reveal(value = progressLabel(ui)) { shown ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, top = SECTION_GAP),
@@ -297,10 +300,16 @@ private fun PairContent(
                     alignment = Alignment.CenterStart,
                     label = "pair-progress",
                     modifier = Modifier.padding(start = CONTROL_GAP).weight(1f),
-                ) { text ->
+                ) { label ->
+                    // The seconds are read in here and not part of what the label fades on, so each
+                    // one changes only its digits, which keep one width between them.
                     Text(
-                        text = text,
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = if (label == R.string.pair_waiting_for && offered != null) {
+                            stringResource(label, secondsLeft(offered.closesAt))
+                        } else {
+                            stringResource(label)
+                        },
+                        style = MaterialTheme.typography.bodyMedium.withTabularFigures(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -490,12 +499,11 @@ private fun body(ui: PairUi): String = when (ui) {
 }
 
 /** The one line beside the loading indicator, or null when nothing is being waited on. */
-@Composable
-private fun progressText(ui: PairUi): String? = when (ui) {
-    is PairUi.Opening -> stringResource(R.string.pair_opening)
-    is PairUi.Offering -> stringResource(R.string.pair_waiting_for, secondsLeft(ui.closesAt))
-    is PairUi.Browsing -> stringResource(R.string.pair_searching)
-    is PairUi.Checking -> stringResource(if (ui.connecting) R.string.pair_connecting else R.string.pair_checking)
+private fun progressLabel(ui: PairUi): Int? = when (ui) {
+    is PairUi.Opening -> R.string.pair_opening
+    is PairUi.Offering -> R.string.pair_waiting_for
+    is PairUi.Browsing -> R.string.pair_searching
+    is PairUi.Checking -> if (ui.connecting) R.string.pair_connecting else R.string.pair_checking
     else -> null
 }
 

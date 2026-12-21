@@ -1,9 +1,36 @@
 package io.github.lcebot.clipsync.ui.settings
 
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import io.github.lcebot.clipsync.ConfigProblem
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.ui.common.Reveal
+
+/**
+ * What is wrong with the text field above, folding open under it and closed again. The field's own
+ * supporting slot would either add its line in one frame or hold it open while nothing is wrong. The
+ * text is set as in that slot.
+ */
+@Composable
+internal fun FieldError(problem: String?) {
+    Reveal(problem) { shown ->
+        Text(
+            shown,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.padding(SUPPORTING_PADDING),
+        )
+    }
+}
+
+/** The insets of a Material text field's supporting text. */
+private val SUPPORTING_PADDING = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp)
 
 /**
  * What a field says about a refused value. The unit of a range is left out because the field's label

@@ -34,8 +34,10 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumFlexibleTopAppBar
+import androidx.compose.material3.NavigationItemIconPosition
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ShortNavigationBar
+import androidx.compose.material3.ShortNavigationBarArrangement
 import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -58,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -67,10 +70,12 @@ import io.github.lcebot.clipsync.ui.common.OUTER_CORNER
 import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
 import io.github.lcebot.clipsync.ui.common.Reveal
 import io.github.lcebot.clipsync.ui.common.fadeThrough
+import io.github.lcebot.clipsync.ui.common.readableWidth
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.rememberKeyboardAway
 import io.github.lcebot.clipsync.ui.common.showLatest
 import io.github.lcebot.clipsync.ui.log.LogPage
+import io.github.lcebot.clipsync.ui.settings.ProblemFinder
 import io.github.lcebot.clipsync.ui.settings.SettingsPage
 import io.github.lcebot.clipsync.ui.status.StatusChip
 import io.github.lcebot.clipsync.ui.status.StatusSheet
@@ -92,6 +97,9 @@ enum class Tab(val label: Int, val icon: Int) {
  *
  * The pages, the bar and the snackbars all end at the top of the soft keyboard while it is up, so
  * the field being typed in scrolls into view above the keyboard and the bar rides on it.
+ *
+ * From a medium window on, the bar's destinations gather at its centre with icon and label side by
+ * side, as Material lays them out there, and Settings with its bar keeps to a readable width.
  *
  * The pages fade through and never slide: M3 reserves lateral motion for steps in a sequence, and
  * navigation bar destinations are peers.
@@ -124,6 +132,15 @@ fun MainScreen(
     val topBar = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val keyboardAway = rememberKeyboardAway()
     val scope = rememberCoroutineScope()
+    val problems = remember(settingsScroll) { ProblemFinder(settingsScroll) }
+    val wide = LocalWindowInfo.current.containerDpSize.width >= MEDIUM_WINDOW
+
+    // The buzz says no, and the field it was refused over says why.
+    suspend fun refuse() {
+        haptics.reject()
+        keyboardAway.cancel()
+        problems.showFirst()
+    }
 
     // A newer message takes the place of the one showing rather than waiting behind it.
     LaunchedEffect(vm) {
@@ -142,7 +159,8 @@ fun MainScreen(
 
     // The Log wants every pixel, so it arrives with the bar collapsed and, with no nested scroll
     // attached below, it stays that way. Settings reopens the bar when it is at the top, since a
-    // collapsed bar over content that has not scrolled reads as broken.
+    // collapsed bar over content that has not scrolled reads as broken. Further down it stays as the
+    // Log left it, and only a bar whose collapse was cut short by the way back finishes collapsing.
     LaunchedEffect(tab) {
         val bar = topBar.state
         // The limit is only known once the bar has been measured; before that it is a sentinel, and
@@ -153,7 +171,8 @@ fun MainScreen(
         val target = when {
             tab == Tab.LOG -> bar.heightOffsetLimit
             settingsScroll.value == 0 -> 0f
-            else -> return@LaunchedEffect
+            bar.heightOffset == 0f || bar.heightOffset == bar.heightOffsetLimit -> return@LaunchedEffect
+            else -> bar.heightOffsetLimit
         }
         animate(bar.heightOffset, target, animationSpec = motion.defaultSpatialSpec()) { v, _ -> bar.heightOffset = v }
     }
@@ -175,7 +194,9 @@ fun MainScreen(
             )
         },
         bottomBar = {
-            ShortNavigationBar {
+            ShortNavigationBar(
+                arrangement = if (wide) ShortNavigationBarArrangement.Centered else ShortNavigationBarArrangement.EqualWeight,
+            ) {
                 Tab.entries.forEach { t ->
                     ShortNavigationBarItem(
                         selected = tab == t,
@@ -185,6 +206,7 @@ fun MainScreen(
                         },
                         icon = { Icon(painterResource(t.icon), contentDescription = null) },
                         label = { Text(stringResource(t.label)) },
+                        iconPosition = if (wide) NavigationItemIconPosition.Start else NavigationItemIconPosition.Top,
                     )
                 }
             }
@@ -217,7 +239,7 @@ fun MainScreen(
                                     vm.stop()
                                 } else {
                                     scope.launch {
-                                        if (vm.apply(start = true)) haptics.toggle(true) else haptics.reject()
+                                        if (vm.apply(start = true)) haptics.toggle(true) else refuse()
                                     }
                                 }
                             },
@@ -228,6 +250,7 @@ fun MainScreen(
                             onPair = onPair,
                             onSetup = onSetup,
                             keyboardAway = keyboardAway,
+                            finder = problems,
                         )
                         Tab.LOG -> LogPage(
                             state = vm.log,
@@ -253,8 +276,9 @@ fun MainScreen(
                 sides = cutout,
                 onRevert = {
                     haptics.tap()
-                    keyboardAway.putAway()
-                    vm.revert()
+                    // An address row that the revert takes away may be the one being typed in, and
+                    // leaving with the focus it would cut the keyboard's slide short.
+                    keyboardAway.putAway { vm.revert() }
                 },
                 onApply = {
                     scope.launch {
@@ -262,7 +286,7 @@ fun MainScreen(
                             haptics.confirm()
                             keyboardAway.putAway()
                         } else {
-                            haptics.reject()
+                            refuse()
                         }
                     }
                 },
@@ -317,13 +341,13 @@ private fun ApplyBar(
             shape = RoundedCornerShape(OUTER_CORNER),
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
             modifier = Modifier
-                .fillMaxWidth()
                 .padding(
                     start = PAGE_SIDE + sides.calculateStartPadding(dir),
                     end = PAGE_SIDE + sides.calculateEndPadding(dir),
                     top = BAR_MARGIN,
                     bottom = BAR_MARGIN,
-                ),
+                )
+                .readableWidth(),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -346,6 +370,9 @@ private fun ApplyBar(
         }
     }
 }
+
+/** Where Material's medium window width begins. */
+private val MEDIUM_WINDOW = 600.dp
 
 /** The bar's distance from the page above it and from the navigation bar or keyboard below. */
 private val BAR_MARGIN = 8.dp

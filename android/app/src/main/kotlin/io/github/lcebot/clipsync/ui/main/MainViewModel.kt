@@ -215,20 +215,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Pairing wrote a new key and started or reloaded the service. The form re-reads the whole file,
-     * because pairing writes more than the key.
+     * Pairing wrote a new key and started or reloaded the service. The form takes in what pairing
+     * wrote and keeps the edits not applied yet.
      */
     fun onKeyChanged() {
         service.setAutoStart(true)
         viewModelScope.launch {
             val (values, alive) = withContext(Dispatchers.IO) { readSettings() to service.isAlive() }
-            settings.load(values)
+            settings.adoptPaired(values)
             _actions.update { it.onKeyChanged(alive, now()) }
         }
-    }
-
-    fun reloadSettings() {
-        viewModelScope.launch { settings.load(withContext(Dispatchers.IO) { readSettings() }) }
     }
 
     /**
@@ -237,7 +233,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun revert() {
         settings.saveProblem = null
-        reloadSettings()
+        viewModelScope.launch { settings.load(withContext(Dispatchers.IO) { readSettings() }) }
     }
 
     /**

@@ -2,6 +2,7 @@
 
 package io.github.lcebot.clipsync.ui.log
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,6 +43,7 @@ import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.ui.common.CLEAR_ICON
 import io.github.lcebot.clipsync.ui.common.COPY_ICON
 import io.github.lcebot.clipsync.ui.common.Labeled
+import io.github.lcebot.clipsync.ui.common.fadeThrough
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -65,7 +68,8 @@ import kotlinx.coroutines.withContext
  *
  * Clear and Copy act on the whole log, so they float over it in one toolbar at the bottom, the
  * page's own, rather than beside the connection status in the app bar, which is about something
- * else. Icon only, each named in a tooltip and to screen readers.
+ * else. Icon only, each named in a tooltip and to screen readers. With no lines there is nothing for
+ * either to act on, and a copy would replace what is on the clipboard with nothing.
  */
 @Composable
 fun LogPage(
@@ -111,35 +115,55 @@ fun LogPage(
     }
 
     val layoutDirection = LocalLayoutDirection.current
-    Box(Modifier.fillMaxSize()) {
-        SelectionContainer {
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(
-                    start = contentPadding.calculateStartPadding(layoutDirection) + LOG_GUTTER,
-                    top = contentPadding.calculateTopPadding() + LOG_GUTTER,
-                    end = contentPadding.calculateEndPadding(layoutDirection) + LOG_GUTTER,
-                    bottom = contentPadding.calculateBottomPadding() + TOOLBAR_CLEARANCE,
-                ),
-                // Two entries sit further apart than two wrapped lines of one entry, so where one entry
-                // ends is visible at a glance without a timestamp hunt.
-                verticalArrangement = Arrangement.spacedBy(ENTRY_GAP),
-                modifier = Modifier
-                    .fillMaxSize()
-                    // The pane recedes behind its text: one step below the navigation bar's container.
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow),
-            ) {
-                items(count = state.lines.size) { i ->
-                    // 12 sp and a stated monospace family rather than a type-scale role: a log wants
-                    // density and aligned columns, a role would bring its own family and tracking, and
-                    // 12 sp is the floor below which the text stops being legible to those who need it.
-                    // sp, so it still follows the system font size. Wrapped lines of one entry sit at
-                    // close to single spacing; the gap between entries comes from the list.
+    val textPadding = PaddingValues(
+        start = contentPadding.calculateStartPadding(layoutDirection) + LOG_GUTTER,
+        top = contentPadding.calculateTopPadding() + LOG_GUTTER,
+        end = contentPadding.calculateEndPadding(layoutDirection) + LOG_GUTTER,
+        bottom = contentPadding.calculateBottomPadding() + TOOLBAR_CLEARANCE,
+    )
+    val motion = MaterialTheme.motionScheme
+    // The pane recedes behind its text: one step below the navigation bar's container. It is the
+    // page's own rather than the list's, so it stays while the list and the label trade places.
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+        AnimatedContent(
+            targetState = state.empty,
+            transitionSpec = { fadeThrough(motion) },
+            label = "log",
+        ) { empty ->
+            if (empty) {
+                Box(Modifier.fillMaxSize().padding(textPadding), contentAlignment = Alignment.Center) {
                     Text(
-                        text = state.lines[i],
-                        style = LogLine,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        stringResource(R.string.log_empty),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            } else {
+                SelectionContainer {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = textPadding,
+                        // Two entries sit further apart than two wrapped lines of one entry, so where
+                        // one entry ends is visible at a glance without a timestamp hunt.
+                        verticalArrangement = Arrangement.spacedBy(ENTRY_GAP),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        // A cleared log fades out with the lines it had.
+                        val shown = state.lines.toList().ifEmpty { state.emptied }
+                        items(count = shown.size) { i ->
+                            // 12 sp and a stated monospace family rather than a type-scale role: a log
+                            // wants density and aligned columns, a role would bring its own family and
+                            // tracking, and 12 sp is the floor below which the text stops being legible
+                            // to those who need it. sp, so it still follows the system font size.
+                            // Wrapped lines of one entry sit at close to single spacing; the gap
+                            // between entries comes from the list.
+                            Text(
+                                text = shown[i],
+                                style = LogLine,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -147,15 +171,16 @@ fun LogPage(
             expanded = true,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = contentPadding.calculateBottomPadding() + TOOLBAR_OFFSET),
+                .padding(bottom = contentPadding.calculateBottomPadding() + FloatingToolbarDefaults.ScreenOffset),
         ) {
+            val hasLines = state.lines.isNotEmpty()
             Labeled(R.string.log_clear) {
-                IconButton(onClick = onClear, shapes = IconButtonDefaults.shapes()) {
+                IconButton(onClick = onClear, enabled = hasLines, shapes = IconButtonDefaults.shapes()) {
                     Icon(painterResource(R.drawable.ic_clear), stringResource(R.string.log_clear), Modifier.size(CLEAR_ICON))
                 }
             }
             Labeled(R.string.log_copy) {
-                IconButton(onClick = onCopy, shapes = IconButtonDefaults.shapes()) {
+                IconButton(onClick = onCopy, enabled = hasLines, shapes = IconButtonDefaults.shapes()) {
                     Icon(painterResource(R.drawable.ic_copy), stringResource(R.string.log_copy), Modifier.size(COPY_ICON))
                 }
             }
@@ -181,8 +206,5 @@ private val ENTRY_GAP = 9.dp
  */
 private val LOG_GUTTER = 12.dp
 
-/** The toolbar's distance from the page's bottom, the floating toolbar's own screen offset. */
-private val TOOLBAR_OFFSET = 16.dp
-
-/** The toolbar's 64dp height and its offset, which the last line scrolls clear of. */
-private val TOOLBAR_CLEARANCE = 64.dp + TOOLBAR_OFFSET
+/** The toolbar's height and its distance from the page's bottom, which the last line scrolls clear of. */
+private val TOOLBAR_CLEARANCE = FloatingToolbarDefaults.ContainerSize + FloatingToolbarDefaults.ScreenOffset

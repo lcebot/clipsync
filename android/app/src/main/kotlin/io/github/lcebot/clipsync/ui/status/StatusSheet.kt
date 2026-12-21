@@ -2,11 +2,17 @@
 
 package io.github.lcebot.clipsync.ui.status
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -18,9 +24,13 @@ import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LookaheadScope
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -30,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import io.github.lcebot.clipsync.Node
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.Status
+import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
 import io.github.lcebot.clipsync.ui.common.LIST_TEXT_INSET
 import io.github.lcebot.clipsync.ui.common.ModalSheet
 import io.github.lcebot.clipsync.ui.common.PAGE_BOTTOM
@@ -293,23 +304,21 @@ private fun String?.orUnknown(): String = if (isNullOrEmpty()) "?" else this
 /**
  * One device: a peer that is up, or a target that is not. The whole row copies its details. Labelled
  * fields in two columns, so values line up down a group and can be compared across rows.
+ *
+ * A device that connects or drops out takes its row to another group and shows other fields there.
+ * The name and the fields cross-fade and the row springs to its new height on the specs [animateRow]
+ * moves it on, so the row changes as it travels. The list is told the new height at once, from the
+ * row's lookahead pass: the rows below then slide by the whole of the difference on that same
+ * spring, and so keep their gap to the edge of this one, while a height reaching the list frame by
+ * frame would have them trail behind it.
  */
 @Composable
 private fun DeviceRow(row: SheetRow.Device, onCopy: (String) -> Unit, modifier: Modifier, top: Dp) {
     val haptics = rememberHaptics()
     val copyLabel = stringResource(R.string.card_copy)
+    val motion = MaterialTheme.motionScheme
     val shapes = ListItemDefaults.shapes(shape = segmentShape(row.index, row.count))
     val base = modifier.fillMaxWidth().padding(top = top)
-    val supporting: (@Composable () -> Unit)? = if (row.fields.isEmpty()) null else {
-        {
-            // A field is closer to its neighbours than the fields are to the name, which is what
-            // makes them read as one block under it.
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(top = 4.dp)) {
-                row.fields.forEach { FieldRow(it) }
-            }
-        }
-    }
-    val name: @Composable () -> Unit = { Text(row.name.ifEmpty { stringResource(R.string.sheet_none) }) }
     val copy = row.copy
     if (copy == null) {
         SegmentedListItem(
@@ -317,30 +326,85 @@ private fun DeviceRow(row: SheetRow.Device, onCopy: (String) -> Unit, modifier: 
             colors = segmentColors(),
             contentPadding = ROW_PADDING,
             modifier = base,
-            supportingContent = supporting,
-            content = name,
-        )
-    } else {
-        val copyIt = {
-            // Copying is an outcome, so it gets the confirming feel rather than a press tick.
-            haptics.confirm()
-            onCopy(copy)
+        ) {
+            Text(stringResource(R.string.sheet_none))
         }
-        SegmentedListItem(
-            onClick = copyIt,
-            shapes = shapes,
-            colors = segmentColors(),
-            contentPadding = ROW_PADDING,
-            // Nothing in the row's own text says what pressing it does, so the click is named.
-            modifier = base.semantics {
-                onClick(label = copyLabel) {
-                    copyIt()
-                    true
+        return
+    }
+    val copyIt = {
+        // Copying is an outcome, so it gets the confirming feel rather than a press tick.
+        haptics.confirm()
+        onCopy(copy)
+    }
+    val settledHeight = rememberSettledHeight()
+    Box(base) {
+        LookaheadScope {
+            SegmentedListItem(
+                onClick = copyIt,
+                shapes = shapes,
+                colors = segmentColors(),
+                contentPadding = ROW_PADDING,
+                modifier = settledHeight
+                    .fillMaxWidth()
+                    .heightIn(min = DEVICE_MIN_HEIGHT)
+                    // Nothing in the row's own text says what pressing it does, so the click is named.
+                    .semantics {
+                        onClick(label = copyLabel) {
+                            copyIt()
+                            true
+                        }
+                    },
+                supportingContent = {
+                    val fade = motion.defaultEffectsSpec<Float>()
+                    AnimatedContent(
+                        targetState = row.fields,
+                        // Faded only when other fields take their place: a value that changes under
+                        // its label changes where it is.
+                        contentKey = { fields -> fields.map { it.label } },
+                        transitionSpec = { fadeIn(fade) togetherWith fadeOut(fade) using null },
+                        label = "device-fields",
+                        modifier = Modifier.padding(top = 4.dp).animateSize(motion.defaultSpatialSpec()),
+                    ) { fields ->
+                        // A field is closer to its neighbours than the fields are to the name, which
+                        // is what makes them read as one block under it.
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            fields.forEach { FieldRow(it) }
+                        }
+                    }
+                },
+            ) {
+                CrossfadeLabel(
+                    targetState = row.name,
+                    fade = motion.defaultEffectsSpec(),
+                    resize = motion.defaultSpatialSpec(),
+                    alignment = Alignment.TopStart,
+                    label = "device-name",
+                ) { name ->
+                    Text(name.ifEmpty { stringResource(R.string.sheet_none) })
                 }
-            },
-            supportingContent = supporting,
-            content = name,
-        )
+            }
+        }
+    }
+}
+
+/**
+ * The least height of a device's row, which is the list tokens' for a row of two lines. Given here
+ * because the list item otherwise picks one by counting the lines of its supporting text, where it
+ * would count fields still fading out and hold the row tall until they have gone.
+ */
+private val DEVICE_MIN_HEIGHT = 72.dp
+
+/**
+ * In a lookahead scope, reports the height that what it holds is changing to, while that is drawn at
+ * the height it has reached. The height is kept from the lookahead pass, which comes first.
+ */
+@Composable
+private fun rememberSettledHeight(): Modifier = remember {
+    var settled = 0
+    Modifier.layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        if (isLookingAhead) settled = placeable.height
+        layout(placeable.width, settled) { placeable.place(0, 0) }
     }
 }
 

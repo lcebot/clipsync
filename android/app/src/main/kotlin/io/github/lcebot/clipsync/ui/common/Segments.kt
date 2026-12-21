@@ -3,7 +3,10 @@ package io.github.lcebot.clipsync.ui.common
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ListItemDefaults
@@ -12,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Shape
@@ -40,6 +44,13 @@ internal val PAGE_TOP = 16.dp
 
 /** The space under a page's last content, clear of the gesture bar. */
 internal val PAGE_BOTTOM = 24.dp
+
+/** The widest a row gets, so its label and the control at its end still read as one line. */
+private val READABLE_WIDTH = 640.dp
+
+/** The full width up to [READABLE_WIDTH], and centred at that width in anything wider. */
+internal fun Modifier.readableWidth(): Modifier =
+    fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = READABLE_WIDTH).fillMaxWidth()
 
 /**
  * Rows of settings-like content keep their text 16dp from every edge. A row of one line is 56dp

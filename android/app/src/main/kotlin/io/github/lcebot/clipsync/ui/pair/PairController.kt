@@ -199,9 +199,8 @@ class PairController(
         set(PairUi.Offering(opened.code, opened.closesAt, emptyList()))
     }
 
-    // Parameters nullable on purpose: they are the peer's own claims, straight off the network via
-    // Java, and a non-null Kotlin parameter would turn a missing name into an exception on the
-    // provider's thread instead of a "?" on screen.
+    // Parameters nullable on purpose: they are the peer's own claims, straight off the network, so
+    // either may be missing, and a missing name is a "?" on screen.
     private val providerListener = object : PairProvider.Listener {
         override fun onPaired(name: String?, type: String?) {
             update { ui -> if (ui is PairUi.Offering) ui.copy(given = ui.given + (name ?: "?")) else ui }

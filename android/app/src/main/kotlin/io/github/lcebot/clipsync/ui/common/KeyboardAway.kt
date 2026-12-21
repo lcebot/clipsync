@@ -9,11 +9,8 @@ import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalDensity
@@ -54,10 +51,6 @@ internal class KeyboardAway(
 ) {
     private var going: Job? = null
 
-    /** Whether the keyboard is on its way down with the focus held until it is. */
-    var waiting by mutableStateOf(false)
-        private set
-
     /**
      * Hides the keyboard and lets the focus go once it is down. [then] runs as soon as the keyboard
      * is on its way, or at once with no keyboard up: a window opened then, such as a sheet or a
@@ -73,7 +66,6 @@ internal class KeyboardAway(
             return
         }
         keyboard?.hide()
-        waiting = true
         going = scope.launch {
             val _ = withTimeoutOrNull(LEAVING_TIMEOUT_MS) {
                 snapshotFlow { imeTarget.getBottom(density) }.first { it == 0 }
@@ -84,7 +76,6 @@ internal class KeyboardAway(
             }
             focus.clearFocus()
             going = null
-            waiting = false
         }
     }
 
@@ -92,7 +83,6 @@ internal class KeyboardAway(
     fun cancel() {
         going?.cancel()
         going = null
-        waiting = false
     }
 
     /**

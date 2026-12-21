@@ -148,10 +148,11 @@ private fun IntroPage(animateEntrance: Boolean, onEntered: () -> Unit, onNext: (
     ) {
         Button(
             onClick = onNext,
-            shapes = ButtonDefaults.shapes(),
-            modifier = Modifier.fillMaxWidth().heightIn(min = BIG_BUTTON),
+            shapes = ButtonDefaults.shapesFor(CHOICE_HEIGHT),
+            contentPadding = ButtonDefaults.contentPaddingFor(CHOICE_HEIGHT),
+            modifier = Modifier.fillMaxWidth().heightIn(min = CHOICE_HEIGHT),
         ) {
-            Text(stringResource(R.string.welcome_next), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.welcome_next), style = ButtonDefaults.textStyleFor(CHOICE_HEIGHT))
         }
     }
 }
@@ -169,15 +170,21 @@ private fun ChoosePage(onJoin: () -> Unit, onGenerate: () -> Unit, onManual: () 
         // Filled, then tonal, then text: the emphasis ladder IS the recommendation. Taking the key
         // from a device that has it is what almost everyone should do, making one is what the first
         // device does once, and typing 64 hex characters is what pairing exists to avoid.
-        Button(onClick = onJoin, shapes = ButtonDefaults.shapes(), modifier = Modifier.fillMaxWidth().heightIn(min = BIG_BUTTON)) {
-            Text(stringResource(R.string.first_run_join_existing), style = MaterialTheme.typography.titleMedium)
+        Button(
+            onClick = onJoin,
+            shapes = ButtonDefaults.shapesFor(CHOICE_HEIGHT),
+            contentPadding = ButtonDefaults.contentPaddingFor(CHOICE_HEIGHT),
+            modifier = Modifier.fillMaxWidth().heightIn(min = CHOICE_HEIGHT),
+        ) {
+            Text(stringResource(R.string.first_run_join_existing), style = ButtonDefaults.textStyleFor(CHOICE_HEIGHT))
         }
         FilledTonalButton(
             onClick = onGenerate,
-            shapes = ButtonDefaults.shapes(),
-            modifier = Modifier.padding(top = SECTION_GAP).fillMaxWidth().heightIn(min = BIG_BUTTON),
+            shapes = ButtonDefaults.shapesFor(CHOICE_HEIGHT),
+            contentPadding = ButtonDefaults.contentPaddingFor(CHOICE_HEIGHT),
+            modifier = Modifier.padding(top = SECTION_GAP).fillMaxWidth().heightIn(min = CHOICE_HEIGHT),
         ) {
-            Text(stringResource(R.string.first_run_first_device), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.first_run_first_device), style = ButtonDefaults.textStyleFor(CHOICE_HEIGHT))
         }
         TextButton(onClick = onManual, shapes = ButtonDefaults.shapes(), modifier = Modifier.padding(top = 4.dp).fillMaxWidth()) {
             Text(stringResource(R.string.first_run_manual))
@@ -360,7 +367,7 @@ private val ILLUSTRATION_HEIGHT = 160.dp
 private val HERO_GAP = 40.dp
 
 /** The expressive medium button height: the choices on this screen are the whole screen's point. */
-private val BIG_BUTTON = 56.dp
+private val CHOICE_HEIGHT = ButtonDefaults.MediumContainerHeight
 private const val STAGGER_MS = 75L
 private const val ENTRANCE_PARTS = 4
 private const val HERO_SCALE = 0.8f

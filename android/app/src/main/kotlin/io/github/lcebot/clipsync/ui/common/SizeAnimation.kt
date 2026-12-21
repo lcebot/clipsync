@@ -1,8 +1,6 @@
 package io.github.lcebot.clipsync.ui.common
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.AnimationVector2D
 import androidx.compose.animation.core.FiniteAnimationSpec
@@ -34,17 +32,6 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-
-/**
- * An AnimatedContent transition that fades the old content out and the new in on [fade] while the
- * container springs to the new content's size on [resize]. [CrossfadeLabel] suits a label better,
- * as this spring may take the container below the new content's size for a moment.
- *
- * The container is left unclipped, so content keeps its edges while the spring undershoots a smaller
- * size on its way there.
- */
-internal fun crossfadeResizing(fade: FiniteAnimationSpec<Float>, resize: FiniteAnimationSpec<IntSize>): ContentTransform =
-    ContentTransform(fadeIn(fade), fadeOut(fade), sizeTransform = SizeTransform(clip = false) { _, _ -> resize })
 
 /**
  * A label that fades from one [targetState] to the next on [fade] while its container springs to the

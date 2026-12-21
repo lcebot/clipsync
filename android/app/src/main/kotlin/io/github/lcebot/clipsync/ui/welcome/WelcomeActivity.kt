@@ -21,9 +21,8 @@ import kotlinx.coroutines.launch
  * or set everything up by hand.
  *
  * Pairing runs on this screen rather than handing the job back to Settings, so the screen closes
- * itself once a session that changed the key is over; the settings page re-reads the file whatever
- * this returns. [EXTRA_KEY_CHANGED] says pairing wrote a key; [MANUAL] needs nothing done, because
- * the page behind this one IS the manual setup.
+ * itself once a session that changed the key is over, and [EXTRA_KEY_CHANGED] tells the settings page
+ * so. Setting up by hand only closes this screen, because the page behind it IS the manual setup.
  */
 class WelcomeActivity : ComponentActivity() {
     private val pairing: PairViewModel by viewModels()
@@ -50,10 +49,7 @@ class WelcomeActivity : ComponentActivity() {
                 WelcomeScreen(
                     onJoin = pairing::join,
                     onGenerate = pairing::generateAndOffer,
-                    onManual = {
-                        setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_CHOICE, MANUAL))
-                        finish()
-                    },
+                    onManual = { finish() },
                 )
                 PairSheetHost(pairing)
             }
@@ -61,8 +57,6 @@ class WelcomeActivity : ComponentActivity() {
     }
 
     companion object {
-        const val EXTRA_CHOICE = "choice"
-        const val MANUAL = "manual"
         const val EXTRA_KEY_CHANGED = "key_changed"
     }
 }

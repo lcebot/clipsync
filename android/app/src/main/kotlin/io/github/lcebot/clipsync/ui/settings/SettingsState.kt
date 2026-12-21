@@ -8,12 +8,15 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.lcebot.clipsync.ConfigProblem
+import kotlin.math.min
 
 /**
  * One editable address list: the rows, and whether the list is switched on.
  *
  * Rows carry a stable id so the UI can key them: a row removed from the middle animates out as
- * itself, and the rows below keep their text fields, focus and cursor.
+ * itself, and the rows below keep their text fields, focus and cursor. A row on its way out stays in
+ * [rows], to be drawn as it closes, but is no entry of the list: everything here that counts, reads
+ * or compares entries leaves it out.
  *
  * A list that [keepsOne] always has a row to type the first address into, because it must not be
  * empty while it is switched on. One that may be empty shows no blank row for nothing: its add
@@ -22,16 +25,23 @@ import io.github.lcebot.clipsync.ConfigProblem
 @Stable
 class AddressListState(initial: List<String>, val keepsOne: Boolean = true) {
     @Stable
-    class Row internal constructor(val id: Long, val field: TextFieldState)
+    class Row internal constructor(val id: Long, val field: TextFieldState) {
+        /** Whether the row is on its way out, until [drop] takes it away. */
+        var leaving by mutableStateOf(false)
+            internal set
+    }
 
     private var nextId = 0L
 
+    /** Every row drawn, those on their way out included. */
     val rows = mutableStateListOf<Row>()
+
+    private fun entries(): List<Row> = rows.filterNot { it.leaving }
 
     private var enabledState by mutableStateOf(true)
 
     /** The rows the list never goes below. */
-    val minRows: Int get() = if (keepsOne) 1 else 0
+    private val minRows: Int get() = if (keepsOne) 1 else 0
 
     /**
      * Whether the list is switched on. Switching it off drops its blank rows, down to [minRows],
@@ -42,37 +52,58 @@ class AddressListState(initial: List<String>, val keepsOne: Boolean = true) {
         set(on) {
             enabledState = on
             if (!on) {
-                for (i in rows.indices.reversed()) {
-                    if (rows.size <= minRows) break
-                    if (rows[i].field.text.isBlank()) rows.removeAt(i)
-                }
+                val entries = entries()
+                entries.asReversed().filter { it.field.text.isBlank() }
+                    .take((entries.size - minRows).coerceAtLeast(0))
+                    .forEach { it.leaving = true }
             }
         }
 
-    val removable: Boolean get() = enabled && rows.size > minRows
+    val removable: Boolean get() = enabled && entries().size > minRows
 
     init {
         setValues(initial)
     }
 
-    /** Replaces every row. An empty list that [keepsOne] still shows one blank row to type into. */
+    /**
+     * Makes the entries [values], changing no more rows than it takes, so the list opens and closes
+     * only where it differs. The rows equal at either end stay; those between them take the values
+     * between, the surplus rows leave, and the missing ones open in their place. An empty list that
+     * [keepsOne] still shows one blank row to type into.
+     */
     fun setValues(values: List<String>) {
-        rows.clear()
-        values.ifEmpty { List(minRows) { "" } }.forEach { rows.add(newRow(it)) }
+        val wanted = values.ifEmpty { List(minRows) { "" } }
+        val entries = entries()
+        val shorter = min(entries.size, wanted.size)
+        fun same(entry: Int, value: Int) = entries[entry].field.text.toString() == wanted[value]
+        var head = 0
+        while (head < shorter && same(head, head)) head++
+        var tail = 0
+        while (tail < shorter - head && same(entries.lastIndex - tail, wanted.lastIndex - tail)) tail++
+        val between = entries.subList(head, entries.size - tail)
+        val changed = wanted.subList(head, wanted.size - tail)
+        between.zip(changed).forEach { (row, text) -> row.field.setTextAndPlaceCursorAtEnd(text) }
+        between.drop(changed.size).forEach { it.leaving = true }
+        val at = if (tail > 0) rows.indexOf(entries[entries.size - tail]) else rows.size
+        val _ = rows.addAll(at, changed.drop(between.size).map { newRow(it) })
     }
 
     fun add() {
         rows.add(newRow(""))
     }
 
+    /** Sends [row] on its way out, unless the list has to keep it. */
     fun remove(row: Row) {
-        if (rows.size > minRows) {
-            val _ = rows.remove(row)
-        }
+        if (removable) row.leaving = true
     }
 
-    /** The rows as typed, blanks included, in order. */
-    fun texts(): List<String> = rows.map { it.field.text.toString() }
+    /** Takes away a row that has closed. */
+    fun drop(row: Row) {
+        val _ = rows.remove(row)
+    }
+
+    /** The entries as typed, blanks included, in order. */
+    fun texts(): List<String> = entries().map { it.field.text.toString() }
 
     private fun newRow(text: String) = Row(nextId++, TextFieldState(text))
 }
@@ -157,11 +188,7 @@ class SettingsState {
         saved = s.copy(psk = stored)
     }
 
-    /**
-     * Fills every field from the file's values. Also the refresh after pairing: pairing writes more
-     * than the key (it turns discovery on), and re-reading everything is the only version of this
-     * that cannot fall behind whatever pairing writes next.
-     */
+    /** Fills every field from the file's values, dropping whatever was edited. */
     fun load(v: SettingsValues) {
         discovery = v.discovery
         directOn = v.direct
@@ -181,6 +208,19 @@ class SettingsState {
         keepMb.setTextAndPlaceCursorAtEnd(v.keepMb)
         threadsIndex = v.threadsIndex
         browseIndex = v.browseIndex
+        saved = v
+    }
+
+    /**
+     * Takes in what pairing wrote to the file, read back as [v], and leaves every edit that has not
+     * been applied. The key always goes into the field, because pairing is the later choice of one;
+     * the port and discovery go in where pairing changed them.
+     */
+    fun adoptPaired(v: SettingsValues) {
+        val before = saved
+        psk.setTextAndPlaceCursorAtEnd(v.psk)
+        if (v.port != before?.port) port.setTextAndPlaceCursorAtEnd(v.port)
+        if (v.discovery != before?.discovery) discovery = v.discovery
         saved = v
     }
 
