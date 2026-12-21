@@ -1,27 +1,27 @@
 """
-ClipSync - entry point of the packaged ClipSync.exe.
+ClipSync - the one entry point, of the packaged ClipSync.exe and from source alike.
 
 One executable carries both programs, because they share the interpreter, the protocol modules and
 the rules, and a second build would only duplicate all of that. Started plainly, which is what a
 double click does, it opens the settings window. The scheduled task starts it with `--service`, and
 then it runs the service and never imports tkinter.
 
-From source, run configurator.py and app/clipsync.py directly; this file only exists for the build,
-which compiles it with app/ on the module path (see build.py).
+    python launcher.py                 the settings window
+    pythonw launcher.py --service      the service, with no console window
 """
 import sys
 
-from clipsync_config import SERVICE_FLAG
+from clipsync.config.paths import SERVICE_FLAG
 
 
-def main():
+def start():
     if SERVICE_FLAG in sys.argv[1:]:
-        import clipsync
-        clipsync.run()
+        from clipsync.service.main import run
+        run()
     else:
-        import configurator
-        configurator.main()
+        from clipsync.ui.window import open_settings
+        open_settings()
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    start()

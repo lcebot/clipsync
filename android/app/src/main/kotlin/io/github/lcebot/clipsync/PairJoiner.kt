@@ -18,7 +18,7 @@ import java.util.Properties
  * nothing to close. A join is one attempt with one code; if it fails, the user tries again, and
  * a wrong code is one of the provider's [Pairing.MAX_TRIES], which is where the brute-force bound
  * lives. Nothing on this side needs to remember anything between tries. This is the joiner's side
- * of the pairing rules tabled beside `T_PAIR_ASK` in `windows/app/clipsync_proto.py`.
+ * of the pairing rules tabled beside `T_PAIR_ASK` in `windows/clipsync/network/channel.py`.
  *
  * Every method here blocks, and blocks for seconds rather than for a moment: a browse runs for a
  * fixed window, the key derivation is slow on purpose (under a second, see
@@ -77,7 +77,7 @@ object PairJoiner {
         // digits across the room, typing them, and waiting a second for the key to derive, only to be
         // told "wrong code, or the window has closed" when the code was right. A missing `v` is not
         // a mismatch (an older provider may not send one) and is allowed through; the handshake
-        // stays the authority either way. Mirrors clipsync_pair.find().
+        // stays the authority either way. Mirrors clipsync.network.pairing.find().
         val theirV = provider.attrs[Pairing.TXT_VERSION]
         if (theirV != null && !theirV.isEmpty() &&
             theirV != Connection.PROTOCOL_VERSION.toString()

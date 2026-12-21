@@ -12,7 +12,8 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * HKDF-SHA256 + ChaCha20-Poly1305 (Conscrypt, API 28+). Mirrors clipsync_aead.py and the framing in clipsync.py.
+ * HKDF-SHA256 + ChaCha20-Poly1305 (Conscrypt, API 28+). Mirrors security/aead.py and the
+ * framing in network/channel.py in windows/clipsync.
  *
  * ## Why the nonce counter is private to [Sealer] and [Opener]
  *
@@ -54,7 +55,7 @@ import javax.crypto.spec.SecretKeySpec
  *   defaults to `DEFAULT_TAG_SIZE_BITS` = 128, and
  *   `OpenSSLAeadCipherChaCha20.getOutputSizeForFinal` hard-codes `inputLen + 16`
  *   for encryption and `max(0, inputLen - 16)` for decryption. Ciphertext length is
- *   therefore always plaintext + 16, which is what the framing here and in clipsync.py assumes.
+ *   therefore always plaintext + 16, which is what the framing here and in channel.py assumes.
  * - **An encrypting instance must be re-initialised before every `doFinal`.**
  *   `doFinalInternal` sets `mustInitialize = true` after a successful seal, and the
  *   next call without an intervening `init` throws `IllegalStateException("Cannot
@@ -181,7 +182,7 @@ object Crypto {
         return out
     }
 
-    /** nonce = 4 zero bytes ‖ u64 big-endian counter. The same construction clipsync.py uses. */
+    /** nonce = 4 zero bytes ‖ u64 big-endian counter. The same construction channel.py uses. */
     private fun nonce(counter: Long): ByteArray {
         return ByteBuffer.allocate(12).putInt(0).putLong(counter).array()
     }

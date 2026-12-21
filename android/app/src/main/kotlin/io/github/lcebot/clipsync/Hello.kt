@@ -20,7 +20,7 @@ import java.util.TreeSet
  *
  * ## Field ‖ JSON key: this is the protocol document
  *
- * The Windows side (clipsync.py) sends and reads the same keys, and there is no other written
+ * The Windows side (windows/clipsync) sends and reads the same keys, and there is no other written
  * record of them, so this table is the one both ends are kept in step by.
  *
  * ```

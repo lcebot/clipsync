@@ -30,7 +30,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONObject
 
 /**
- * One authenticated TCP session with one peer, dialled or accepted. Wire format in clipsync.py.
+ * One authenticated TCP session with one peer, dialled or accepted. The wire format is in
+ * windows/clipsync/__init__.py.
  *
  * Every connection opens with a Noise XXpsk3 handshake ([Noise]): each handshake message is a
  * 4-byte big-endian length and the message, the dialler is the initiator, and the two transport
@@ -119,7 +120,7 @@ class Connection : AutoCloseable {
         /**
          * The joiner sends `PAIR_ASK` to the provider, "give me the key", and the provider sends
          * `PAIR_KEY` back with it. What each end sends and when, and the rest of a pairing
-         * window's rules, are the table beside `T_PAIR_ASK` in `windows/app/clipsync_proto.py`,
+         * window's rules, are the table beside `T_PAIR_ASK` in `windows/clipsync/network/channel.py`,
          * which [Pairing], [PairProvider] and [PairJoiner] follow.
          *
          * Ordinary frames on an ordinary channel, reached after an ordinary handshake and an ordinary
@@ -810,7 +811,7 @@ class Connection : AutoCloseable {
      * accepts from the caller ([Noise.WrongKey]): the caller holds a different key, which on a
      * pairing channel means a wrong code. Its own type because a pairing provider counts this ending
      * and no other (the pairing table's Counted row, beside `T_PAIR_ASK` in
-     * `windows/app/clipsync_proto.py`). The message names no key, not even a prefix: it goes to
+     * `windows/clipsync/network/channel.py`). The message names no key, not even a prefix: it goes to
      * the log.
      */
     class Unauthenticated internal constructor() :

@@ -1,0 +1,71 @@
+"""
+ClipSync - the Windows side.
+
+Listens on [::]:PORT (dual-stack), accepts clients, dials the peers it is configured with, and
+mirrors the Windows clipboard both ways.
+
+The subpackages, each of which imports only from those above it:
+
+  config     what the files on disk hold, and what is valid in them
+  security   the cipher, the handshake, this PC's identity and the trust list
+  network    the channel to a peer, the registry of links, key rotation and pairing
+  files      offering a file, moving its bytes, and the files that are here
+  clipboard  what a clip is, and the Windows clipboard
+  sync       the current clip, the files offered for it, and relaying
+  service    the process that runs from logon, which starts in service.main
+  ui         the settings window, a process of its own, which starts in ui.window
+
+Inbound and outbound connections are the same thing once the handshake is over: the same
+SecureChannel, the same registry in clipsync.network.links, the same broadcast.  Only the handshake
+role differs, by which end opened the socket.
+
+Protocol (must match the Android side, see Connection.kt / SyncService.kt):
+  handshake : Noise_XXpsk3_25519_ChaChaPoly_SHA256 (clipsync.security.noise), the dialler as initiator,
+              prologue "clipsync link" ("clipsync pair" for pairing); each message is u32 BE len ||
+              message, with empty payloads, so 48, 112 and 64 bytes
+  keys      : Split(): the initiator sends with the first key and the responder with the second
+  nonce     : 12B = 4 zero bytes || u64 big-endian counter, per direction, starts at 0
+  frame     : u32 BE len || ChaCha20-Poly1305(type(1B) || payload)
+  types     : 1 HELLO   2 BYE {reason}   3 PING {t1}   4 PONG {t1,t2,t3}   5 KEYS {psk,since,next}
+              6 CLIP {ts,from,to,forwarded,mime,sha256,data}
+              7 OFFER {seq,ts,name,mime,size,sha256,from,to,forwarded,
+                       [bundle,index,count,total], [limit_waived]}  8 WANT {sha256,ranges}
+              9 HAVE {sha256}  10 SKIP {sha256,reason}
+             11 CHUNK u32 index||bytes  12 PULL {sha256,ranges}
+             13 END {sha256}          14 ABORT {sha256,reason}
+             15 PAIR_ASK  16 PAIR_KEY {psk,port,name,type}
+             17 RELAY_ASK {sha256,size}  18 RELAY_OK {sha256}  19 RELAY_NO {sha256,reason}
+             20 PEERS {peers: [{session,device,name,type,persistent,battery,lan,limit}]}
+
+Text goes as CLIP (JSON, <= max_bytes; sha256 is always over the LF-normalised text, so the two
+platforms agree about a clip that came from a CRLF clipboard).  Files: an OFFER is answered with
+HAVE, SKIP, or WANT {ranges of missing chunks}; the bytes then move over up to N parallel data
+connections that *one* of the two ends opens (HELLO role=data), whichever
+SecureChannel.drives_transfer() names, which is the dialler when both ends can open them.  The opener
+pushes CHUNKs when it holds the file and sends PULL {ranges} when it wants them.  Chunks are written
+in place into a pre-sized .part file with a persisted chunk map, so a lost connection, a restart or
+an ABORT (a newer clip superseded the transfer) leaves a resumable partial and the next OFFER/WANT
+moves only what is missing.  Two size limits: max_file_bytes for clients on the internet,
+max_file_bytes_local for clients on the LAN (the client says which in HELLO: it connected via mDNS,
+or the peer address is on one of its own prefixes).
+
+Received files are stored in `files_dir` (default: received/ next to config.json), which is also the
+transfer cache (a file still there is never transferred again), and put on the clipboard as a file
+(CF_HDROP: Ctrl+V in Explorer or any app that accepts dropped files); images additionally as "PNG"
+and CF_DIB (converted through WIC, see clipsync.clipboard.image) so image editors and chat apps paste
+them as pictures. Locally, copied files (Explorer) or an image (screenshot, browser) are offered;
+text goes as CLIP. Several files copied together are one clip, a group: each member is offered with
+the group's id, its place in it and the group's total, the receiver fetches the members one at a time
+and puts them all on the clipboard once the last is in. The limits apply to the group's total, and a
+group or a file whose originator lifted them (`limit_waived`) is taken whatever its size. Folders are
+skipped.
+
+Discovery has two independent halves, named for how a peer is found rather than for the route
+taken to it.  `peers` is a list of host names or literal addresses that devices connect to
+directly, whether a dynamic DNS name, a static address, or a LAN address; all the same to the code.
+`discovery` advertises this PC on the LAN as _clipsync._tcp via mDNS (python-zeroconf), so a
+device can find it with nothing configured at all.
+`own_addresses` is the other side of `peers`: the names that point at THIS machine, which is how
+it recognises itself and refuses to dial itself.  The network side starts `start_delay` seconds
+after logon, which is 0 by default.
+"""

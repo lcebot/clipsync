@@ -15,13 +15,14 @@ are used to them: an image with no transparent pixel becomes a 24-bit DIB and PN
 transparency a 32-bit DIB with straight (not premultiplied) alpha, so a JPEG never grows an alpha
 channel on the way through.
 """
+from ctypes import wintypes as wt
 import ctypes
 import struct
 import uuid
-from ctypes import wintypes as wt
 
-_ole32 = ctypes.WinDLL("ole32")
-_kernel32 = ctypes.WinDLL("kernel32")
+
+_ole32 = ctypes.WinDLL('ole32')
+_kernel32 = ctypes.WinDLL('kernel32')
 
 _ole32.CoInitializeEx.restype = ctypes.c_long            # S_FALSE and RPC_E_CHANGED_MODE are not errors here
 _ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wt.DWORD]
@@ -38,18 +39,18 @@ _kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
 
 
 class _GUID(ctypes.Structure):
-    _fields_ = [("data", ctypes.c_ubyte * 16)]
+    _fields_ = [('data', ctypes.c_ubyte * 16)]
 
 
 def _guid(text: str) -> _GUID:
     return _GUID.from_buffer_copy(uuid.UUID(text).bytes_le)
 
 
-_CLSID_FACTORY = _guid("cacaf262-9370-4615-a13b-9f5539da4c0a")      # CLSID_WICImagingFactory
-_IID_FACTORY = _guid("ec5ec8a9-c395-4314-9c77-54d7a935ff70")        # IID_IWICImagingFactory
-_CONTAINER_PNG = _guid("1b7cfaf4-713f-473c-bbcd-6137425faeaf")      # GUID_ContainerFormatPng
-_FORMAT_BGRA = _guid("6fddc324-4e03-4bfe-b185-3d77768dc90f")        # GUID_WICPixelFormat32bppBGRA
-_FORMAT_BGR = _guid("6fddc324-4e03-4bfe-b185-3d77768dc90c")         # GUID_WICPixelFormat24bppBGR
+_CLSID_FACTORY = _guid('cacaf262-9370-4615-a13b-9f5539da4c0a')      # CLSID_WICImagingFactory
+_IID_FACTORY = _guid('ec5ec8a9-c395-4314-9c77-54d7a935ff70')        # IID_IWICImagingFactory
+_CONTAINER_PNG = _guid('1b7cfaf4-713f-473c-bbcd-6137425faeaf')      # GUID_ContainerFormatPng
+_FORMAT_BGRA = _guid('6fddc324-4e03-4bfe-b185-3d77768dc90f')        # GUID_WICPixelFormat32bppBGRA
+_FORMAT_BGR = _guid('6fddc324-4e03-4bfe-b185-3d77768dc90c')         # GUID_WICPixelFormat24bppBGR
 
 _COINIT_MULTITHREADED = 0
 _CLSCTX_INPROC_SERVER = 1
@@ -144,7 +145,8 @@ class _Session:
         self._buffers.append(buf)           # the stream reads from it until the session ends
         stream = self.make(_call(self.factory, _FACTORY_CREATE_STREAM, _P))
         _call(stream, _WICSTREAM_INIT_FROM_MEMORY, _P, wt.DWORD)(buf, len(data))
-        decoder = self.make(lambda out: _call(self.factory, _FACTORY_CREATE_DECODER_FROM_STREAM, _P, _P, ctypes.c_int, _P)(
+        create = _call(self.factory, _FACTORY_CREATE_DECODER_FROM_STREAM, _P, _P, ctypes.c_int, _P)
+        decoder = self.make(lambda out: create(
             stream, None, _DECODE_ON_DEMAND, out))
         frame = self.make(lambda out: _call(decoder, _DECODER_GET_FRAME, _U, _P)(0, out))
         return self.make(lambda out: _call(self.factory, _FACTORY_CREATE_BITMAP_FROM_SOURCE, _P, ctypes.c_int, _P)(
@@ -206,7 +208,7 @@ def _render(s: _Session, frame, want_png: bool):
     if opaque:
         stride = (w * 3 + 3) & ~3             # DIB rows are padded to four bytes
         pixels = s.pixels(s.flipped(s.convert(frame, _FORMAT_BGR)), stride, h)
-    header = struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24 if opaque else 32, 0, len(pixels), 0, 0, 0, 0)
+    header = struct.pack('<IiiHHIIiiII', 40, w, h, 1, 24 if opaque else 32, 0, len(pixels), 0, 0, 0, 0)
     png = s.png(s.convert(frame, _FORMAT_BGR if opaque else _FORMAT_BGRA)) if want_png else None
     return png, header + pixels
 

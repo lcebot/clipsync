@@ -42,8 +42,8 @@ android {
         // SecretKeyFactory.SCRYPT from android15-release on, and the only stretching below that
         // would be pure-Java PBKDF2, slower on a phone and weaker against brute force. The
         // system_server hooks are written and verified against android-15.0.0_r1. Lowering this
-        // means changing Pairing and clipsync_pair together, since both ends must derive the same
-        // key or pairing fails without saying why.
+        // means changing Pairing.kt and clipsync/network/pairing.py together, since both ends must
+        // derive the same key or pairing fails without saying why.
         minSdk = 35
         targetSdk = 37
         versionCode = releaseVersionCode ?: 1000

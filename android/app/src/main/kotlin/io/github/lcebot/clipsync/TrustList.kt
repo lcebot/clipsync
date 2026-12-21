@@ -30,8 +30,8 @@ import java.security.MessageDigest
  * device, and the paired device is recorded by the ordinary rule on its first link. Links are
  * accepted concurrently, so every operation holds [lock].
  *
- * The Windows side (`clipsync_trust.py`) keeps the same list, in the same file format, by the same
- * rules.
+ * The Windows side (`windows/clipsync/security/trust.py`) keeps the same list, in the same
+ * file format, by the same rules.
  */
 internal class TrustList private constructor(private val file: File) {
 

@@ -25,7 +25,7 @@ import androidx.annotation.Keep
  * This class is the part with no I/O in it: the code, the key the code turns into, and the limits
  * on how long and how often it may be tried. How those limits apply, and everything else about a
  * pairing window, is specified once, in the table beside `T_PAIR_ASK` in
- * `windows/app/clipsync_proto.py`; [PairProvider] and [PairJoiner] follow it.
+ * `windows/clipsync/network/channel.py`; [PairProvider] and [PairJoiner] follow it.
  *
  * ## Why the code is stretched, not just hashed
  *
@@ -205,7 +205,7 @@ object Pairing {
      * they derive different keys and the user is told the code was wrong. There is no negotiation
      * and deliberately none: the two ends ship together, and a parameter announced in a plaintext
      * advertisement is a parameter an attacker on the same Wi-Fi can ask to have lowered.
-     * `clipsync_pair.py` carries the same four numbers and the same reasoning.
+     * `windows/clipsync/network/pairing.py` carries the same four numbers and the same reasoning.
      *
      * Under a second is short, but not free: [channelKey] runs on a worker thread and the
      * screen says it is working. A mid-range phone is not the slowest phone, and the derivation is
@@ -241,7 +241,7 @@ object Pairing {
      * to **p=8**. Below 8 is not worth doing: at [CODE_DIGITS] digits, p=8 is already
      * 13 GPU-days, and the answer to wanting more than that is a PAKE, not a smaller p.
      *
-     * Whatever it becomes, `clipsync_pair.SCRYPT_P` moves with it in the same commit.
+     * Whatever it becomes, `clipsync.network.pairing.SCRYPT_P` moves with it in the same commit.
      */
     private const val SCRYPT_P = 10
 

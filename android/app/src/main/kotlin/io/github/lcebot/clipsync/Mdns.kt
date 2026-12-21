@@ -48,7 +48,7 @@ object Mdns {
      *
      * **No TXT record on this service type**, deliberately, and note that the pairing type is
      * the opposite case, which is the whole of the reasoning. The Windows side advertises
-     * `{"v": "5"}` here and nobody browses for it: neither this end nor clipsync.py has any
+     * `{"v": "5"}` here and nobody browses for it: neither this end nor the Windows side has any
      * code that reads a peer's TXT on `_clipsync._tcp`. Matching it would look like a version
      * filter without being one, and a real one is not worth having here, because the version gate
      * belongs in the handshake (`Connection.readHello`) where both ends have said who they
@@ -57,7 +57,7 @@ object Mdns {
      * good peer whose advertisement was cached, truncated or merely missing.
      *
      * Pairing does the reverse: [PairProvider] sends `v` and [PairJoiner] (with
-     * `clipsync_pair.find`) checks it, because there the wasted connection costs a person
+     * `clipsync.network.pairing.find`) checks it, because there the wasted connection costs a person
      * copying nine digits and waiting for a key, only to be told the code was wrong when it
      * was not. Same field, opposite answer, because the thing being spent is different.
      *

@@ -1,14 +1,15 @@
 # Ends the running ClipSync service for install.ps1 and uninstall.ps1, which dot-source this file. It
 # sits in app\ because it is not a script to run by itself. The settings window has the same steps in
-# configurator.py.
+# clipsync/ui/apply.py.
 
 function Stop-ClipSyncService {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string] $TaskName)
 
     # The service is asked first, because a forced end gives it no chance to say goodbye to its peers.
-    # The event is clipsync_config.STOP_EVENT. The service is the only one that keeps it open, so the
-    # name is gone once the process has exited. A service without the event is ended by force at once.
+    # The event is clipsync.service.stop_event.STOP_EVENT. The service is the only one that keeps it
+    # open, so the name is gone once the process has exited. A service without the event is ended by
+    # force at once.
     $name = 'Global\ClipSyncStop'
     $stop = $null
     try {

@@ -2,7 +2,7 @@
 ClipSync - the two things the service and the pairing window both need from the network of this PC:
 the addresses it can be reached at, and sole ownership of a listening port.
 
-Free of side effects, because clipsync_pair.py is imported by the settings window.
+Free of side effects, because the settings window imports clipsync.network.pairing.
 """
 import ipaddress
 import os
@@ -18,7 +18,7 @@ def local_addresses() -> list:
         return out
     for _, _, _, _, sockaddr in infos:
         try:
-            ip = ipaddress.ip_address(sockaddr[0].split("%")[0])
+            ip = ipaddress.ip_address(sockaddr[0].split('%')[0])
         except ValueError:
             continue
         if ip.is_loopback or ip.is_multicast or ip.is_unspecified:
@@ -37,6 +37,7 @@ def local_addresses() -> list:
     def rank(p):
         ip = ipaddress.ip_address(p)
         return (0 if ip.version == 4 else (2 if ip.is_link_local else 1), p)
+
     out.sort(key=rank)
     return out
 
@@ -70,8 +71,8 @@ def exclusive_bind(sock: socket.socket):
     SO_REUSEADDR-on-Windows: if the constant were ever missing here, doing nothing is safe (the
     Windows default already refuses a second wildcard bind) and SO_REUSEADDR is not.
     """
-    opt = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+    opt = getattr(socket, 'SO_EXCLUSIVEADDRUSE', None)
     if opt is not None:
         sock.setsockopt(socket.SOL_SOCKET, opt, 1)
-    elif os.name != "nt" and hasattr(socket, "SO_REUSEADDR"):
+    elif os.name != 'nt' and hasattr(socket, 'SO_REUSEADDR'):
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

@@ -33,7 +33,7 @@ $ErrorActionPreference = 'Stop'
 $here  = $PSScriptRoot
 $app   = Join-Path $here 'app'
 $exe   = Join-Path $app 'ClipSync.exe'
-# The files the program writes for itself, the same folder clipsync_config.DATA_DIR names.
+# The files the program writes for itself, the same folder clipsync.config.paths.DATA_DIR names.
 $data  = Join-Path $here 'data'
 $stateFile = Join-Path $data 'install-state.json'
 
@@ -80,9 +80,9 @@ if (-not $isAdmin) {
     exit 0
 }
 
-# for_user is the account the service runs as, kept for clipsync_config.write_private: every write of
-# config.json sets the file's ACL again, and when the settings window runs as someone else it still
-# has to let this account read the file.
+# for_user is the account the service runs as, kept for clipsync.config.private_file.write_private:
+# every write of config.json sets the file's ACL again, and when the settings window runs as someone
+# else it still has to let this account read the file.
 $state = @{ rules = @(); task = $null; for_user = $ForUser }
 
 # Read now rather than at the end, because the firewall section has to know which rules an earlier
@@ -118,10 +118,10 @@ if (Test-Path $conf) {
         Write-Host "config.json is not valid JSON; opening the default port $port"
     }
 }
-# The pairing range, and it has to match clipsync_pair.PAIR_PORT_SPAN: the provider searches these
-# ports and nothing else, precisely so that a port it finds free is a port that is open. A wider
-# search would find one the firewall has never heard of, bind it, advertise it, and then be
-# unreachable in a way that looks like a pairing bug.
+# The pairing range, and it has to match clipsync.network.pairing.PAIR_PORT_SPAN: the provider
+# searches these ports and nothing else, precisely so that a port it finds free is a port that is
+# open. A wider search would find one the firewall has never heard of, bind it, advertise it, and then
+# be unreachable in a way that looks like a pairing bug.
 $pairFrom = $port + 1
 $pairTo   = $port + 8
 # One profile per rule, and the differences are deliberate.
@@ -172,7 +172,8 @@ foreach ($name in @($old.rules)) {
 # SYSTEM, Administrators (who can take ownership regardless, so excluding them only makes the file
 # hard to repair) and the user the service runs as, who has to read them to start. identity.key is
 # there only once the service or a pairing has needed it. Whichever writes one of the two locks it down
-# as well (clipsync_config.write_private); it is done here for a reinstall under another account.
+# as well (clipsync.config.private_file.write_private); it is done here for a reinstall under another
+# account.
 #
 # icacls, not Get-Acl/Set-Acl, and the reasons are documented rather than stylistic:
 #
@@ -206,7 +207,8 @@ foreach ($key in @($conf, (Join-Path $data 'identity.key'))) {
 
 # --- scheduled task --------------------------------------------------------------------------
 $taskName = "ClipSync"
-# --service is clipsync_config.SERVICE_FLAG: the same executable opens the settings window without it.
+# --service is clipsync.config.paths.SERVICE_FLAG: the same executable opens the settings window
+# without it.
 $action   = New-ScheduledTaskAction -Execute $exe -Argument '--service' -WorkingDirectory $app
 # $ForUser is DOMAIN\user, and WindowsIdentity.Name "gets the user's Windows logon name", documented
 # as being "in the form DOMAIN\USERNAME"

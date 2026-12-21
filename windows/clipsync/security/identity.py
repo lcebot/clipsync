@@ -10,10 +10,11 @@ the self-connection guard, and it is shown as its first 8 characters in logs bes
 name. Every one of those uses compares sessions that arrived in a HELLO on a connection that is open
 right now; nothing compares a session against one from last week.
 
-The *device* is the fingerprint of this installation's identity key (clipsync_noise.fingerprint),
-declared in HELLO as `device`. It is what the trust list records and what a person can be shown, and it
-cannot be claimed without the private key: every handshake proves the key, and a HELLO whose `device`
-is not the fingerprint of the key its handshake proved is refused.
+The *device* is the fingerprint of this installation's identity key
+(clipsync.security.noise.fingerprint), declared in HELLO as `device`. It is what the trust list
+records and what a person can be shown, and it cannot be claimed without the private key: every
+handshake proves the key, and a HELLO whose `device` is not the fingerprint of the key its handshake
+proved is refused.
 
 They are kept apart on purpose. A stored value used as a session would need atomic writes, an
 installer that knows not to touch it, and would invite a collision: a copied or hand-edited file
@@ -41,56 +42,38 @@ import threading
 import time
 import uuid
 
-import clipsync_config
-from clipsync_noise import fingerprint, generate_private, public_key
+from clipsync.config import paths
+from clipsync.config.private_file import write_private
+from clipsync.security.noise import fingerprint, generate_private, public_key
 
-log = logging.getLogger("clipsync")
+log = logging.getLogger('clipsync')
 
 # Generated at import, which is once per process. Not lazily: a session that appears at first use is
 # one whose value depends on when something first asked, and the log line at startup should be able
 # to name it.
-SESSION_ID = str(uuid.uuid4())
+_SESSION_ID = str(uuid.uuid4())
 
 _identity = None
 _identity_lock = threading.Lock()
 
 
 def session_id() -> str:
-    return SESSION_ID
+    return _SESSION_ID
 
 
 def short_id(value: str) -> str:
     """The first 8 characters, which is what logs and the peer list show beside the friendly name."""
-    return (value or "?")[:8]
+    return (value or '?')[:8]
 
 
 def node_name() -> str:
-    return socket.gethostname().split(".")[0]
-
-
-def identity() -> bytes:
-    """
-    This installation's X25519 private key, from clipsync_config.IDENTITY_PATH, made on first need.
-
-    Read once per process and kept. A file that is there but does not hold 64 hex digits is replaced
-    by a new key, with a warning: the device then looks new to its peers' trust lists, which costs at
-    most a pairing for a device that comes back on an old key, while refusing to start would cost
-    everything.
-
-    The path is read when this is called rather than at import, so a test can point each node at a
-    file of its own.
-    """
-    global _identity
-    with _identity_lock:
-        if _identity is None:
-            _identity = _load_identity(clipsync_config.IDENTITY_PATH)
-        return _identity
+    return socket.gethostname().split('.')[0]
 
 
 def _read_identity(path: str):
     """The key in the file, None when there is no file, or b"" when there is one without a key."""
     try:
-        with open(path, encoding="ascii") as f:
+        with open(path, encoding='ascii') as f:
             key = bytes.fromhex(f.read().strip())
     except FileNotFoundError:
         return None
@@ -98,11 +81,11 @@ def _read_identity(path: str):
         # Only a file that cannot be a key is replaced. Any other OSError (a denied read, a locked
         # file) goes up: replacing a key that is there but unreadable would silently give this
         # PC a new `device`.
-        log.warning("identity: %s does not hold a key (%s); making a new identity key", path, e)
-        return b""
+        log.warning('identity: %s does not hold a key (%s); making a new identity key', path, e)
+        return b''
     if len(key) != 32:
-        log.warning("identity: %s does not hold a key; making a new identity key", path)
-        return b""
+        log.warning('identity: %s does not hold a key; making a new identity key', path)
+        return b''
     return key
 
 
@@ -116,12 +99,32 @@ def _load_identity(path: str) -> bytes:
         # The settings window and the service can both get here on a first start, and the two must not
         # end up holding different keys: with `replace` off the first one in wins and the other takes
         # its key. Only a file that holds no key is written over.
-        problem = clipsync_config.write_private(path, key.hex() + "\n", replace=found is not None)
+        problem = write_private(path, key.hex() + '\n', replace=found is not None)
     except FileExistsError:
         return _read_identity(path) or key
     if problem:
-        log.warning("identity: could not restrict who can read %s: %s", path, problem)
+        log.warning('identity: could not restrict who can read %s: %s', path, problem)
     return key
+
+
+def identity() -> bytes:
+    """
+    This installation's X25519 private key, from clipsync.config.paths.IDENTITY_PATH, made on first
+    need.
+
+    Read once per process and kept. A file that is there but does not hold 64 hex digits is replaced
+    by a new key, with a warning: the device then looks new to its peers' trust lists, which costs at
+    most a pairing for a device that comes back on an old key, while refusing to start would cost
+    everything.
+
+    The path is read when this is called rather than at import, so a test can point each node at a
+    file of its own.
+    """
+    global _identity
+    with _identity_lock:
+        if _identity is None:
+            _identity = _load_identity(paths.IDENTITY_PATH)
+        return _identity
 
 
 def device() -> str:
@@ -134,11 +137,11 @@ def declaration(cfg) -> dict:
     The fields a node puts in HELLO beside `v`.
 
     Between them they are everything the other end cannot work out for itself: `session` (which run
-    of which node this is), `device` (which installation, as the handshake proved), `name` (what to call it),
-    `type` and `persistent` (where it sits in the relay priority order), `battery` (its power
-    source, which is passed on in rosters but ranks nothing), `port` and `data_out` (how to move a
-    file's bytes to it), `clock` (its wall clock at this moment, by which the receiver reads this
-    node's clip versions in its own clock from the first one on), and the limits it keeps.
+    of which node this is), `device` (which installation, as the handshake proved), `name` (what to
+    call it), `type` and `persistent` (where it sits in the relay priority order), `battery` (its
+    power source, which is passed on in rosters but ranks nothing), `port` and `data_out` (how to
+    move a file's bytes to it), `clock` (its wall clock at this moment, by which the receiver reads
+    this node's clip versions in its own clock from the first one on), and the limits it keeps.
 
     `persistent` is a declaration of capability, not an inference from type, and a PC on mains
     power that is running this service can always hold a connection while idle, so it would simply
@@ -151,36 +154,36 @@ def declaration(cfg) -> dict:
     message: every node derives it as the highest-priority member of the candidate set, and
     `persistent` is the first component of that order. Declaring false is therefore what takes this
     node out of everyone *else's* election, before anyone asks. The second layer, which is refusing a
-    RELAY_ASK that reaches us anyway, is in SyncState.on_relay_ask, and both are needed: the
+    RELAY_ASK that reaches us anyway, is in Relay.on_ask, and both are needed: the
     declaration only reaches peers that handshake after the switch was set, while the refusal
     catches the rest.
 
     `data_out` is the other capability, and it is why this is a declaration rather than something
     either end infers.  A file's bytes move over separate data connections, and exactly one of the
     two nodes must open them: both opening means the file is transferred twice, while neither opening
-    means it is not transferred at all.  This PC opens them as well as accepting them, so it says true, and
-    the rule is the symmetric one: **the node that dialled opens them**, which both ends work out
-    from the same two facts (see SecureChannel.drives_transfer).  Getting this field wrong between
-    two PCs, with both saying false, is not merely inefficient: neither end would open anything, so
-    every WANT would go unanswered and the transfer would simply hang.
+    means it is not transferred at all.  This PC opens them as well as accepting them, so it says
+    true, and the rule is the symmetric one: **the node that dialled opens them**, which both ends
+    work out from the same two facts (see SecureChannel.drives_transfer).  Getting this field wrong
+    between two PCs, with both saying false, is not merely inefficient: neither end would open
+    anything, so every WANT would go unanswered and the transfer would simply hang.
 
     `port` is where this node listens, which an accepted connection cannot work out for itself:
     the source port it sees is ephemeral and reaches nothing.
     """
     return {
-        "session": SESSION_ID,
-        "device": device(),
-        "name": node_name(),
-        "type": "pc",
-        "persistent": not cfg.relay_opt_out,
-        "battery": "mains",
-        "data_out": True,
-        "port": cfg.port,
-        "clock": int(time.time() * 1000),
+        'session': _SESSION_ID,
+        'device': device(),
+        'name': node_name(),
+        'type': 'pc',
+        'persistent': not cfg.relay_opt_out,
+        'battery': 'mains',
+        'data_out': True,
+        'port': cfg.port,
+        'clock': int(time.time() * 1000),
         # The limits this node keeps. Each end of a link takes the smaller of the two file limits for
         # it, and a sender keeps a text to itself that is over the receiver's, so nothing is sent
         # that the receiver would only refuse.
-        "max_file": cfg.max_file_bytes,
-        "max_file_local": cfg.max_file_bytes_local,
-        "max_text": cfg.max_bytes,
+        'max_file': cfg.max_file_bytes,
+        'max_file_local': cfg.max_file_bytes_local,
+        'max_text': cfg.max_bytes,
     }

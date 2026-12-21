@@ -2,16 +2,15 @@
 ClipSync - how the bytes of a file move, in both directions.
 
 One object stands for each transfer. A `Fetch` is one file on its way in, from the WANT that asks for
-it until the file is here or is not coming; a `Push` is one file on its way out to one peer. `Transfers`
-holds both tables and drives them: it opens the data connections when this end of a link does so,
-answers the ones a peer opens, asks again for what went missing, and puts a finished file in the
-cache. `Offer` is the OFFER frame, read and written, and `Partial` is the file on disk while it is
-incomplete.
+it until the file is here or is not coming; a `Push` is one file on its way out to one peer.
+`Transfers` holds both tables and drives them: it opens the data connections when this end of a link
+does so, answers the ones a peer opens, asks again for what went missing, and puts a finished file in
+the cache.
 
 What a file is *for* is decided elsewhere. Which peer to fetch from, what goes onto the clipboard and
-who a finished file is passed on to are SyncState's business (clipsync.py), which `Transfers` knows
-as its host and calls for five things: `is_live(link)`, `relaying(sha)`,
-`early_offer_to_waiters(sha, fetch)`, `fetch_ended(sha, how, source)` and `file_arrived(fetch, path)`.
+who a finished file is passed on to are FileExchange's business, which `Transfers` knows as its host
+and calls for five things: `is_live(link)`, `relaying(sha)`, `early_offer_to_waiters(sha, fetch)`,
+`fetch_ended(sha, how, source)` and `file_arrived(fetch, path)`.
 
 The states of a Fetch:
 
@@ -29,425 +28,58 @@ The states of a Fetch:
 A Push is live until it has sent everything, or is `stopped`: by the peer's ABORT, by a newer clip
 here, or by the peer's link closing. One that a peer pulls from stays in the table while it is
 stopped, so that the peer's other data connections are refused too, until its next WANT.
-
-Free of side effects on import, like clipsync_proto.
 """
-import dataclasses
-import hashlib
 import json
 import logging
-import mimetypes
 import os
-import re
 import socket
 import struct
 import threading
 import time
 
-from clipsync_config import CHUNK
-from clipsync_node import device, identity, node_name, session_id
-from clipsync_proto import (HANDSHAKE_READ_TIMEOUT, PROTOCOL_VERSION, READ_TIMEOUT, T_ABORT, T_CHUNK, T_END,
-                            T_HAVE, T_HELLO, T_PING, T_PONG, T_PULL, T_SKIP, T_WANT, SecureChannel)
+from clipsync.config.settings import CHUNK, Cfg
+from clipsync.files.cache import FileCache
+from clipsync.files.offer import Offer
+from clipsync.files.partial import Partial, expand, nchunks, ranges_of
+from clipsync.network.channel import (HANDSHAKE_READ_TIMEOUT, PROTOCOL_VERSION, READ_TIMEOUT, T_ABORT, T_CHUNK, T_END,
+                                      T_HAVE, T_HELLO, T_PING, T_PONG, T_PULL, T_SKIP, T_WANT, SecureChannel)
+from clipsync.network.key_rotation import KeyRotation
+from clipsync.security.identity import device, identity, node_name, session_id
 
-log = logging.getLogger("clipsync")
+log = logging.getLogger('clipsync')
 
-MAP_SAVE_EVERY = 8         # persist the received-chunk bitmap every N chunks
-WANT_RETRIES = 3           # how often the receiver re-asks for missing chunks in one session
-REASK_DEBOUNCE_S = 2.0     # see Transfers._schedule_reask
-RELAY_CHUNK_TIMEOUT_S = 60  # how long a waiter's pull waits for one chunk that is still on its way here
+
+_WANT_RETRIES = 3           # how often the receiver re-asks for missing chunks in one session
+_REASK_DEBOUNCE_S = 2.0     # see Transfers._schedule_reask
+_RELAY_CHUNK_TIMEOUT_S = 60  # how long a waiter's pull waits for one chunk that is still on its way here
 # Parallel data connections this end opens for one file, matching Android's `threads` default. Not
 # a configuration key here on purpose: there is no settings window field for it and the number that
 # matters is the one the *opener* picks, which on a link between a PC and a phone is usually the phone.
-DATA_STREAMS = 8
+_DATA_STREAMS = 8
 
 # How a fetch ends. The first two are also what a relay waiter is told in RELAY_NO, and it acts on
 # them. "aborted" means the source the file was fetched from called it off, which ends the waiter's
 # wait as well, since its origin would only serve a file that has been superseded. "failed" is every
 # other ending (the transport, the hash, this device superseding the file, the re-ask giving up),
 # after which the waiter walks on and in the end fetches from the origin itself.
-FAILED = "failed"
-ABORTED = "aborted"
-DONE = "done"
-REPLACED = "replaced"      # another source takes over, and the waiters go on waiting
+FAILED = 'failed'
+ABORTED = 'aborted'
+_DONE = 'done'
+_REPLACED = 'replaced'      # another source takes over, and the waiters go on waiting
 
 
-# ----------------------------------------------------------------------------- names and digests
-_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
-         ".bmp": "image/bmp", ".pdf": "application/pdf", ".txt": "text/plain", ".zip": "application/zip",
-         ".mp4": "video/mp4", ".mp3": "audio/mpeg", ".apk": "application/vnd.android.package-archive"}
-
-
-def guess_mime(name: str) -> str:
-    ext = os.path.splitext(name)[1].lower()
-    return _MIME.get(ext) or mimetypes.guess_type(name)[0] or "application/octet-stream"
-
-
-def safe_name(name: str) -> str:
-    """A peer's file name reduced to something that can only land inside files_dir.
-
-    `\\` is folded to `/` first because the name came from another platform, where it may not be a
-    separator at all; basename then drops every directory part. The character filter is the set
-    Windows refuses, and the length cap is well under MAX_PATH's share for a name.
-
-    `.` and `..` survive all of that: basename returns them unchanged, they contain no filtered
-    character and they are short, and joining `..` to files_dir writes to its *parent*. They are
-    the one pair that has to be named. Android's safeName() applies the same rules to the same
-    inputs; the two are meant to produce the same string for any name.
-    """
-    name = os.path.basename(name.replace("\\", "/")).strip() or "clip"
-    if name in (".", ".."):
-        name = "clip"
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
-    return name[:150]
-
-
-def unique_path(folder: str, name: str, ignore_part: str = None) -> str:
-    """A free path for `name` in `folder`, treating a reserved `.part` as taken.
-
-    `ignore_part` is the transfer's *own* part file. Without it finalize() would ask whether
-    `clip.png.part` exists, find the very file it is about to rename, decide the name is taken and
-    save as `clip (1).png`, for every received file.
-    """
-    os.makedirs(folder, exist_ok=True)
-    base, ext = os.path.splitext(name)
-    p = os.path.join(folder, name)
-    i = 1
-    while os.path.exists(p) or (os.path.exists(p + ".part") and p + ".part" != ignore_part):
-        p = os.path.join(folder, f"{base} ({i}){ext}")
-        i += 1
-    return p
-
-
-def sha256_file(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-# ----------------------------------------------------------------------------- chunks
-def nchunks(size: int) -> int:
-    return max(1, (size + CHUNK - 1) // CHUNK)
-
-
-def ranges_of(indexes) -> list:
-    """Compress a sorted iterable of chunk indexes into [[from, to), ...]."""
-    out = []
-    for i in sorted(indexes):
-        if out and out[-1][1] == i:
-            out[-1][1] = i + 1
-        else:
-            out.append([i, i + 1])
-    return out
-
-
-def expand(ranges, count: int) -> list:
-    """The chunk indexes a peer's ranges name in a file of `count` chunks, or every one when it names
-    none. Clamped before anything is built, because the bounds are the peer's and a list of their
-    size need not fit in memory."""
-    return [i for a, b in (ranges or [[0, count]]) for i in range(max(0, int(a)), min(count, int(b)))]
-
-
-def stripes(idxs: list) -> list:
-    """Deal chunk indexes round-robin into at most DATA_STREAMS stripes, as Android's Transfer does."""
-    n = max(1, min(DATA_STREAMS, len(idxs)))
+def _stripes(idxs: list) -> list:
+    """Deal chunk indexes round-robin into at most _DATA_STREAMS stripes, as Android's Transfer
+    does."""
+    n = max(1, min(_DATA_STREAMS, len(idxs)))
     return [idxs[k::n] for k in range(n)]
 
 
-# ----------------------------------------------------------------------------- the OFFER frame
-def local_ts(ts: int, ch: SecureChannel) -> int:
-    """A version stamped in the clock of the peer at the other end of `ch`, in this node's clock.
-
-    The one conversion for text, files, groups and the version in a HELLO, so that all are compared
-    in the same domain. 0 is no time but "no version", in every clock.
-    """
-    return ts - ch.clock_offset if ts else 0
-
-
-@dataclasses.dataclass(frozen=True)
-class Offer:
-    """
-    One OFFER: the file, who it comes from, and who already has it.
-
-    `ts` is the file's version and is in this node's clock, converted once, as the frame is read.
-    Every later use of it (judging the file against the current clip, forwarding it, relaying it)
-    therefore restamps it for the next hop simply by passing it on.
-
-    It is 0 in the OFFER of a relay that has the file and does not know which clip it was, which makes
-    it older than anything the receiver holds.
-
-    `seq` and `author` together with the digest are the seen-set key, so a forwarded copy of a file
-    keeps the *originator's* identity rather than acquiring that of the node that passed it on.
-    `forwarded` is what caps a file at one hop, exactly as it does for text: a node that receives an
-    OFFER already marked forwarded passes it to nobody. Without it a file reaching a node with two
-    other peers is re-offered by each of them in turn, and in a triangle it comes back to where it
-    started.
-
-    A member of a group also says which group, where in it, and the group's total, so the receiver
-    can refuse the whole group on its first OFFER rather than part of the way through.
-    """
-    sha: str
-    name: str
-    mime: str
-    size: int
-    seq: int
-    ts: int
-    author: str
-    to: tuple
-    forwarded: bool = False
-    limit_waived: bool = False
-    bundle: str = ""
-    index: int = 0
-    count: int = 0
-    total: int = 0
-
-    @staticmethod
-    def read(msg: dict, origin: SecureChannel) -> "Offer":
-        """The OFFER a peer sent. Raises ValueError when it makes no sense."""
-        try:
-            name = safe_name(str(msg["name"]))
-            offer = Offer(sha=str(msg["sha256"]), name=name, mime=str(msg.get("mime") or guess_mime(name)),
-                          size=int(msg["size"]), seq=int(msg["seq"]), ts=local_ts(int(msg["ts"]), origin),
-                          author=str(msg["from"]), to=tuple(str(x) for x in msg["to"]),
-                          forwarded=bool(msg.get("forwarded")), limit_waived=bool(msg.get("limit_waived")))
-            if msg.get("bundle"):
-                offer = dataclasses.replace(offer, bundle=str(msg["bundle"]), index=int(msg["index"]),
-                                            count=int(msg["count"]), total=int(msg["total"]))
-        except (KeyError, TypeError, ValueError) as e:
-            raise ValueError(f"malformed offer ({type(e).__name__}: {e})") from None
-        if not offer.sha or offer.size < 0:
-            raise ValueError("malformed offer (no digest or no size)")
-        if offer.bundle and (not 0 <= offer.index < offer.count or offer.total < 0):
-            raise ValueError("malformed group offer")
-        return offer
-
-    def at(self, other: "Offer") -> "Offer":
-        """This offer at the version of another one of the same file, and in its place in a group."""
-        return dataclasses.replace(self, seq=other.seq, ts=other.ts, author=other.author, bundle=other.bundle,
-                                   index=other.index, count=other.count, total=other.total)
-
-    def frame(self) -> dict:
-        msg = {"seq": self.seq, "ts": self.ts, "name": self.name, "mime": self.mime,
-               "size": self.size, "sha256": self.sha, "forwarded": self.forwarded, "from": self.author,
-               "to": list(self.to)}
-        if self.bundle:
-            msg.update({"bundle": self.bundle, "index": self.index, "count": self.count, "total": self.total})
-        if self.limit_waived:
-            msg["limit_waived"] = True
-        return msg
-
-
-# ----------------------------------------------------------------------------- the incomplete file
-class Partial:
-    """
-    An inbound file being assembled from CHUNK frames that may arrive on several data
-    connections, in any order.  Backed by <final>.part (pre-sized, positional writes) plus
-    <final>.part.json (header + received-chunk list), so an interrupted transfer, whether from a
-    lost connection, a PC restart, or a sender abort, resumes with only the missing chunks.
-
-    Only the file is kept here and on disk. Who sent it and what is to become of it belong to the
-    Fetch, whose OFFER may be another one by the time the file resumes.
-    """
-
-    @staticmethod
-    def map_path(part: str) -> str:
-        return part + ".json"
-
-    def __init__(self, part: str, name: str, size: int, sha: str, have=()):
-        self.part, self.name, self.size, self.sha = part, name, size, sha
-        self.lock = threading.Lock()
-        # Relay serve threads wait on this for a chunk that has not landed yet. A relay streams
-        # rather than storing and forwarding, because waiting for a 500 MB file to arrive before
-        # offering it doubles the end-to-end time and demands 500 MB of scratch space on whatever
-        # device was elected, so a waiter's pull can legitimately run ahead of our own download.
-        self.cond = threading.Condition(self.lock)
-        self.n = nchunks(size)
-        self.have = set(have)
-        self.finalized = False
-        self.discarded = False
-        self.first_chunk_claimed = False      # see claim_first_chunk()
-        self.unsaved = 0
-
-    @staticmethod
-    def create(folder: str, offer: Offer) -> "Partial":
-        pt = Partial(unique_path(folder, offer.name) + ".part", offer.name, offer.size, offer.sha)
-        with open(pt.part, "wb") as f:
-            f.truncate(pt.size)
-        pt.save_map()
-        return pt
-
-    @staticmethod
-    def load(part: str) -> "Partial":
-        """An interrupted transfer from disk. Raises OSError, ValueError, KeyError or TypeError when
-        there is nothing usable there."""
-        with open(Partial.map_path(part), encoding="utf-8") as f:
-            m = json.load(f)
-        hdr = m["hdr"]
-        pt = Partial(part, str(hdr["name"]), int(hdr["size"]), str(hdr["sha256"]), m["have"])
-        if os.path.getsize(part) != pt.size:
-            raise ValueError("partial file size changed")
-        return pt
-
-    @property
-    def final(self) -> str:
-        return self.part[:-5]
-
-    @property
-    def resumable(self) -> bool:
-        return not (self.finalized or self.discarded)
-
-    def missing(self) -> list:
-        with self.lock:
-            return ranges_of(i for i in range(self.n) if i not in self.have)
-
-    def complete(self) -> bool:
-        with self.lock:
-            return len(self.have) == self.n
-
-    def claim_first_chunk(self) -> bool:
-        """"Nothing had landed yet, and I am the one who gets to say so": true for one caller only.
-
-        `len(pt.have) == 0` read here and `pt.write` called there are two operations, and eight
-        data connections reach their first write together: every one of them can see an empty set
-        before any of them has filled it, and every one of them then sends the relay's early OFFER
-        to the same waiter.  Testing and setting under one acquisition of the lock `write` uses
-        makes that unrepresentable.
-
-        Matches `Files.Partial.claimFirstChunk` on the Android side.  Cleared by `keep()`, so a
-        transfer that stopped before a single chunk landed can still announce its first one when it
-        resumes (and only then: a non-empty `have` fails the claim regardless of the flag).
-        """
-        with self.lock:
-            if self.first_chunk_claimed or self.have:
-                return False
-            self.first_chunk_claimed = True
-            return True
-
-    def save_map(self):
-        tmp = self.map_path(self.part) + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"hdr": {"name": self.name, "size": self.size, "sha256": self.sha},
-                       "have": sorted(self.have)}, f)
-        os.replace(tmp, self.map_path(self.part))
-        self.unsaved = 0
-
-    def open_writer(self):
-        """
-        A file handle for one data connection to keep for its lifetime.
-
-        Two reasons not to open the file per chunk. It is a syscall and a handle allocation for
-        every 512 KiB, 200 of them for a 100 MB file, and, worse, doing it inside the lock would make
-        the eight parallel streams take turns at the disk, which is the opposite of what opening
-        eight of them is for. Chunks occupy disjoint ranges, so a handle each is safe.
-
-        Unbuffered, because a chunk is marked present the moment write() returns, and from then on
-        a relay serve thread reads it through its own handle and the last stream to end may hash
-        the whole file. A buffered handle would keep a final chunk smaller than its buffer in
-        memory until it was closed, so either reader would see zeros where that chunk belongs.
-        """
-        return open(self.part, "r+b", buffering=0)
-
-    def write(self, f, idx: int, data: bytes):
-        if idx < 0 or idx >= self.n:
-            raise ValueError(f"chunk {idx} out of range")
-        expect = CHUNK if idx < self.n - 1 else self.size - idx * CHUNK
-        if len(data) != expect:
-            raise ValueError(f"chunk {idx}: {len(data)} bytes, expected {expect}")
-        with self.lock:
-            if idx in self.have:
-                return
-        # outside the lock: this is the only slow part, and no two chunks share a byte. Two streams
-        # racing on the same index would write identical bytes, which costs a little work and
-        # nothing else.
-        f.seek(idx * CHUNK)
-        # A raw handle may in principle take fewer bytes than offered, and a chunk only partly on
-        # disk must not be marked present.
-        if f.write(data) != len(data):
-            raise OSError(f"chunk {idx}: short write")
-        with self.lock:
-            if idx in self.have:
-                return
-            self.have.add(idx)
-            self.cond.notify_all()     # wake any relay serve thread waiting for this chunk
-            self.unsaved += 1
-            if self.unsaved >= MAP_SAVE_EVERY:
-                self.save_map()
-
-    def finalize(self) -> str:
-        """Verify the whole file, drop the .part suffix.  Raises ValueError on a hash mismatch, with
-        the file discarded, and OSError when it cannot be read or renamed."""
-        with self.lock:
-            self.save_map()
-            if sha256_file(self.part) != self.sha:
-                self.discarded = True
-                Partial.remove(self.part)
-                raise ValueError("hash mismatch after reassembly")
-            final = unique_path(os.path.dirname(self.part), os.path.basename(self.final),
-                                ignore_part=self.part)
-            # Windows does not rename a file somebody has open, and a relay waiter reading a chunk
-            # or a virus scanner looking at the new file has it open for a moment.
-            deadline = time.monotonic() + 1.0
-            while True:
-                try:
-                    os.replace(self.part, final)
-                    break
-                except PermissionError:
-                    if time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.02)
-            Partial.remove(self.part)             # what is left of it, which is the map
-            self.finalized = True
-            self.part = final + ".part"
-            return final
-
-    def keep(self):
-        """Stop for now but leave .part + map on disk so the transfer can resume later."""
-        with self.lock:
-            if self.resumable:
-                self.save_map()
-            # a resumed transfer may announce its first chunk again (see claim_first_chunk)
-            self.first_chunk_claimed = False
-
-    @staticmethod
-    def remove(part: str):
-        for p in (part, Partial.map_path(part)):
-            try:
-                os.remove(p)
-            except OSError:
-                pass
-
-    def read_chunk(self, idx: int) -> bytes:
-        """Read chunk `idx` from the .part file, for forwarding it on while we are still receiving.
-
-        A chunk in `self.have` has been fully written; chunks occupy disjoint ranges, so reading
-        from a separate file handle while another connection is writing a *different* chunk is safe.
-        After finalize() the file has been renamed; use `self.final` in that case.
-        """
-        with self.lock:
-            if idx not in self.have:
-                raise ValueError(f"chunk {idx} not received yet")
-            path = self.final if self.finalized else self.part
-        pos = idx * CHUNK
-        want = min(CHUNK, self.size - pos)
-        with open(path, "rb") as f:
-            f.seek(pos)
-            data = f.read(want)
-        if len(data) != want:
-            raise ValueError(f"short read at chunk {idx}")
-        return data
-
-    def __str__(self):
-        with self.lock:
-            return f"{self.name} {len(self.have)}/{self.n} chunks"
-
-
-# ----------------------------------------------------------------------------- one object per transfer
 class Fetch:
     """One file on its way in. The module notes give its states; Transfers.lock guards the fields."""
 
-    __slots__ = ("sha", "partial", "offer", "origin", "streams", "pulls", "tries", "reask_armed", "finishing",
-                 "over")
+    __slots__ = ('sha', 'partial', 'offer', 'origin', 'streams', 'pulls', 'tries', 'reask_armed', 'finishing',
+                 'over')
 
     def __init__(self, partial: Partial, offer: Offer, origin: SecureChannel):
         self.sha = offer.sha
@@ -476,7 +108,7 @@ class Fetch:
 class Push:
     """One file on its way out to one peer session. Transfers.lock guards the fields."""
 
-    __slots__ = ("streams", "stopped")
+    __slots__ = ('streams', 'stopped')
 
     def __init__(self, streams: int = 0):
         self.streams = streams                # what is sending: one push thread, or each pull it answers
@@ -534,8 +166,8 @@ class Transfers:
     neither of those is ever held while taking this one.
     """
 
-    def __init__(self, cfg, cache, host):
-        self.cfg, self.cache, self.host = cfg, cache, host
+    def __init__(self, cfg: Cfg, cache: FileCache, keys: KeyRotation, host):
+        self.cfg, self.cache, self.keys, self.host = cfg, cache, keys, host
         self.lock = threading.Lock()
         self.fetches: dict[str, Fetch] = {}
         self.pushes: dict[tuple, Push] = {}          # by (sha, peer session)
@@ -556,7 +188,8 @@ class Transfers:
 
     def renew(self, offer: Offer):
         """The file of a live fetch was offered again by its originator while a relay passes it on.
-        Only the version and the place in a group change, because the rest describes the relay's leg."""
+        Only the version and the place in a group change, because the rest describes the relay's
+        leg."""
         with self.lock:
             f = self.fetches.get(offer.sha)
             if f is not None and f.over is None and offer.ts > f.offer.ts:
@@ -572,26 +205,26 @@ class Transfers:
             # this propagate would close the *control* connection, so the peer would see a link
             # failure and reconnect into the same wall, with nothing anywhere saying why. SKIP is
             # the frame that means "not this file", and it leaves the link up.
-            log.warning("cannot open a file for %s: %s", offer.name, e)
-            origin.send_json(T_SKIP, {"sha256": offer.sha, "reason": "cannot open a file for it"})
+            log.warning('cannot open a file for %s: %s', offer.name, e)
+            origin.send_json(T_SKIP, {'sha256': offer.sha, 'reason': 'cannot open a file for it'})
             self.host.fetch_ended(offer.sha, FAILED, origin)
             return
         pt = f.partial
         missing = pt.missing()
         if not missing:
-            log.info("offer from %s: %s is already complete on disk", origin.name, offer.name)
+            log.info('offer from %s: %s is already complete on disk', origin.name, offer.name)
             with self.lock:
                 idle = not f.running               # or else its last connection finishes it
             if idle and self._finish(f):
-                origin.send_json(T_HAVE, {"sha256": f.sha})
+                origin.send_json(T_HAVE, {'sha256': f.sha})
             return
         try:
-            origin.send_json(T_WANT, {"sha256": f.sha, "ranges": missing})
+            origin.send_json(T_WANT, {'sha256': f.sha, 'ranges': missing})
         except Exception:
             self.end(f, FAILED)
             raise
-        log.info("offer from %s: %s (%d bytes), want %s", origin.name, offer.name, offer.size,
-                 "all" if len(pt.have) == 0 else f"{sum(b - a for a, b in missing)}/{pt.n} chunks (resume)")
+        log.info('offer from %s: %s (%d bytes), want %s', origin.name, offer.name, offer.size,
+                 'all' if len(pt.have) == 0 else f'{sum(b - a for a, b in missing)}/{pt.n} chunks (resume)')
         # Only one end opens the data connections. When it is this one, the WANT above is not the
         # whole of our part: nothing else will happen until we go and pull the bytes.
         if origin.drives_transfer():
@@ -621,7 +254,7 @@ class Transfers:
                     f = Fetch(old.partial, offer, origin)
                     if live:
                         f.take_offer(old.offer)
-                        old.over = REPLACED
+                        old.over = _REPLACED
                         dropped = list(old.streams)
                     self.fetches[offer.sha] = f
             if f is not None:
@@ -649,11 +282,11 @@ class Transfers:
             streams = list(f.streams)
         _hang_up(streams)
         self._release(f)
-        if f.over != DONE:
+        if f.over != _DONE:
             self.host.fetch_ended(f.sha, f.over, f.origin)
 
     def _give_up(self, f: Fetch):
-        log.info("%s incomplete (%s); kept for resume", f.partial.name, f.partial)
+        log.info('%s incomplete (%s); kept for resume', f.partial.name, f.partial)
         self._wind_down(f)
 
     def _release(self, f: Fetch):
@@ -676,7 +309,7 @@ class Transfers:
         try:
             pt.keep()
         except OSError as e:
-            log.info("cannot save the state of %s: %s", pt.name, e)
+            log.info('cannot save the state of %s: %s', pt.name, e)
 
     def _left(self, f: Fetch, ch: SecureChannel = None):
         """A data connection that fed `f`, or the pull that opened several (`ch` None), is done.
@@ -695,7 +328,7 @@ class Transfers:
             elif not ended and not f.running:
                 if ch is not None:
                     reask = True
-                elif f.tries > WANT_RETRIES:
+                elif f.tries > _WANT_RETRIES:
                     # It has asked again itself, as often as it may. Decided in the step that counted
                     # it out, so a WANT arriving here finds either a pull or an ended fetch.
                     f.over = FAILED
@@ -726,16 +359,16 @@ class Transfers:
         try:
             path = f.partial.finalize()
         except (OSError, ValueError) as e:
-            log.warning("transfer from %s rejected: %s", f.origin.name, e)
+            log.warning('transfer from %s rejected: %s', f.origin.name, e)
             path = None
         if path is not None:
             # Before the fetch leaves the table, so that a peer asking for the file finds it in one
             # place or the other.
-            self.cache.put(f.sha, path, origin="remote")
+            self.cache.put(f.sha, path, origin='remote')
             self.cache.names[f.sha] = f.offer.name
-            log.info("saved %s", path)
+            log.info('saved %s', path)
         with self.lock:
-            f.over = FAILED if path is None else DONE
+            f.over = FAILED if path is None else _DONE
         self._wind_down(f)
         if path is not None:
             self.host.file_arrived(f, path)
@@ -747,7 +380,7 @@ class Transfers:
         The debounce gives the peer a moment to open its remaining streams before we re-ask, so the
         ordinary "one stripe finished early" case never produces a WANT at all. The one-timer rule
         is what keeps eight streams ending together, or failing together before their first byte,
-        from turning into eight WANTs, which would also burn the WANT_RETRIES budget in a single
+        from turning into eight WANTs, which would also burn the _WANT_RETRIES budget in a single
         breath.
 
         daemon: a two-second debounce must not be a reason the process refuses to exit.
@@ -756,7 +389,7 @@ class Transfers:
             if f.reask_armed or f.over is not None:
                 return
             f.reask_armed = True
-        t = threading.Timer(REASK_DEBOUNCE_S, self._reask, args=(f,))
+        t = threading.Timer(_REASK_DEBOUNCE_S, self._reask, args=(f,))
         t.daemon = True
         t.start()
 
@@ -776,7 +409,7 @@ class Transfers:
             if not complete:
                 if not idle:
                     return
-                give_up = not alive or f.tries >= WANT_RETRIES
+                give_up = not alive or f.tries >= _WANT_RETRIES
                 if give_up:
                     f.over = FAILED
                 else:
@@ -790,10 +423,10 @@ class Transfers:
             self._give_up(f)
             return
         missing = f.partial.missing()
-        log.info("%s incomplete (%s), asking %s again for %d chunk(s)", f.partial.name, f.partial, origin.name,
+        log.info('%s incomplete (%s), asking %s again for %d chunk(s)', f.partial.name, f.partial, origin.name,
                  sum(b - a for a, b in missing))
         try:
-            origin.send_json(T_WANT, {"sha256": f.sha, "ranges": missing})
+            origin.send_json(T_WANT, {'sha256': f.sha, 'ranges': missing})
         except Exception:
             pass                       # the link is going, and link_gone sees to the rest
 
@@ -846,7 +479,7 @@ class Transfers:
         about to change: eight streams reach their first write together, and the test-and-set under
         the Partial's own lock is what makes one of them win.
         """
-        (idx,) = struct.unpack(">I", payload[:4])
+        (idx,) = struct.unpack('>I', payload[:4])
         was_first = f.partial.claim_first_chunk()
         f.partial.write(fh, idx, payload[4:])
         # Only when relaying: an early OFFER means "start pulling from me", and with no waiter there
@@ -870,7 +503,7 @@ class Transfers:
             sock.connect(addr)
             sock.settimeout(HANDSHAKE_READ_TIMEOUT)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            ch = SecureChannel(sock, identity(), self.cfg.max_frame, initiator=True, psk=self.cfg.psk)
+            ch = SecureChannel(sock, identity(), self.cfg.max_frame, initiator=True, psk=self.keys.current())
             # The handshake is through. The first frame on a data connection waits for the peer to
             # read the file, so the short handshake leash ends here.
             sock.settimeout(READ_TIMEOUT)
@@ -878,8 +511,8 @@ class Transfers:
             # what the accepter needs to route it: who we are, and which file this stream is for. The
             # session names the link it belongs to, which the accepter checks against the identity
             # this handshake proved.
-            ch.send_json(T_HELLO, {"v": PROTOCOL_VERSION, "session": session_id(), "device": device(),
-                                   "name": node_name(), "role": "data", "sha256": sha})
+            ch.send_json(T_HELLO, {'v': PROTOCOL_VERSION, 'session': session_id(), 'device': device(),
+                                   'name': node_name(), 'role': 'data', 'sha256': sha})
         except Exception:
             _close(sock)
             raise
@@ -888,7 +521,7 @@ class Transfers:
     # -- data connections this end opens (one half of drives_transfer) --
     def _start_pull(self, f: Fetch):
         """The caller has counted the pull in `f.pulls`, in the step that decided on it."""
-        threading.Thread(target=self._pull_transfer, args=(f,), daemon=True, name="clipsync-pull").start()
+        threading.Thread(target=self._pull_transfer, args=(f,), daemon=True, name='clipsync-pull').start()
 
     def _pull_transfer(self, f: Fetch):
         """Fetch the missing chunks over data connections we open, in as many rounds as it may take.
@@ -899,26 +532,26 @@ class Transfers:
         try:
             while True:
                 with self.lock:
-                    if f.over is not None or f.tries > WANT_RETRIES:
+                    if f.over is not None or f.tries > _WANT_RETRIES:
                         break
                     f.tries += 1
                     again, control = f.tries > 1, f.origin
                 if f.partial.complete():
                     break
                 if again:
-                    log.info("%s incomplete (%s), pulling the rest", f.partial.name, f.partial)
+                    log.info('%s incomplete (%s), pulling the rest', f.partial.name, f.partial)
                 idxs = expand(f.partial.missing(), f.partial.n)
-                dealt = stripes(idxs)
-                log.info("pulling %s from %s: %d chunk(s) over %d connection(s)", f.partial.name,
+                dealt = _stripes(idxs)
+                log.info('pulling %s from %s: %d chunk(s) over %d connection(s)', f.partial.name,
                          control.name, len(idxs), len(dealt))
                 threads = [threading.Thread(target=self._pull_worker, args=(f, control, mine),
-                                            daemon=True, name="clipsync-pull") for mine in dealt]
+                                            daemon=True, name='clipsync-pull') for mine in dealt]
                 for t in threads:
                     t.start()
                 for t in threads:
                     t.join()
         except Exception as e:
-            log.warning("pull of %s failed: %s", f.partial.name, e)
+            log.warning('pull of %s failed: %s', f.partial.name, e)
         finally:
             self._left(f)
 
@@ -934,7 +567,7 @@ class Transfers:
                 # until the first frame). There is no ambiguity here: we opened this one, to pull
                 # this file, so it feeds this fetch or it fails.
                 f.streams.add(ch)
-            ch.send_json(T_PULL, {"sha256": f.sha, "ranges": ranges_of(mine)})
+            ch.send_json(T_PULL, {'sha256': f.sha, 'ranges': ranges_of(mine)})
             fh = f.partial.open_writer()
             # Read until the peer's END rather than until our own chunks are in: closing earlier
             # makes its final send fail with a reset and log a fault that did not happen.
@@ -945,14 +578,14 @@ class Transfers:
                 elif typ == T_END:
                     return
                 elif typ == T_ABORT:
-                    reason = json.loads(payload.decode("utf-8")).get("reason", "")
-                    log.info("%s aborted the transfer: %s", control.name, reason)
+                    reason = json.loads(payload.decode('utf-8')).get('reason', '')
+                    log.info('%s aborted the transfer: %s', control.name, reason)
                     return
                 elif typ == T_PING:
                     ch.send(T_PONG)
         except Exception as e:
             if f.over is None:
-                log.info("pull stream for %s failed: %s", f.sha[:12], e)
+                log.info('pull stream for %s failed: %s', f.sha[:12], e)
         finally:
             _close(fh)
             with self.lock:
@@ -961,7 +594,8 @@ class Transfers:
                 _close(ch.sock)
 
     def wanted(self, sha: str, ranges, control: SecureChannel):
-        """A peer wants a file we offered (or that we have): whoever drives the link moves the bytes."""
+        """A peer wants a file we offered (or that we have): whoever drives the link moves the
+        bytes."""
         path = self.cache.get(sha)
         if path is None:
             # Streaming relay: a file we accepted to relay is still arriving, so by definition it is
@@ -970,8 +604,8 @@ class Transfers:
             # the data connection got the chance, degrading the relay to store-and-forward and
             # doubling the end-to-end time for every relayed file.
             if not (self.host.relaying(sha) and self.fetching(sha) is not None):
-                log.warning("%s wants %s but it is not in the cache any more", control.name, sha[:12])
-                control.send_json(T_ABORT, {"sha256": sha, "reason": "not available any more"})
+                log.warning('%s wants %s but it is not in the cache any more', control.name, sha[:12])
+                control.send_json(T_ABORT, {'sha256': sha, 'reason': 'not available any more'})
                 return
         key = (sha, control.session)
         drives = control.drives_transfer()
@@ -986,16 +620,16 @@ class Transfers:
                     p = self.pushes[key] = Push(streams=1 if drives else 0)
         if not drives:
             # The other end opens the streams on this link: it will PULL, and _serve_pull answers.
-            log.info("%s wants %s: waiting for its data connections", control.name, sha[:12])
+            log.info('%s wants %s: waiting for its data connections', control.name, sha[:12])
         elif sending:
-            log.info("%s wants %s: already sending it", control.name, sha[:12])
+            log.info('%s wants %s: already sending it', control.name, sha[:12])
         elif path is None:
             # We drive, but the bytes are not all here yet. There is nothing to push; the waiter
             # will be offered the file again by offer_to_waiters when it completes.
-            log.info("%s wants %s: still receiving it ourselves", control.name, sha[:12])
+            log.info('%s wants %s: still receiving it ourselves', control.name, sha[:12])
         else:
             threading.Thread(target=self._push_transfer, args=(p, key, path, ranges, control),
-                             daemon=True, name="clipsync-push").start()
+                             daemon=True, name='clipsync-push').start()
 
     def _push_transfer(self, p: Push, key: tuple, path: str, ranges, control: SecureChannel):
         """Send the chunks a peer asked for over data connections we open."""
@@ -1004,17 +638,17 @@ class Transfers:
             idxs = expand(ranges, nchunks(os.path.getsize(path)))
             if not idxs:
                 return
-            dealt = stripes(idxs)
-            log.info("pushing %s to %s: %d chunk(s) over %d connection(s)",
+            dealt = _stripes(idxs)
+            log.info('pushing %s to %s: %d chunk(s) over %d connection(s)',
                      os.path.basename(path), control.name, len(idxs), len(dealt))
             threads = [threading.Thread(target=self._push_worker, args=(p, control, sha, path, mine),
-                                        daemon=True, name="clipsync-push") for mine in dealt]
+                                        daemon=True, name='clipsync-push') for mine in dealt]
             for t in threads:
                 t.start()
             for t in threads:
                 t.join()
         except Exception as e:
-            log.warning("push of %s failed: %s", sha[:12], e)
+            log.warning('push of %s failed: %s', sha[:12], e)
         finally:
             with self.lock:
                 p.streams = 0
@@ -1025,13 +659,13 @@ class Transfers:
         ch = None
         try:
             ch = self._connect(control, sha)
-            with open(path, "rb") as f:
+            with open(path, 'rb') as f:
                 for idx in mine:
                     if p.stopped:
                         return
                     f.seek(idx * CHUNK)
-                    ch.send(T_CHUNK, struct.pack(">I", idx) + f.read(CHUNK))
-            ch.send_json(T_END, {"sha256": sha})
+                    ch.send(T_CHUNK, struct.pack('>I', idx) + f.read(CHUNK))
+            ch.send_json(T_END, {'sha256': sha})
             # The peer may answer ABORT while we were pushing; a short wait drains it, and an
             # EOF or a timeout here is the ordinary ending.
             ch.sock.settimeout(0.5)
@@ -1041,7 +675,7 @@ class Transfers:
                 pass
         except Exception as e:
             if not p.stopped:
-                log.info("push stream for %s failed: %s", sha[:12], e)
+                log.info('push stream for %s failed: %s', sha[:12], e)
         finally:
             if ch is not None:
                 _close(ch.sock)
@@ -1078,7 +712,7 @@ class Transfers:
                 typ, payload = ch.recv()
                 if typ == T_PULL:
                     was_pull = True                  # a puller, and never a push stream that failed
-                    self._serve_pull(sha, json.loads(payload.decode("utf-8")).get("ranges"), ch)
+                    self._serve_pull(sha, json.loads(payload.decode('utf-8')).get('ranges'), ch)
                     clean = True                     # our END went out; the peer closing after it is normal
                 elif typ == T_CHUNK:
                     if f is None:
@@ -1093,10 +727,10 @@ class Transfers:
                 elif typ == T_PING:
                     ch.send(T_PONG)
                 else:
-                    log.warning("data connection: unexpected frame %d", typ)
+                    log.warning('data connection: unexpected frame %d', typ)
         except Exception as e:
             if not clean and (f is None or f.over is None):
-                log.info("data connection from %s (%s) dropped: %s", ch.name, sha[:12], e)
+                log.info('data connection from %s (%s) dropped: %s', ch.name, sha[:12], e)
         finally:
             _close(fh)                               # before _left, which may finish the file
             if f is not None:
@@ -1112,7 +746,7 @@ class Transfers:
         with self.lock:
             f = self.fetches.get(sha)
             if f is None or f.over is not None or f.finishing:
-                raise ConnectionError(f"no transfer in progress for {sha[:12]}")
+                raise ConnectionError(f'no transfer in progress for {sha[:12]}')
             f.streams.add(ch)
             return f
 
@@ -1146,7 +780,7 @@ class Transfers:
             # clear either, since _pull_transfer retries its own stripes.
             if f.origin.drives_transfer():
                 return
-        log.info("%s opened a data connection for %s and closed it before the first chunk; re-asking",
+        log.info('%s opened a data connection for %s and closed it before the first chunk; re-asking',
                  ch.name, sha[:12])
         self._schedule_reask(f)
 
@@ -1170,7 +804,7 @@ class Transfers:
             elif path is not None:
                 self._serve_held(p, sha, path, ranges, ch)
             else:
-                ch.send_json(T_ABORT, {"sha256": sha, "reason": "not available any more"})
+                ch.send_json(T_ABORT, {'sha256': sha, 'reason': 'not available any more'})
         finally:
             with self.lock:
                 p.streams -= 1
@@ -1180,16 +814,16 @@ class Transfers:
     @staticmethod
     def _serve_held(p: Push, sha: str, path: str, ranges, ch: SecureChannel):
         sent = 0
-        with open(path, "rb") as f:
+        with open(path, 'rb') as f:
             for idx in expand(ranges, nchunks(os.path.getsize(path))):
                 if p.stopped:
-                    ch.send_json(T_ABORT, {"sha256": sha, "reason": "aborted"})
+                    ch.send_json(T_ABORT, {'sha256': sha, 'reason': 'aborted'})
                     return
                 f.seek(idx * CHUNK)
-                ch.send(T_CHUNK, struct.pack(">I", idx) + f.read(CHUNK))
+                ch.send(T_CHUNK, struct.pack('>I', idx) + f.read(CHUNK))
                 sent += 1
-        ch.send_json(T_END, {"sha256": sha})
-        log.info("streamed %d chunk(s) of %s to %s", sent, os.path.basename(path), ch.name)
+        ch.send_json(T_END, {'sha256': sha})
+        log.info('streamed %d chunk(s) of %s to %s', sent, os.path.basename(path), ch.name)
 
     def _coming(self, pt: Partial) -> bool:
         """Is this file here, or some fetch still filling it? Read without the lock, because the
@@ -1200,7 +834,7 @@ class Transfers:
 
     def _serve_arriving(self, p: Push, pt: Partial, ranges, ch: SecureChannel):
         """Forward chunks from an in-progress Partial as they arrive.
-        Waits on the Partial's condition for each missing chunk, for up to RELAY_CHUNK_TIMEOUT_S.
+        Waits on the Partial's condition for each missing chunk, for up to _RELAY_CHUNK_TIMEOUT_S.
 
         A relay that dies mid-transfer costs the waiter nothing new: it is left holding a .part and
         its chunk map, and falls back to asking the origin for the ranges it is missing, the
@@ -1208,25 +842,25 @@ class Transfers:
         """
         sent = 0
         for idx in expand(ranges, pt.n):
-            deadline = time.monotonic() + RELAY_CHUNK_TIMEOUT_S
+            deadline = time.monotonic() + _RELAY_CHUNK_TIMEOUT_S
             why = None
             with pt.cond:
                 while True:
                     if p.stopped or not self._coming(pt):
-                        why = "aborted"            # called off, by this waiter or as a whole
+                        why = 'aborted'            # called off, by this waiter or as a whole
                         break
                     if idx in pt.have:
                         break
                     remain = deadline - time.monotonic()
                     if remain <= 0:
-                        log.warning("relay pull: timed out waiting for chunk %d of %s", idx, pt.sha[:12])
-                        why = "relay timeout"
+                        log.warning('relay pull: timed out waiting for chunk %d of %s', idx, pt.sha[:12])
+                        why = 'relay timeout'
                         break
                     pt.cond.wait(min(remain, 0.5))
             if why is not None:
-                ch.send_json(T_ABORT, {"sha256": pt.sha, "reason": why})
+                ch.send_json(T_ABORT, {'sha256': pt.sha, 'reason': why})
                 return
-            ch.send(T_CHUNK, struct.pack(">I", idx) + pt.read_chunk(idx))
+            ch.send(T_CHUNK, struct.pack('>I', idx) + pt.read_chunk(idx))
             sent += 1
-        ch.send_json(T_END, {"sha256": pt.sha})
-        log.info("relay: streamed %d chunk(s) of %s to %s", sent, pt.sha[:12], ch.name)
+        ch.send_json(T_END, {'sha256': pt.sha})
+        log.info('relay: streamed %d chunk(s) of %s to %s', sent, pt.sha[:12], ch.name)

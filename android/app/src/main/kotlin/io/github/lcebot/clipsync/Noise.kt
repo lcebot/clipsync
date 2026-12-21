@@ -27,7 +27,7 @@ import javax.crypto.KeyAgreement
  * responder choose which keys to try after it has learned who is asking: an old key from the ring is
  * tried only for an identity that already connected with it.
  *
- * A port of `windows/app/clipsync_noise.py`, function for function and in the same order, which is
+ * A port of `windows/clipsync/security/noise.py`, function for function and in the same order, which is
  * checked against the Noise test vectors on the Windows side; the two must produce the same bytes
  * from the same inputs. Where this file has to differ, a comment at that spot says why.
  *

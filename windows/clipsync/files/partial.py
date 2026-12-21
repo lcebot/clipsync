@@ -1,0 +1,238 @@
+"""
+ClipSync - an incoming file on disk while it is incomplete, and the chunks it is counted in.
+"""
+import json
+import os
+import threading
+import time
+
+from clipsync.config.settings import CHUNK
+from clipsync.files.offer import Offer, sha256_file, unique_path
+
+
+_MAP_SAVE_EVERY = 8         # persist the received-chunk bitmap every N chunks
+
+
+def nchunks(size: int) -> int:
+    return max(1, (size + CHUNK - 1) // CHUNK)
+
+
+def ranges_of(indexes) -> list:
+    """Compress a sorted iterable of chunk indexes into [[from, to), ...]."""
+    out = []
+    for i in sorted(indexes):
+        if out and out[-1][1] == i:
+            out[-1][1] = i + 1
+        else:
+            out.append([i, i + 1])
+    return out
+
+
+def expand(ranges, count: int) -> list:
+    """The chunk indexes a peer's ranges name in a file of `count` chunks, or every one when it names
+    none. Clamped before anything is built, because the bounds are the peer's and a list of their
+    size need not fit in memory."""
+    return [i for a, b in (ranges or [[0, count]]) for i in range(max(0, int(a)), min(count, int(b)))]
+
+
+class Partial:
+    """
+    An inbound file being assembled from CHUNK frames that may arrive on several data
+    connections, in any order.  Backed by <final>.part (pre-sized, positional writes) plus
+    <final>.part.json (header + received-chunk list), so an interrupted transfer, whether from a
+    lost connection, a PC restart, or a sender abort, resumes with only the missing chunks.
+
+    Only the file is kept here and on disk. Who sent it and what is to become of it belong to the
+    Fetch, whose OFFER may be another one by the time the file resumes.
+    """
+
+    @staticmethod
+    def map_path(part: str) -> str:
+        return part + '.json'
+
+    def __init__(self, part: str, name: str, size: int, sha: str, have=()):
+        self.part, self.name, self.size, self.sha = part, name, size, sha
+        self.lock = threading.Lock()
+        # Relay serve threads wait on this for a chunk that has not landed yet. A relay streams
+        # rather than storing and forwarding, because waiting for a 500 MB file to arrive before
+        # offering it doubles the end-to-end time and demands 500 MB of scratch space on whatever
+        # device was elected, so a waiter's pull can legitimately run ahead of our own download.
+        self.cond = threading.Condition(self.lock)
+        self.n = nchunks(size)
+        self.have = set(have)
+        self.finalized = False
+        self.discarded = False
+        self.first_chunk_claimed = False      # see claim_first_chunk()
+        self.unsaved = 0
+
+    @staticmethod
+    def create(folder: str, offer: Offer) -> 'Partial':
+        pt = Partial(unique_path(folder, offer.name) + '.part', offer.name, offer.size, offer.sha)
+        with open(pt.part, 'wb') as f:
+            f.truncate(pt.size)
+        pt.save_map()
+        return pt
+
+    @staticmethod
+    def load(part: str) -> 'Partial':
+        """An interrupted transfer from disk. Raises OSError, ValueError, KeyError or TypeError when
+        there is nothing usable there."""
+        with open(Partial.map_path(part), encoding='utf-8') as f:
+            m = json.load(f)
+        hdr = m['hdr']
+        pt = Partial(part, str(hdr['name']), int(hdr['size']), str(hdr['sha256']), m['have'])
+        if os.path.getsize(part) != pt.size:
+            raise ValueError('partial file size changed')
+        return pt
+
+    @property
+    def final(self) -> str:
+        return self.part[:-5]
+
+    @property
+    def resumable(self) -> bool:
+        return not (self.finalized or self.discarded)
+
+    def missing(self) -> list:
+        with self.lock:
+            return ranges_of(i for i in range(self.n) if i not in self.have)
+
+    def complete(self) -> bool:
+        with self.lock:
+            return len(self.have) == self.n
+
+    def claim_first_chunk(self) -> bool:
+        """"Nothing had landed yet, and I am the one who gets to say so": true for one caller only.
+
+        `len(pt.have) == 0` read here and `pt.write` called there are two operations, and eight
+        data connections reach their first write together: every one of them can see an empty set
+        before any of them has filled it, and every one of them then sends the relay's early OFFER
+        to the same waiter.  Testing and setting under one acquisition of the lock `write` uses
+        makes that unrepresentable.
+
+        Matches `Files.Partial.claimFirstChunk` on the Android side.  Cleared by `keep()`, so a
+        transfer that stopped before a single chunk landed can still announce its first one when it
+        resumes (and only then: a non-empty `have` fails the claim regardless of the flag).
+        """
+        with self.lock:
+            if self.first_chunk_claimed or self.have:
+                return False
+            self.first_chunk_claimed = True
+            return True
+
+    def save_map(self):
+        tmp = self.map_path(self.part) + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'hdr': {'name': self.name, 'size': self.size, 'sha256': self.sha},
+                       'have': sorted(self.have)}, f)
+        os.replace(tmp, self.map_path(self.part))
+        self.unsaved = 0
+
+    def open_writer(self):
+        """
+        A file handle for one data connection to keep for its lifetime.
+
+        Two reasons not to open the file per chunk. It is a syscall and a handle allocation for
+        every 512 KiB, 200 of them for a 100 MB file, and, worse, doing it inside the lock would make
+        the eight parallel streams take turns at the disk, which is the opposite of what opening
+        eight of them is for. Chunks occupy disjoint ranges, so a handle each is safe.
+
+        Unbuffered, because a chunk is marked present the moment write() returns, and from then on
+        a relay serve thread reads it through its own handle and the last stream to end may hash
+        the whole file. A buffered handle would keep a final chunk smaller than its buffer in
+        memory until it was closed, so either reader would see zeros where that chunk belongs.
+        """
+        return open(self.part, 'r+b', buffering=0)
+
+    def write(self, f, idx: int, data: bytes):
+        if idx < 0 or idx >= self.n:
+            raise ValueError(f'chunk {idx} out of range')
+        expect = CHUNK if idx < self.n - 1 else self.size - idx * CHUNK
+        if len(data) != expect:
+            raise ValueError(f'chunk {idx}: {len(data)} bytes, expected {expect}')
+        with self.lock:
+            if idx in self.have:
+                return
+        # outside the lock: this is the only slow part, and no two chunks share a byte. Two streams
+        # racing on the same index would write identical bytes, which costs a little work and
+        # nothing else.
+        f.seek(idx * CHUNK)
+        # A raw handle may in principle take fewer bytes than offered, and a chunk only partly on
+        # disk must not be marked present.
+        if f.write(data) != len(data):
+            raise OSError(f'chunk {idx}: short write')
+        with self.lock:
+            if idx in self.have:
+                return
+            self.have.add(idx)
+            self.cond.notify_all()     # wake any relay serve thread waiting for this chunk
+            self.unsaved += 1
+            if self.unsaved >= _MAP_SAVE_EVERY:
+                self.save_map()
+
+    def finalize(self) -> str:
+        """Verify the whole file, drop the .part suffix.  Raises ValueError on a hash mismatch, with
+        the file discarded, and OSError when it cannot be read or renamed."""
+        with self.lock:
+            self.save_map()
+            if sha256_file(self.part) != self.sha:
+                self.discarded = True
+                Partial.remove(self.part)
+                raise ValueError('hash mismatch after reassembly')
+            final = unique_path(os.path.dirname(self.part), os.path.basename(self.final),
+                                ignore_part=self.part)
+            # Windows does not rename a file somebody has open, and a relay waiter reading a chunk
+            # or a virus scanner looking at the new file has it open for a moment.
+            deadline = time.monotonic() + 1.0
+            while True:
+                try:
+                    os.replace(self.part, final)
+                    break
+                except PermissionError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.02)
+            Partial.remove(self.part)             # what is left of it, which is the map
+            self.finalized = True
+            self.part = final + '.part'
+            return final
+
+    def keep(self):
+        """Stop for now but leave .part + map on disk so the transfer can resume later."""
+        with self.lock:
+            if self.resumable:
+                self.save_map()
+            # a resumed transfer may announce its first chunk again (see claim_first_chunk)
+            self.first_chunk_claimed = False
+
+    @staticmethod
+    def remove(part: str):
+        for p in (part, Partial.map_path(part)):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+    def read_chunk(self, idx: int) -> bytes:
+        """Read chunk `idx` from the .part file, for forwarding it on while we are still receiving.
+
+        A chunk in `self.have` has been fully written; chunks occupy disjoint ranges, so reading
+        from a separate file handle while another connection is writing a *different* chunk is safe.
+        After finalize() the file has been renamed; use `self.final` in that case.
+        """
+        with self.lock:
+            if idx not in self.have:
+                raise ValueError(f'chunk {idx} not received yet')
+            path = self.final if self.finalized else self.part
+        pos = idx * CHUNK
+        want = min(CHUNK, self.size - pos)
+        with open(path, 'rb') as f:
+            f.seek(pos)
+            data = f.read(want)
+        if len(data) != want:
+            raise ValueError(f'short read at chunk {idx}')
+        return data
+
+    def __str__(self):
+        with self.lock:
+            return f'{self.name} {len(self.have)}/{self.n} chunks'

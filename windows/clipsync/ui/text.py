@@ -49,7 +49,7 @@ _TEXT = {
     'peer_empty': ('Enter a host name or IP address, or remove this row', '请输入主机名或 IP 地址，或删除此行'),
     'peer_empty_last': ('Enter a host name or IP address, or turn off {0}', '请输入主机名或 IP 地址，或关闭“{0}”'),
     'paths_none': ('Turn on at least one to reach other devices', '至少开启一项才能连接其他设备'),
-    'section_own': ("This device's addresses", '本设备的地址'),
+    'section_own': ('This device\'s addresses', '本设备的地址'),
     'own_help': ('Addresses used to connect directly to this device', '直连到本设备时使用的地址'),
     'section_limits': ('Transfer limits', '传输限制'),
     'setting_text_kb': ('Text (KB)', '文本（KB）'),
@@ -75,7 +75,7 @@ _TEXT = {
     'problem_range': ('Enter a number from {0} to {1}', '请输入 {0} 至 {1} 之间的数'),
     'problem_psk_length': ('Enter 64 hex digits ({0} entered)', '请输入 64 位十六进制数（已输入 {0} 位）'),
     'problem_psk_hex': ('Use only 0-9 and a-f', '只能包含 0-9 和 a-f'),
-    'problem_lan_below_internet': ("Can't be less than the File limit ({0})", '不能小于文件上限（{0}）'),
+    'problem_lan_below_internet': ('Can\'t be less than the File limit ({0})', '不能小于文件上限（{0}）'),
     'problem_scheme': ('Enter just the host name or address, without http://', '只需输入主机名或地址，不带 http://'),
     'problem_interface': ('Remove the interface name, which only this device understands', '请删除接口名称，其他设备无法识别'),
     'problem_port_in_address': ('Remove the port, which has its own setting', '请删除端口，端口有单独的设置项'),
@@ -127,7 +127,7 @@ _TEXT = {
     'read_failed_title': ('Could not read the settings', '无法读取设置'),
     'read_failed_body': ('{0}: {1}\n\nShowing the defaults. Applying overwrites the file.', '{0}：{1}\n\n当前显示默认值，应用后将覆盖该文件。'),
     'no_config_yet': ('No settings file yet; Apply creates config.json', '尚无设置文件，应用后将创建 config.json'),
-    'replace_pc_key_title': ("Replace this PC's key?", '替换本机密钥？'),
+    'replace_pc_key_title': ('Replace this PC\'s key?', '替换本机密钥？'),
     'replace_pc_key_body': ('Devices that keep the old key stop connecting to this PC', '仍使用旧密钥的设备将无法连接本机'),
 }
 

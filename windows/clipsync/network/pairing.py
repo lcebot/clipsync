@@ -8,7 +8,7 @@ the handshake, and the joiner then speaks the ordinary protocol on an ordinary S
 HELLO with `role: pair` and then PAIR_ASK, and gets PAIR_KEY with the PSK and the service port.
 Nothing new is invented for it; only the key and the handshake's prologue differ.  Pairing puts
 nothing on the trust list: the key handed over is the provider's current key, open to any device,
-and the joiner's first control link records it by the ordinary rule (clipsync_trust).
+and the joiner's first control link records it by the ordinary rule (clipsync.security.trust).
 
 The PC could be made a joiner only, since a provider has to listen and a listening port on Windows
 is a firewall rule somebody has to create. But that cost is not a reason to leave out the case where
@@ -16,8 +16,8 @@ the PC is the device that was set up first, so the provider role lives here too.
 install.ps1's job: it opens a **bounded** range from `port + 1`, the same range `Provider` searches,
 so the two cannot disagree about which ports are open.
 
-Free of side effects, like clipsync_config and clipsync_proto, because configurator.py imports it
-and must not drag the service's logging and clipboard registration in with it.
+Free of side effects, like every module here but the service's own, because the settings
+window imports it and must not drag the service's logging and clipboard in with it.
 """
 import hashlib
 import json
@@ -26,28 +26,28 @@ import socket
 import threading
 import time
 
-from clipsync_net import exclusive_bind, local_addresses
-from clipsync_node import identity
-from clipsync_proto import (PROTOCOL_VERSION, T_HELLO, T_PAIR_ASK, T_PAIR_KEY, AuthError,
-                            SecureChannel)
+from clipsync.network.addresses import exclusive_bind, local_addresses
+from clipsync.network.channel import PROTOCOL_VERSION, T_HELLO, T_PAIR_ASK, T_PAIR_KEY, AuthError, SecureChannel
+from clipsync.security.identity import identity
 
-# Must match Pairing.kt exactly, because both ends derive the same key from the same code or
-# nothing works, and nothing about the failure would say why.  CODE_DIGITS and all four scrypt parameters
+
+# Must match Pairing.kt exactly, because both ends derive the same key from the same code or nothing
+# works, and nothing about the failure would say why.  CODE_DIGITS and all four scrypt parameters
 # feed the key derivation, so a mismatch is not a degraded pairing, it is a pairing that fails every
 # time and reports "wrong code" for a code that was typed correctly.  They are not negotiated in the
 # TXT record on purpose: a joiner that lets the provider choose its own work factor lets an attacker
 # advertise N=2.
-SERVICE_TYPE = "_clipsync-pair._tcp.local."
-TXT_SALT = b"s"
+_SERVICE_TYPE = '_clipsync-pair._tcp.local.'
+_TXT_SALT = b's'
 # The advertised protocol version.  `find` reads it, and the reason is specific to *pairing*: on
 # an ordinary link a version mismatch costs a connection nobody was watching, but here it costs the
 # user reading nine digits off another screen, typing them, and waiting out a key derivation, only
 # to be told "wrong code, or the window has closed" about a code that was right.  Skipping the
 # device before it is ever offered is the only place that failure can be turned into something
 # true.
-TXT_VERSION = b"v"
+TXT_VERSION = b'v'
 
-# scrypt, and these four numbers must be BIT-FOR-BIT the same as Pairing.SCRYPT_N / SCRYPT_R /
+# scrypt, and these four numbers must be BIT-FOR-BIT the same as Pairing.SCRYPT_N / _SCRYPT_R /
 # SCRYPT_P / DK_BITS on Android.  The reasoning for each is written out there and is not repeated;
 # the short version is: 128*R*N = 16 MiB of memory hardness, P spends the remaining sub-second time
 # budget without raising that footprint, and 16 MiB was chosen over the obvious 32 MiB precisely
@@ -60,13 +60,13 @@ TXT_VERSION = b"v"
 # has a real figure (linear attacker cost, no extra memory), and the two ends move together or not
 # at all.
 #
-# DK_LEN is in BYTES here and Android's DK_BITS is in BITS (Conscrypt's KeySpec contract wants bits
+# _DK_LEN is in BYTES here and Android's DK_BITS is in BITS (Conscrypt's KeySpec contract wants bits
 # and divides by 8 itself).  32 bytes == 256 bits; if one is ever changed the other must move with
 # it, and nothing will tell you if it does not.
-SCRYPT_N = 1 << 14
-SCRYPT_R = 8
+_SCRYPT_N = 1 << 14
+_SCRYPT_R = 8
 SCRYPT_P = 10
-DK_LEN = 32
+_DK_LEN = 32
 # NOT a derivation parameter: it is a policy cap on how much scrypt may allocate, so it is the one
 # number here that does NOT have to match the other end, and Android could not match it anyway (the
 # reflective KeySpec Conscrypt accepts has six fields and max_mem is not one of them; BoringSSL's
@@ -74,30 +74,30 @@ DK_LEN = 32
 #
 # It must still be passed, and this is the trap the whole parameter choice was made around:
 # hashlib.scrypt defaults maxmem to 0, which means OpenSSL's SCRYPT_MAX_MEM of 32 MiB, and OpenSSL
-# needs 128*R*(N+P+2), which is about 16.01 MiB for these numbers, but exactly 32 MiB plus change for the
-# N=2**15 that was the other candidate.  That one would have raised "memory limit exceeded" here
-# while working fine on Android: a pairing broken on one end only, by a default nobody passed.
-# 64 MiB is four times what is needed, so no default on either side is load-bearing.
-SCRYPT_MAXMEM = 64 * 1024 * 1024
+# needs 128*R*(N+P+2), which is about 16.01 MiB for these numbers, but exactly 32 MiB plus change for
+# the N=2**15 that was the other candidate.  That one would have raised "memory limit exceeded" here
+# while working fine on Android: a pairing broken on one end only, by a default nobody passed. 64 MiB
+# is four times what is needed, so no default on either side is load-bearing.
+_SCRYPT_MAXMEM = 64 * 1024 * 1024
 # Nine digits: the reasoning is written out in Pairing.CODE_DIGITS on the Android side. The ninth
 # digit is worth 10x the offline attack cost; the legibility it costs is bought back by SHOWING the
 # code in groups of three (see format_code) rather than by shortening it.
 #
 # It counts DIGITS.  `format_code` below adds two spaces for display, and they are display and
-# nothing else: what is generated here, what travels, what is compared and what `channel_key`
+# nothing else: what is generated here, what travels, what is compared and what `_channel_key`
 # stretches is always the nine digits.  A grouped string reaching the KDF derives a different key
 # and is reported to the user as a wrong code, which is why `join` refuses anything that is not
 # exactly nine ASCII digits rather than stripping for the caller.
 CODE_DIGITS = 9
-CODE_SPACE = 10 ** CODE_DIGITS
+_CODE_SPACE = 10 ** CODE_DIGITS
 # Two short JSON frames is all a pairing channel ever carries, so this is also a bound on what an
 # unauthenticated peer can make this end allocate.
-MAX_FRAME = 4096
-CONNECT_TIMEOUT = 5
+_MAX_FRAME = 4096
+_CONNECT_TIMEOUT = 5
 
 # --- provider only ---------------------------------------------------------------------------
 # How long a window stays open, and how many wrong codes end it early.  What each means is in the
-# pairing rules beside T_PAIR_ASK in clipsync_proto.py, which both platforms follow.
+# pairing rules beside T_PAIR_ASK in clipsync/network/channel.py, which both platforms follow.
 WINDOW_S = 120
 MAX_TRIES = 5
 # Where the provider listens.  A bounded search from port+1, and bounded is the point: install.ps1
@@ -115,17 +115,18 @@ HANDSHAKE_TIMEOUT = 10
 # cannot sit on the window while nobody is at the PC.
 ASK_TIMEOUT = 20
 
-# What one served connection turned out to be.  Only ATTEMPT_CODE spends one of MAX_TRIES, as the
-# pairing rules in clipsync_proto.py say; _serve tells the endings apart and _run counts them.
-ATTEMPT_OK = "ok"
-ATTEMPT_CODE = "code"            # the third handshake message did not authenticate: a wrong code
-ATTEMPT_VERSION = "version"      # the handshake held, so the code was right; the versions differ
-ATTEMPT_NETWORK = "network"      # nothing was ever proved either way: the caller went away
-ATTEMPT_PROTOCOL = "protocol"    # right code, wrong conversation
-ATTEMPT_DECLINED = "declined"    # the person at this PC said no
+# What one served connection turned out to be.  Only _ATTEMPT_CODE spends one of MAX_TRIES, as the
+# pairing rules in clipsync/network/channel.py say; _serve tells the endings apart and _run counts
+# them.
+_ATTEMPT_OK = 'ok'
+_ATTEMPT_CODE = 'code'            # the third handshake message did not authenticate: a wrong code
+_ATTEMPT_VERSION = 'version'      # the handshake held, so the code was right; the versions differ
+_ATTEMPT_NETWORK = 'network'      # nothing was ever proved either way: the caller went away
+_ATTEMPT_PROTOCOL = 'protocol'    # right code, wrong conversation
+_ATTEMPT_DECLINED = 'declined'    # the person at this PC said no
 
 
-def channel_key(code: str, salt: bytes, ephemeral: bytes) -> bytes:
+def _channel_key(code: str, salt: bytes, ephemeral: bytes) -> bytes:
     """
     The code, stretched, with the provider's advertised salt and the joiner's ephemeral public key
     from the first handshake message as scrypt's salt.
@@ -141,12 +142,12 @@ def channel_key(code: str, salt: bytes, ephemeral: bytes) -> bytes:
     being done on the off-chance, which is the threat that is actually there.
 
     **The numbers, one RTX 4090 walking the whole code space**, from a single published hashcat
-    v6.2.6 run: scrypt at exactly our N and r with p=1 is hashcat mode 8900 and measures 7 126 H/s;
-    p is that many sequential ROMix passes, so p=10 is 713 H/s. Nine digits at p=10 is an expected
-    hit around 8 days on that one card, which is an honest fortnight rather than an impossible wall,
-    and that is the realistic bound for a low-entropy secret. The full argument, including why the memory footprint
-    rather than the work factor is what does the work, and why p stopped at 10, is in the Pairing
-    class comment on the Android side; this end's job is to agree with it.
+    v6.2.6 run: scrypt at exactly our N and r with p=1 is hashcat mode 8900 and measures 7 126 H/s; p
+    is that many sequential ROMix passes, so p=10 is 713 H/s. Nine digits at p=10 is an expected hit
+    around 8 days on that one card, which is an honest fortnight rather than an impossible wall, and
+    that is the realistic bound for a low-entropy secret. The full argument, including why the memory
+    footprint rather than the work factor is what does the work, and why p stopped at 10, is in the
+    Pairing class comment on the Android side; this end's job is to agree with it.
 
     Both ends run native scrypt (`hashlib.scrypt` here, Conscrypt's `SecretKeyFactory.SCRYPT` on
     Android, which is why minSdk is 35, since that registration only exists from the android15 branch
@@ -154,14 +155,15 @@ def channel_key(code: str, salt: bytes, ephemeral: bytes) -> bytes:
     file are sized around the parts of pairing that actually dominate: a four-second browse, and up
     to ASK_TIMEOUT of a person at the other device deciding. The derivation runs inside the
     handshake, the joiner's once its first message is out and the provider's once it has read it, so
-    the two overlap and the handshake deadline (clipsync_proto.HANDSHAKE_TIMEOUT) covers both.
+    the two overlap and the handshake deadline (clipsync.network.channel.HANDSHAKE_TIMEOUT) covers
+    both.
     """
-    # maxmem is explicit and must be; see SCRYPT_MAXMEM.  dklen is in bytes here; Android's
+    # maxmem is explicit and must be; see _SCRYPT_MAXMEM.  dklen is in bytes here; Android's
     # equivalent is in bits.  ASCII, matching Java's `new String(password).getBytes("UTF-8")` over a
     # char[] of digits: for [0-9] the two encodings are byte-identical, which is the only reason the
     # two ends agree, and the reason `join` below refuses a code that is not ASCII digits.
-    return hashlib.scrypt(code.encode("ascii"), salt=salt + ephemeral, n=SCRYPT_N, r=SCRYPT_R,
-                          p=SCRYPT_P, maxmem=SCRYPT_MAXMEM, dklen=DK_LEN)
+    return hashlib.scrypt(code.encode('ascii'), salt=salt + ephemeral, n=_SCRYPT_N, r=_SCRYPT_R,
+                          p=SCRYPT_P, maxmem=_SCRYPT_MAXMEM, dklen=_DK_LEN)
 
 
 def format_code(code: str) -> str:
@@ -171,7 +173,7 @@ def format_code(code: str) -> str:
     **Display only, and the distinction is load-bearing.**  A nine-digit run is read back wrong and
     read *aloud* worse, and somebody copying a code off one device into another does both, so the
     two spaces go in here, at the last moment before a label, and nowhere else.  What is generated,
-    typed, compared and stretched by `channel_key` is always the nine digits (CODE_DIGITS).
+    typed, compared and stretched by `_channel_key` is always the nine digits (CODE_DIGITS).
     Feeding the result of this function to a KDF derives a different key on one end only, and the
     user is told their code was wrong.
 
@@ -181,7 +183,7 @@ def format_code(code: str) -> str:
     Code in ui/pair/PairSheet.kt).  U+2009 would measure a full advance anyway where the font has it
     and something unpredictable where it does not.
     """
-    return " ".join(code[i:i + 3] for i in range(0, len(code), 3))
+    return ' '.join(code[i:i + 3] for i in range(0, len(code), 3))
 
 
 def find(timeout: float = 4.0) -> list:
@@ -190,7 +192,7 @@ def find(timeout: float = 4.0) -> list:
 
     Devices that advertise a protocol version this build cannot speak are left out; see
     TXT_VERSION.  That means an empty result has two causes, not one, and a caller that only offers
-    "check the other device has its window open" will be wrong about the second; the configurator's
+    "check the other device has its window open" will be wrong about the second; the settings window's
     wording names both.
 
     :return: [(display name, [(host, port), ...], salt bytes)], newest resolution last
@@ -199,7 +201,7 @@ def find(timeout: float = 4.0) -> list:
     try:
         from zeroconf import ServiceBrowser, ServiceListener, Zeroconf
     except ImportError:
-        raise RuntimeError("mDNS needs the 'zeroconf' package (pip install zeroconf)")
+        raise RuntimeError('mDNS needs the \'zeroconf\' package (pip install zeroconf)')
 
     found = {}
 
@@ -209,7 +211,7 @@ def find(timeout: float = 4.0) -> list:
             if info is None:
                 return
             props = info.properties or {}
-            raw = props.get(TXT_SALT)
+            raw = props.get(_TXT_SALT)
             if not raw:
                 return                       # not one of ours, or a truncated record
             # Only an explicit disagreement is a reason to hide a device.  A record without `v` is
@@ -218,22 +220,22 @@ def find(timeout: float = 4.0) -> list:
             # a second gate that gets to veto.  Erring the other way would make a device silently
             # invisible because its TXT record was truncated by a flaky resolver.
             ver = props.get(TXT_VERSION)
-            if ver is not None and ver.decode("ascii", "replace") != str(PROTOCOL_VERSION):
+            if ver is not None and ver.decode('ascii', 'replace') != str(PROTOCOL_VERSION):
                 return
             # from_hex, not bytes(): the TXT value is the salt written as 32 hex characters, so
             # bytes() gives the ASCII of the digits rather than the sixteen bytes they spell.  The
             # two ends then derive different keys from the same correct code, the joiner's third
-            # handshake message fails to authenticate, the provider closes, and every code, right
-            # or wrong, reports "peer closed".  Nothing about that failure points at this line, which is why it is
-            # worth a paragraph.
+            # handshake message fails to authenticate, the provider closes, and every code, right or
+            # wrong, reports "peer closed".  Nothing about that failure points at this line, which is
+            # why it is worth a paragraph.
             try:
-                salt = bytes.fromhex(raw.decode("ascii"))
+                salt = bytes.fromhex(raw.decode('ascii'))
             except (UnicodeDecodeError, ValueError):
                 return                       # malformed: refusing beats guessing a salt
             addrs = [(socket.inet_ntop(socket.AF_INET6 if len(a) == 16 else socket.AF_INET, a), info.port)
                      for a in info.addresses]
             if addrs:
-                found[name] = (info.name.split(".")[0], addrs, salt)
+                found[name] = (info.name.split('.')[0], addrs, salt)
 
         def add_service(self, zc, type_, name):
             self._resolve(zc, type_, name)
@@ -246,7 +248,7 @@ def find(timeout: float = 4.0) -> list:
 
     zc = Zeroconf()
     try:
-        ServiceBrowser(zc, SERVICE_TYPE, Listener())
+        ServiceBrowser(zc, _SERVICE_TYPE, Listener())
         time.sleep(timeout)                  # the whole window: several devices do not answer together
     finally:
         zc.close()
@@ -270,16 +272,16 @@ def join(addrs, salt: bytes, code: str, name: str) -> dict:
     """
     # Checked here as well as in the window that collected it: a code of the wrong length cannot be
     # right, and finding that out from the provider would spend one of its five attempts on a typo.
-    # isascii() as well as isdigit(), because isdigit() is true of ٤ and ４ and channel_key encodes
+    # isascii() as well as isdigit(), because isdigit() is true of ٤ and ４ and _channel_key encodes
     # the code as ASCII.
     #
     # It does NOT strip the display grouping, deliberately, although the code is shown as
     # "123 456 789" and will be typed that way.  Dropping the spaces belongs to the window that
     # collected the string, one step up; doing it here as well would make this function accept the
     # display form, and "the display form is acceptable input" is exactly the belief that ends with
-    # somebody handing a spaced string to channel_key.  Nine ASCII digits or nothing.
+    # somebody handing a spaced string to _channel_key.  Nine ASCII digits or nothing.
     if len(code) != CODE_DIGITS or not (code.isascii() and code.isdigit()):
-        raise ValueError("the code is %d digits" % CODE_DIGITS)
+        raise ValueError('the code is %d digits' % CODE_DIGITS)
     last = None
     for host, port in addrs:
         # The connect is separated from everything after it, and the split is exactly where the
@@ -293,37 +295,37 @@ def join(addrs, salt: bytes, code: str, name: str) -> dict:
         # ConnectionError, and treating that the same as a genuinely unreachable address would
         # misreport a wrong code as "no address answered".
         try:
-            sock = socket.create_connection((host, port), timeout=CONNECT_TIMEOUT)
+            sock = socket.create_connection((host, port), timeout=_CONNECT_TIMEOUT)
         except OSError as e:
             last = e
             continue
         ch = None
         try:
-            sock.settimeout(CONNECT_TIMEOUT)
-            ch = SecureChannel(sock, identity(), MAX_FRAME, initiator=True,
-                               pair_key=lambda e: channel_key(code, salt, e))
+            sock.settimeout(_CONNECT_TIMEOUT)
+            ch = SecureChannel(sock, identity(), _MAX_FRAME, initiator=True,
+                               pair_key=lambda e: _channel_key(code, salt, e))
             # role=pair, and nothing a configured node would claim: no session, no cursor, no
             # capability flags.  A device without a key has no business enrolling itself into the
             # machinery those fields drive, and its `device` is in the handshake already.
-            ch.send_json(T_HELLO, {"v": PROTOCOL_VERSION, "role": "pair", "name": name, "type": "pc"})
+            ch.send_json(T_HELLO, {'v': PROTOCOL_VERSION, 'role': 'pair', 'name': name, 'type': 'pc'})
             ch.send(T_PAIR_ASK)
             # The wait for PAIR_KEY is a person, not a network. The provider shows its user who
             # is asking before it sends the key, so five seconds, fine for a handshake, would
             # time this end out while somebody was still reading a device name off a dialog, and the
             # failure would be reported to them as a wrong code. ASK_TIMEOUT is how long that can
             # take, plus one connect timeout of slack for the frame itself.
-            ch.sock.settimeout(ASK_TIMEOUT + CONNECT_TIMEOUT)
+            ch.sock.settimeout(ASK_TIMEOUT + _CONNECT_TIMEOUT)
             typ, payload = ch.recv()
             if typ != T_PAIR_KEY:
-                raise ConnectionError("expected PAIR_KEY, got frame %d" % typ)
-            return json.loads(payload.decode("utf-8"))
+                raise ConnectionError('expected PAIR_KEY, got frame %d' % typ)
+            return json.loads(payload.decode('utf-8'))
         except Exception as e:
             # Three endings share this one message because the wire cannot tell them apart: a wrong
             # code, a window that has closed, and, since the provider started asking its user
             # before handing the key over, a person who pressed Cancel.  All three are a socket
             # that closes before PAIR_KEY arrives.
             raise ConnectionError(
-                "wrong code, or the other device refused, or the pairing window has closed") from e
+                'wrong code, or the other device refused, or the pairing window has closed') from e
         finally:
             if ch is not None:
                 try:
@@ -332,7 +334,7 @@ def join(addrs, salt: bytes, code: str, name: str) -> dict:
                     pass
             else:
                 sock.close()
-    raise ConnectionError("could not reach it: %s" % last)
+    raise ConnectionError('could not reach it: %s' % last)
 
 
 # ------------------------------------------------------------------------------- provider
@@ -341,9 +343,9 @@ class Provider:
     Offer this PC's key for a while.
 
     The mirror of PairProvider.kt, and both follow the pairing rules beside T_PAIR_ASK in
-    clipsync_proto.py: what ends the window, what counts towards MAX_TRIES, and when a yes still
-    sends the key.  Callers are served one at a time.  Pairing is something a person does with two
-    devices in front of them, so there is no concurrency to serve, and not spawning a thread per
+    clipsync/network/channel.py: what ends the window, what counts towards MAX_TRIES, and when a yes
+    still sends the key.  Callers are served one at a time.  Pairing is something a person does with
+    two devices in front of them, so there is no concurrency to serve, and not spawning a thread per
     connection is what makes a flood cost nothing but a queue.
     """
 
@@ -369,7 +371,7 @@ class Provider:
         try:
             from zeroconf import IPVersion, ServiceInfo, Zeroconf
         except ImportError:
-            raise RuntimeError("mDNS needs the 'zeroconf' package (pip install zeroconf)")
+            raise RuntimeError('mDNS needs the \'zeroconf\' package (pip install zeroconf)')
 
         self._psk = psk_hex
         self._port = base_port          # the SERVICE port, handed over with the key
@@ -388,12 +390,12 @@ class Provider:
         # with less room than there was: 10**9 < 2**32 by a factor of 4.29, so the limit is 4e9 and
         # the loop takes a second turn about 7% of the time, meaning a few extra reads of os.urandom,
         # once per pairing window.  A tenth digit would not fit in four bytes at all.)
-        limit = (1 << 32) - ((1 << 32) % CODE_SPACE)
+        limit = (1 << 32) - ((1 << 32) % _CODE_SPACE)
         while True:
-            n = int.from_bytes(os.urandom(4), "big")
+            n = int.from_bytes(os.urandom(4), 'big')
             if n < limit:
                 break
-        self.code = "%0*d" % (CODE_DIGITS, n % CODE_SPACE)
+        self.code = '%0*d' % (CODE_DIGITS, n % _CODE_SPACE)
         salt = os.urandom(16)
         self._salt = salt
         self._static = identity()
@@ -403,17 +405,17 @@ class Provider:
 
         self._zc = Zeroconf(ip_version=IPVersion.All)
         self._info = ServiceInfo(
-            SERVICE_TYPE, "%s.%s" % (name, SERVICE_TYPE),
+            _SERVICE_TYPE, '%s.%s' % (name, _SERVICE_TYPE),
             addresses=local_addresses(), port=self.port,
-            properties={b"v": str(PROTOCOL_VERSION).encode(), TXT_SALT: salt.hex().encode()},
-            server="%s.local." % name)
+            properties={b'v': str(PROTOCOL_VERSION).encode(), _TXT_SALT: salt.hex().encode()},
+            server='%s.local.' % name)
         self._zc.register_service(self._info, allow_name_change=True)
 
         # Stamped here, immediately before the loop starts counting: everything above has already
         # spent some of the window, and a countdown started from "now" by the UI would run late and
         # still be showing seconds after this had closed.
         self.closes_at = time.monotonic() + WINDOW_S
-        self._thread = threading.Thread(target=self._run, name="clipsync-pair-provider", daemon=True)
+        self._thread = threading.Thread(target=self._run, name='clipsync-pair-provider', daemon=True)
         self._thread.start()
 
     @staticmethod
@@ -436,13 +438,13 @@ class Provider:
                 # could already belong to something else; the exclusive flag is what makes the loop's
                 # answer mean what it says.
                 exclusive_bind(s)
-                s.bind(("::", port))
+                s.bind(('::', port))
                 s.listen(4)
                 return s, port
             except OSError as e:
                 last = e
                 s.close()
-        raise RuntimeError("no free port in %d-%d for pairing: %s"
+        raise RuntimeError('no free port in %d-%d for pairing: %s'
                            % (base_port + 1, base_port + PAIR_PORT_SPAN, last))
 
     def _run(self):
@@ -456,7 +458,7 @@ class Provider:
                 except OSError:
                     break                    # closed from under us
                 outcome, detail = self._serve(conn)
-                if outcome == ATTEMPT_OK:
+                if outcome == _ATTEMPT_OK:
                     self._failures = 0       # the window stays open; see the pairing rules
                     continue
                 if self._on_attempt is not None:
@@ -464,7 +466,7 @@ class Provider:
                         self._on_attempt(outcome, detail)
                     except Exception:
                         pass             # a UI that throws must not close the pairing window
-                if outcome != ATTEMPT_CODE:
+                if outcome != _ATTEMPT_CODE:
                     continue             # not a guess, so not counted
                 self._failures += 1
                 if self._failures >= MAX_TRIES:
@@ -492,21 +494,21 @@ class Provider:
         try:
             conn.settimeout(HANDSHAKE_TIMEOUT)
             # The key is derived per attempt, once the caller's first handshake message is in,
-            # because its ephemeral key is part of the salt (see channel_key). Each caller that gets
+            # because its ephemeral key is part of the salt (see _channel_key). Each caller that gets
             # that far costs this PC a fraction of a second and 16 MiB on the one thread that serves
             # everybody, and serving callers one at a time keeps a flood of them a queue rather than
             # a load.
             try:
-                ch = SecureChannel(conn, self._static, MAX_FRAME,
-                                   pair_key=lambda e: channel_key(self.code, self._salt, e))
+                ch = SecureChannel(conn, self._static, _MAX_FRAME,
+                                   pair_key=lambda e: _channel_key(self.code, self._salt, e))
             except AuthError:
                 # The third handshake message arrived whole and did not authenticate under the key
                 # this caller's code derives: a wrong code, and the one ending the rules count.
-                return ATTEMPT_CODE, "the code did not match"
+                return _ATTEMPT_CODE, 'the code did not match'
             except OSError as e:
                 # Anything else in the handshake, a drop, a stall or a malformed message, tests no
                 # guess.  (ConnectionError is an OSError, and both land here.)
-                return ATTEMPT_NETWORK, str(e)
+                return _ATTEMPT_NETWORK, str(e)
             try:
                 hello = ch.read_hello()
             except ConnectionError as e:
@@ -515,37 +517,37 @@ class Provider:
                 # non-zero counter means a version or protocol disagreement, while zero means the
                 # socket died before HELLO.
                 if not ch.rx_ctr:
-                    return ATTEMPT_NETWORK, str(e)
-                return (ATTEMPT_VERSION if "version" in str(e) else ATTEMPT_PROTOCOL), str(e)
+                    return _ATTEMPT_NETWORK, str(e)
+                return (_ATTEMPT_VERSION if 'version' in str(e) else _ATTEMPT_PROTOCOL), str(e)
             except OSError as e:
-                return ATTEMPT_NETWORK, str(e)
+                return _ATTEMPT_NETWORK, str(e)
             except Exception as e:       # noqa: BLE001 - malformed JSON and the like
-                return ATTEMPT_PROTOCOL, str(e)
+                return _ATTEMPT_PROTOCOL, str(e)
 
-            if hello.get("role") != "pair":
-                return ATTEMPT_PROTOCOL, "not a pairing client"
+            if hello.get('role') != 'pair':
+                return _ATTEMPT_PROTOCOL, 'not a pairing client'
             typ, _ = ch.recv()
             if typ != T_PAIR_ASK:
-                return ATTEMPT_PROTOCOL, "expected PAIR_ASK, got frame %d" % typ
+                return _ATTEMPT_PROTOCOL, 'expected PAIR_ASK, got frame %d' % typ
             # The last gate, and the only one a correct code does not open: the person at this PC
             # sees who is asking before the key leaves it, because the code is a channel key, not an
             # authorisation.
             if not self._on_ask(ch.name, ch.node_type):
-                return ATTEMPT_DECLINED, "%s was refused at this PC" % ch.name
+                return _ATTEMPT_DECLINED, '%s was refused at this PC' % ch.name
             # The question can outlast the window, and a yes counts only while it is open.
             if self._closed or time.monotonic() >= self.closes_at:
-                return ATTEMPT_DECLINED, "the window closed before %s was let in" % ch.name
+                return _ATTEMPT_DECLINED, 'the window closed before %s was let in' % ch.name
             # The port goes with the key: it is the other half of being able to connect at all, and
             # the one setting a joiner cannot discover or negotiate.  Two devices that agree on the
             # key and disagree on the port never meet.
-            ch.send_json(T_PAIR_KEY, {"psk": self._psk, "port": self._port,
-                                      "name": self._name, "type": "pc"})
+            ch.send_json(T_PAIR_KEY, {'psk': self._psk, 'port': self._port,
+                                      'name': self._name, 'type': 'pc'})
             self._on_paired(ch.name, ch.node_type)
-            return ATTEMPT_OK, ""
+            return _ATTEMPT_OK, ''
         except OSError as e:
-            return ATTEMPT_NETWORK, str(e)
+            return _ATTEMPT_NETWORK, str(e)
         except Exception as e:           # noqa: BLE001 - nothing may take the window down with it
-            return ATTEMPT_PROTOCOL, str(e)
+            return _ATTEMPT_PROTOCOL, str(e)
         finally:
             try:
                 (ch.sock if ch is not None else conn).close()

@@ -29,24 +29,14 @@ windows/*.obj
 windows/*.res
 windows/*.exe
 
-# windows/app/config.json holds the PSK and is never committed, and no template is carried either:
-# the settings window opens on the defaults when the file is absent and writes a complete one on
-# Apply, so a committed copy could only leak a key.
+# config.json holds the PSK and is never committed, and no template is carried either: the settings
+# window opens on the defaults when the file is absent and writes a complete one on Apply, so a
+# committed copy could only leak a key.
 #
-# Run from source, clipsync_config.py keeps its files in its own folder, app/, and resolves a relative
-# files_dir from there too. The packaged build keeps them in data/ and received files at its top,
-# outside the repository. identity.key is this device's private key and trust.json names the devices
-# it trusts. The patterns end in a star because each file is written through a temporary beside it,
-# and config.json has a lock file as well.
-windows/app/config.json*
-windows/app/identity.key*
-windows/app/trust.json*
-windows/app/clipsync.log
-windows/app/clipsync.log.old
-windows/app/install-state.json
-windows/app/received/
-# Older installs may still keep received files one level up. They are clipboard history in the
-# clear, so they stay out of the repository too.
+# Run from source, the Windows side keeps what it writes in windows/data/: the settings, this device's
+# private key, the devices it trusts and the log (see windows/clipsync/config/paths.py). Received files go to
+# windows/received/ by default, and they are clipboard history in the clear.
+windows/data/
 windows/received/
 
 # Working notes and plans, kept locally and never committed.

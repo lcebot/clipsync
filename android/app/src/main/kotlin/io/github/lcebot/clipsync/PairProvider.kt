@@ -20,7 +20,7 @@ import java.net.SocketTimeoutException
  *
  * The rules of the window (what each end sends, when it ends, what counts towards
  * [Pairing.MAX_TRIES], how the question is answered and what the screen reports) are specified
- * once, in the table beside `T_PAIR_ASK` in `windows/app/clipsync_proto.py`. This class is the
+ * once, in the table beside `T_PAIR_ASK` in `windows/clipsync/network/channel.py`. This class is the
  * provider's side of that table, and the comments below name the row a line enforces rather than
  * restating it.
  *

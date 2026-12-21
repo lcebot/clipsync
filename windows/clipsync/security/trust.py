@@ -10,7 +10,7 @@ holding them was handed them by this network, and a link on either adds the devi
 list.
 
 Stored per key, under a key id (`sha256(b"clipsync key id" + key)[:16]` in hex) so the file holds no
-key material and needs no protection. At most MAX_DEVICES devices per key, the least recently recorded
+key material and needs no protection. At most _MAX_DEVICES devices per key, the least recently recorded
 going first. A key's list goes when the key leaves the schedule.
 
 The service is the only writer: it reads the file once and writes it whole, through a temporary
@@ -26,15 +26,16 @@ import logging
 import os
 import threading
 
-from clipsync_noise import fingerprint
+from clipsync.security.noise import fingerprint
 
-log = logging.getLogger("clipsync")
-
-MAX_DEVICES = 32
+log = logging.getLogger('clipsync')
 
 
-def key_id(key: bytes) -> str:
-    return hashlib.sha256(b"clipsync key id" + key).digest()[:16].hex()
+_MAX_DEVICES = 32
+
+
+def _key_id(key: bytes) -> str:
+    return hashlib.sha256(b'clipsync key id' + key).digest()[:16].hex()
 
 
 class TrustList:
@@ -46,32 +47,32 @@ class TrustList:
     # -- the file --
     def _read(self) -> dict:
         try:
-            with open(self.path, encoding="utf-8") as f:
+            with open(self.path, encoding='utf-8') as f:
                 raw = json.load(f)
-            keys = raw.get("keys") if isinstance(raw, dict) and raw.get("v") == 1 else None
+            keys = raw.get('keys') if isinstance(raw, dict) and raw.get('v') == 1 else None
             if not isinstance(keys, dict):
-                raise ValueError("not a version 1 trust list")
-            return {str(k): [str(d) for d in v][-MAX_DEVICES:]
+                raise ValueError('not a version 1 trust list')
+            return {str(k): [str(d) for d in v][-_MAX_DEVICES:]
                     for k, v in keys.items() if isinstance(v, list)}
         except FileNotFoundError:
             return {}
         except (OSError, ValueError) as e:
             # Starting empty costs a pairing for a device that comes back on an old key, and only
             # that; the current key and its successor need no list.
-            log.warning("trust: cannot read %s (%s); starting with an empty list", self.path, e)
+            log.warning('trust: cannot read %s (%s); starting with an empty list', self.path, e)
             return {}
 
     def _write(self):
         """Under the lock."""
-        tmp = self.path + ".tmp"
+        tmp = self.path + '.tmp'
         try:
-            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"v": 1, "keys": self._keys}, f, indent=1)
-                f.write("\n")
+            os.makedirs(os.path.dirname(self.path) or '.', exist_ok=True)
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump({'v': 1, 'keys': self._keys}, f, indent=1)
+                f.write('\n')
             os.replace(tmp, self.path)
         except OSError as e:
-            log.warning("trust: could not save %s: %s", self.path, e)
+            log.warning('trust: could not save %s: %s', self.path, e)
 
     # -- the rule --
     def candidates(self, sched, remote_static: bytes) -> list:
@@ -79,7 +80,7 @@ class TrustList:
         The keys a responder tries for a link from the device with this identity, in order: the
         current key, the successor, then each ring key whose list holds that device, newest first.
 
-        :param sched: the clipsync_config.Schedule in force
+        :param sched: the clipsync.config.schedule.Schedule in force
         """
         device = fingerprint(remote_static)
         with self._lock:
@@ -91,22 +92,22 @@ class TrustList:
                     # One malformed entry must not fail the whole accept: skipping it costs one peer
                     # that happens to hold that key, while failing here would refuse every inbound
                     # connection this device would ever see.
-                    log.warning("keys: skipping a malformed key in the schedule (%s...)", h[:8])
+                    log.warning('keys: skipping a malformed key in the schedule (%s...)', h[:8])
                     continue
-                if h in (sched.psk, sched.next) or device in self._keys.get(key_id(key), ()):
+                if h in (sched.psk, sched.next) or device in self._keys.get(_key_id(key), ()):
                     out.append(key)
             return out
 
     def record(self, key: bytes, device: str) -> None:
         """`device` completed a control link with `key`. Saved only when the set changed."""
-        kid = key_id(key)
+        kid = _key_id(key)
         with self._lock:
             devices = self._keys.setdefault(kid, [])
             known = device in devices
             if known:
                 devices.remove(device)
             devices.append(device)
-            del devices[:-MAX_DEVICES]
+            del devices[:-_MAX_DEVICES]
             if not known:
                 self._write()
 
@@ -115,7 +116,7 @@ class TrustList:
         keep = set()
         for h in sched.accepted():
             try:
-                keep.add(key_id(bytes.fromhex(h)))
+                keep.add(_key_id(bytes.fromhex(h)))
             except ValueError:
                 pass
         with self._lock:
