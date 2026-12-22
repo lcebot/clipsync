@@ -286,6 +286,10 @@ class Links:
         if not isinstance(entries, list):
             return
         with self.lock:
+            # A link that no longer holds its peer may still be handling a frame it read before. Its
+            # roster would stay for good, because it is dropped only as the link that does hold it ends.
+            if self.by_peer.get(ch.session) is not ch:
+                return
             self.indirect[ch.session] = entries
         names = ', '.join(e.get('name', '?') for e in entries) if entries else '(none)'
         log.info('roster from %s: %d peer(s) [%s]', ch.name, len(entries), names)

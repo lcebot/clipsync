@@ -18,6 +18,7 @@ log = logging.getLogger('clipsync')
 
 _MAP_SUFFIX = Partial.map_path(PART_SUFFIX)
 _SAVE_EVERY_S = 30          # how often the index is written while a folder is being digested
+_SAVE_DELAY_S = 2.0         # how long a change waits for others to be written with it
 
 
 def _key(path: str) -> str:
@@ -46,6 +47,8 @@ class FileCache:
     def __init__(self, cfg: Cfg):
         self.cfg = cfg
         self.lock = threading.Lock()
+        self._save_lock = threading.Lock()     # held across a write of the index, and taken before `lock`
+        self._saver: threading.Timer | None = None     # writes the changes made since the last write
         # maps a sha to (path, size, mtime_ns). The last two are how `get` knows that the file still
         # holds what was digested: a file the user copied is theirs, and they may have edited it since.
         self.by_sha = {}
@@ -86,14 +89,34 @@ class FileCache:
             pass
         return {}
 
-    def _save_index(self):
-        try:
-            tmp = self.index_path.with_suffix('.tmp')
-            tmp.write_text(json.dumps({'v': self.INDEX_VERSION, 'dir': self.folder, 'files': self.index}),
-                           encoding='utf-8')
-            os.replace(tmp, self.index_path)
-        except OSError as e:
-            log.info('cannot write the digest index (%s); it will be rebuilt next time', e)
+    def _save_soon_locked(self):
+        """The index has changed. It is written as a whole, so the changes of a moment, such as the
+        members of one group, share a write. The caller holds `lock`."""
+        if self._saver is None:
+            self._saver = threading.Timer(_SAVE_DELAY_S, self.save_pending)
+            self._saver.daemon = True
+            self._saver.start()
+
+    def save_pending(self):
+        """Write the changes that wait for their write now, if there are any."""
+        self._save_index(only_pending=True)
+
+    def _save_index(self, only_pending=False):
+        """Write the index. The caller does not hold `lock`, which is let go of before the disk is."""
+        with self._save_lock:
+            with self.lock:
+                if self._saver is not None:
+                    self._saver.cancel()
+                    self._saver = None
+                elif only_pending:
+                    return
+                text = json.dumps({'v': self.INDEX_VERSION, 'dir': self.folder, 'files': self.index})
+            try:
+                tmp = self.index_path.with_suffix('.tmp')
+                tmp.write_text(text, encoding='utf-8')
+                os.replace(tmp, self.index_path)
+            except OSError as e:
+                log.info('cannot write the digest index (%s); it will be rebuilt next time', e)
 
     def _scan(self) -> list:
         """One pass over files_dir that reads no file's content: note partials to resume, drop orphans, and
@@ -169,14 +192,13 @@ class FileCache:
                     self.index[_key(path)] = [sha, size, mtime, known[3] if known else 'local']
                     self.by_sha.setdefault(sha, (path, size, mtime))
                     done += 1
-                    if time.monotonic() - saved_at > _SAVE_EVERY_S:
-                        self._save_index()
-                        saved_at = time.monotonic()
+                if time.monotonic() - saved_at > _SAVE_EVERY_S:
+                    self._save_index()
+                    saved_at = time.monotonic()
             except OSError:
                 pass                            # gone in the meantime, or not ours to read
         if done:
-            with self.lock:
-                self._save_index()
+            self._save_index()
             log.info('file cache: digested %d file(s) in %s', done, self.folder)
 
     def _finish_parked(self, sha: str):
@@ -232,7 +254,7 @@ class FileCache:
             if inside:
                 # The digest is known already, so the next start does not recompute it.
                 self.index[_key(path)] = [sha, st.st_size, st.st_mtime_ns, origin]
-                self._save_index()
+                self._save_soon_locked()
 
     def get(self, sha: str):
         """Path if we still have that content, else None. A file that is gone, or has been changed
@@ -251,6 +273,20 @@ class FileCache:
                 pass
             del self.by_sha[sha]
             return None
+
+    def digest_of(self, path: str):
+        """The digest of this file if it is known and the file is still what was digested, else None.
+        Copying a large file again is how a user resends it, and that should not read it all again."""
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        name = os.path.normcase(path)
+        with self.lock:
+            for sha, (held, size, mtime) in self.by_sha.items():
+                if (size, mtime) == (st.st_size, st.st_mtime_ns) and os.path.normcase(held) == name:
+                    return sha
+        return None
 
     def touch(self, sha: str):
         """Mark a file as used just now. mtime doubles as "last used" for housekeeping, which only
@@ -271,7 +307,7 @@ class FileCache:
             known = self.index.get(_key(path))
             if known:
                 known[1:3] = [st.st_size, st.st_mtime_ns]
-                self._save_index()
+                self._save_soon_locked()
 
     def open_partial(self, offer: Offer) -> Partial:
         """What an interrupted transfer left of this file, or an empty one. The caller holds the only
@@ -359,7 +395,7 @@ class FileCache:
                     log.info('prune: cannot remove %s: %s', p, e)
             if removed:
                 with self.lock:
-                    self._save_index()
+                    self._save_soon_locked()
                 log.info('prune: removed %d old file(s) from %s', removed, self.folder)
         except Exception as e:
             log.info('prune failed: %s', e)

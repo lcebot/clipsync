@@ -142,8 +142,10 @@ T_KEYS = 5
 # version alone, with no clipboard write and no forward.  Copying something again after something
 # else is a new version like any other, and has to replace what was copied in between.
 #
-# A text over the receiver's `max_text` is not sent.  The limit also sets the largest frame a node
-# reads, so sending it would break the link, and the catch-up on the next one would send it again.
+# A text over the receiver's `max_text` is not sent, and neither is one whose escaping makes the frame
+# larger than the receiver reads, which follows from the same limit (see frame_limit in
+# clipsync.config.settings).  Sending it would break the link, and the catch-up on the next one would
+# send it again.
 T_CLIP = 6
 
 # File transfer.  OFFER {seq,ts,name,mime,size,sha256,from,to,forwarded,relayed} is answered with HAVE
@@ -274,6 +276,7 @@ T_PEERS = 20
 # the hash of a text is, over its LF-normalised form: a peer using another rule would drop every clip
 # with a Windows line ending as corrupt, and only its log would say so.
 PROTOCOL_VERSION = 6
+FRAME_OVERHEAD = 17        # what a frame's length counts beyond the payload: the type byte and the tag
 READ_TIMEOUT = 90          # seconds without any frame before the client is dropped
 # An absolute deadline for the whole handshake, in both directions, not a per-read timeout.  A
 # per-read timeout is no defence against a caller that sends one byte every 14 seconds: each read
@@ -675,7 +678,7 @@ class SecureChannel:
         (length,) = struct.unpack('>I', self._recv_exact(4))
         # The floor is the 16-byte tag plus the type byte: a shorter frame could at best decrypt to
         # an empty plaintext, which has no type to dispatch on.
-        if length < 17 or length > self.max_frame:
+        if length < FRAME_OVERHEAD or length > self.max_frame:
             raise ConnectionError(f'bad frame length ({length} bytes, cap {self.max_frame})')
         ct = self._recv_exact(length)
         try:

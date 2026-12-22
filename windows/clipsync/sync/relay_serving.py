@@ -8,7 +8,7 @@ from typing import NamedTuple
 from clipsync.clipboard.clip import Item
 from clipsync.config.settings import Cfg
 from clipsync.files.offer import Offer
-from clipsync.files.transfer import same_peer
+from clipsync.files.transfer import FAILED, same_peer
 from clipsync.network.channel import T_OFFER, T_RELAY_NO, T_RELAY_OK, SecureChannel
 from clipsync.network.links import Links
 from clipsync.security.identity import session_id
@@ -127,10 +127,13 @@ class RelayServing:
         with self.lock:
             waiters = self.accepted.pop(sha, None) or ()
             self.waived.discard(sha)
-            targets = [c for c in waiters if c in self.links.clients]
-        for c in targets:
-            c.send_json(T_RELAY_NO, {'sha256': sha, 'reason': how})
-            log.info('relay: told %s that %s %s here', c.name, sha[:12], how)
+        self._refuse(waiters, sha, how)
+
+    def _refuse(self, waiters, sha: str, how: str):
+        for c in waiters:
+            if self.links.is_live(c):
+                c.send_json(T_RELAY_NO, {'sha256': sha, 'reason': how})
+                log.info('relay: told %s that %s %s here', c.name, sha[:12], how)
 
     def offer_to_waiters(self, sha: str, offer: Offer = None):
         """Offer a file that is here to every waiter that asked for it via RELAY_ASK.
@@ -153,6 +156,9 @@ class RelayServing:
         if offer is None:
             path = self.files.cache.get(sha)
             if path is None:
+                # Gone or changed since it was asked for. Said at once, or the waiter would only move
+                # on when its start timeout has passed.
+                self._refuse(waiters, sha, FAILED)
                 return
             item = Item.from_path(path, sha=sha)
             offer = Offer(sha, self.files.cache.names.get(sha, item.name), item.mime, item.size,

@@ -183,6 +183,18 @@ class NoConfigYet(ConfigError):
     """There is no settings file, which is a first run and not a broken one."""
 
 
+def frame_limit(max_text: int) -> int:
+    """
+    The largest frame accepted by a node that takes texts of up to `max_text` bytes: a CHUNK, or a CLIP
+    whose JSON escaping doubled the text.
+
+    Escaping can make a text of control characters six times as long. A sender therefore holds the
+    finished frame against this number as well, because the receiver ends the link over a larger one.
+    Config.frameLimit on Android computes the same.
+    """
+    return max(CHUNK, max_text * 2) + 64 * 1024
+
+
 class Cfg:
     """The service's view of config.json: parsed, coerced and derived. Raises ConfigError on a config
     the service cannot run with.
@@ -231,8 +243,7 @@ class Cfg:
         self.own = own_set(raw)
         self.start_delay = int(raw['start_delay'])
         self.relay_opt_out = as_bool(raw.get('relay_opt_out', False))
-        # largest frame we accept: a CHUNK, or a CLIP whose JSON escaping doubled the text
-        self.max_frame = max(CHUNK, self.max_bytes * 2) + 64 * 1024
+        self.max_frame = frame_limit(self.max_bytes)
 
     @property
     def max_file_any(self) -> int:

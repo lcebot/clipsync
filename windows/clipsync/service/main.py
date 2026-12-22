@@ -283,7 +283,8 @@ def main():
     if not stop:
         log.warning('no stop event; this service can only be ended by force')
     cfg = Cfg()
-    state = SyncState(cfg, FileCache(cfg))
+    cache = FileCache(cfg)
+    state = SyncState(cfg, cache)
     # First line of every run. The session is per-process (see clipsync.security.identity), so this
     # is what ties every later "client <session> connected" in this file to the run it belongs to.
     # Reading the identity here makes the key on first start, before anything dials or listens.
@@ -376,6 +377,7 @@ def main():
             user32.DispatchMessageW(ctypes.byref(msg))
     finally:
         _say_goodbye(state, advertiser, leaving)
+        cache.save_pending()
 
 
 def run():

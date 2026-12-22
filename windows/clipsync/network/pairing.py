@@ -253,7 +253,8 @@ def find(timeout: float = 4.0) -> list:
             ips.sort(key=lambda ip: ip.is_link_local)
             addrs = [(str(ip), info.port) for ip in ips]
             if addrs:
-                found[name] = (info.name.split('.')[0], addrs, salt)
+                # A device name may hold dots of its own, so only the service type comes off.
+                found[name] = (info.name.removesuffix('.' + info.type), addrs, salt)
 
         def add_service(self, zc, type_, name):
             self._resolve(zc, type_, name)

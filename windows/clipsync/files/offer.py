@@ -21,10 +21,18 @@ PART_SUFFIX = '.clipsync-part'
 
 _DIGEST = re.compile('[0-9a-f]{64}')
 
+# The longest name a received file gets, in characters and in bytes of UTF-8, and the longest ending,
+# dot included, that counts as its extension.
+_MAX_NAME, _MAX_NAME_BYTES, _MAX_EXT = 150, 200, 16
+
 
 def guess_mime(name: str) -> str:
     ext = os.path.splitext(name)[1].lower()
     return _MIME.get(ext) or mimetypes.guess_type(name)[0] or 'application/octet-stream'
+
+
+def _utf8_size(text: str) -> int:
+    return len(text.encode('utf-8', 'surrogatepass'))
 
 
 def _safe_name(name: str) -> str:
@@ -32,7 +40,11 @@ def _safe_name(name: str) -> str:
 
     `\\` is folded to `/` first because the name came from another platform, where it may not be a
     separator at all; basename then drops every directory part. The character filter is the set
-    Windows refuses, and the length cap is well under MAX_PATH's share for a name.
+    Windows refuses.
+
+    A long name loses the end of its stem and keeps its extension, because that is what says which
+    program opens the file. The cap in characters is well under MAX_PATH's share for a name, and the one
+    in bytes leaves room for PART_SUFFIX and the like in the 255 bytes Android's filesystem allows.
 
     `.` and `..` survive all of that: basename returns them unchanged, they contain no filtered
     character and they are short, and joining `..` to files_dir writes to its *parent*. They are
@@ -43,7 +55,12 @@ def _safe_name(name: str) -> str:
     if name in ('.', '..'):
         name = 'clip'
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', name)
-    return name[:150]
+    dot = name.rfind('.')
+    ext = name[dot:] if dot > 0 and len(name) - dot <= _MAX_EXT else ''
+    stem = name[:len(name) - len(ext)][:_MAX_NAME - len(ext)]
+    while _utf8_size(stem + ext) > _MAX_NAME_BYTES:
+        stem = stem[:-1]
+    return stem + ext
 
 
 def unique_path(folder: str, name: str, ignore_part: str = None) -> str:

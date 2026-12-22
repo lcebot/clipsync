@@ -2,13 +2,15 @@
 ClipSync - the current clip: what becomes it, and whom it is sent to.
 """
 import dataclasses
+import json
 import logging
 import time
 
 from clipsync.clipboard.clip import Clip, Item
 from clipsync.clipboard.local import LocalClipboard
+from clipsync.config.settings import frame_limit
 from clipsync.files.offer import Offer, local_ts
-from clipsync.network.channel import T_CLIP, T_OFFER, SecureChannel
+from clipsync.network.channel import FRAME_OVERHEAD, T_CLIP, T_OFFER, SecureChannel
 from clipsync.network.links import Links
 from clipsync.security.identity import session_id
 
@@ -43,9 +45,21 @@ class CurrentClip:
         """
         item = clip.content
         sessions = tuple(self.links.known_peer_sessions() | set(to))
-        text_size, offers = 0, []
+        text_size, frame, offers = 0, b'', []
         if item.kind == 'text':
             text_size = len(item.text.encode('utf-8'))
+            msg = {
+                'ts': clip.ts,
+                'from': clip.author,
+                'to': list(sessions),
+                'forwarded': forwarded,
+                'mime': 'text/plain',
+                'sha256': clip.sha,
+                'data': item.text,
+            }
+            if item.sensitive:
+                msg['sensitive'] = True
+            frame = json.dumps(msg, ensure_ascii=False).encode('utf-8')
         else:
             # Every member of a group at once, under one seq: the receiver fetches them in order
             # itself, so the offers only have to tell it what the group holds.
@@ -63,18 +77,11 @@ class CurrentClip:
                     log.info('not sending %s to %s: %d bytes > %d, the largest text it takes', item, c.name,
                              text_size, c.peer_max_text)
                     continue
-                msg = {
-                    'ts': clip.ts,
-                    'from': clip.author,
-                    'to': list(sessions),
-                    'forwarded': forwarded,
-                    'mime': 'text/plain',
-                    'sha256': clip.sha,
-                    'data': item.text,
-                }
-                if item.sensitive:
-                    msg['sensitive'] = True
-                c.send_json(T_CLIP, msg)
+                if len(frame) + FRAME_OVERHEAD > frame_limit(c.peer_max_text):
+                    log.info('not sending %s to %s: %d bytes once encoded > %d, the largest frame it takes',
+                             item, c.name, len(frame), frame_limit(c.peer_max_text))
+                    continue
+                c.send(T_CLIP, frame)
                 if forwarded:
                     log.info('forwarded clip to %s', c.name)
             elif item.size > c.limit and not item.limit_waived and self.links.relay_route(c, item.size) is None:
@@ -130,7 +137,7 @@ class CurrentClip:
                 self.seen_set.pop(next(iter(self.seen_set)))
         return seen
 
-    def judge_locked(self, sha: str, ts: int, author: str, sensitive: bool = False) -> str:
+    def judge_locked(self, sha: str, ts: int, author: str, item: Item = None) -> str:
         """
         How a received clip compares with the one this node holds; the caller holds the lock. The one
         comparison for text, files and groups alike, and it is by version alone.
@@ -138,17 +145,26 @@ class CurrentClip:
         That a content was sent or received before says nothing: a copy of A after B is a new clip,
         and an old one coming round again carries its old version. Newer content that is already the
         current clip's brings nothing but its version, which is taken over here, so that all nodes
-        go on agreeing about what is current. Unless it is `sensitive` and the one held is not, because
-        the mark has to reach the clipboard and the other nodes like a new clip.
+        go on agreeing about what is current. Unless the `item` received has something that the clipboard
+        lacks, see _adds_locked.
         """
         if self.clip is None:
             return _NEWER
         if (ts, author) <= self.clip.version:
             return _OLDER
-        if sha != self.clip.sha or (sensitive and not self.clip.content.sensitive):
+        if sha != self.clip.sha or (item is not None and self._adds_locked(item)):
             return _NEWER
         self.clip = dataclasses.replace(self.clip, ts=ts, author=author)
         return _SAME
+
+    def _adds_locked(self, item: Item) -> bool:
+        """Has this item, of the current clip's content, something that the clipboard lacks? A text may be
+        marked sensitive now, which the other nodes have to hear of as well. And files that had to be
+        fetched are here under other paths, because those the clipboard names have been changed or deleted
+        since."""
+        held = self.clip.content
+        return (item.sensitive and not held.sensitive
+                or [f.path for f in item.files()] != [f.path for f in held.files()])
 
     def adopt(self, clip: Clip, origin: SecureChannel, *, forwarded: bool, to, seq: int = 0) -> bool:
         """Apply a received clip whose content is here in full, and forward it, if it is newer than
@@ -166,7 +182,7 @@ class CurrentClip:
         """
         item = clip.content
         with self.lock:
-            verdict = self.judge_locked(clip.sha, clip.ts, clip.author, item.sensitive)
+            verdict = self.judge_locked(clip.sha, clip.ts, clip.author, item)
             if verdict == _NEWER:
                 self.clip = clip
             others = [c for c in self.links.clients if c is not origin]

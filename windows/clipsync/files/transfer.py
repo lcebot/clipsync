@@ -204,8 +204,9 @@ class Transfers:
             log.info('offer from %s: %s is already complete on disk', origin.name, offer.name)
             with self.lock:
                 idle = not f.running               # or else its last connection finishes it
-            if idle and self._finish(f):
-                origin.send_json(T_HAVE, {'sha256': f.sha})
+            if idle:
+                threading.Thread(target=self._finish_and_answer, args=(f, origin), daemon=True,
+                                 name='clipsync-verify').start()
             return
 
         # A link that dies first has nobody left to answer, so the fetch ends there and then, and a wait
@@ -221,6 +222,15 @@ class Transfers:
                     return
                 f.pulls += 1
             self._start_pull(f)
+
+    def _finish_and_answer(self, f: Fetch, origin: SecureChannel):
+        """Verify a file an earlier transfer left complete, and answer the OFFER for it. On a thread of
+        its own, because that reads the whole file and the link's has other frames to read, the PONG
+        that keeps the link among them."""
+        here = self._finish(f)
+        if here is not None:
+            origin.send_json(*(T_HAVE, {'sha256': f.sha}) if here
+                             else (T_SKIP, {'sha256': f.sha, 'reason': 'what was here of it did not verify'}))
 
     def _open(self, offer: Offer, origin: SecureChannel) -> Fetch:
         """The fetch for this WANT, in the table: the one in place when it can go on, or a new one."""
@@ -340,11 +350,12 @@ class Transfers:
             self.schedule_reask(f)
             self._keep(f.partial)
 
-    def _finish(self, f: Fetch) -> bool:
-        """Verify a complete file and hand it over. True when it is here."""
+    def _finish(self, f: Fetch) -> bool | None:
+        """Verify a complete file and hand it over. Whether it is here, or None when that is another
+        thread's to say, or the fetch has ended."""
         with self.lock:
             if f.over is not None or f.finishing:
-                return False
+                return None
             f.finishing = True
         try:
             path = f.partial.finalize()

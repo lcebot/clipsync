@@ -297,9 +297,12 @@ class FileExchange:
         """
         sha, total, waived = offer.sha, offer.total, offer.limit_waived
         link = 'lan' if origin.lan else 'internet'
-        with self.lock:
-            known = self.current.clip is not None and self.current.clip.sha == offer.bundle
-            if known:
+        held = self.current.clip
+        # Not when the user has edited one of its files: the clipboard then does not hold what is offered.
+        known = (held is not None and held.sha == offer.bundle
+                 and all(self.cache.get(m.sha256) is not None for m in held.content.files()))
+        if known:
+            with self.lock:
                 self.current.judge_locked(offer.bundle, offer.ts, offer.author)
         if known:
             origin.send_json(T_HAVE, {'sha256': sha})
