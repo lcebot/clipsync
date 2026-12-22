@@ -162,9 +162,6 @@ internal object Common {
         }
     }
 
-    /** The user SyncService runs as: whatever starts it here does so with the system context, which is user 0's. */
-    private const val SERVICE_USER = 0
-
     @Volatile
     private var ourUid = -1
 
@@ -389,37 +386,6 @@ internal object Common {
     }
 
     /**
-     * Whose clipboard a call of the clip setter writes to.
-     *
-     * @property from where the answer is read, for the hook log line
-     */
-    class ClipOwner(val from: String, private val read: (args: Array<Any?>) -> Int?) {
-        /** The id of the user, or null when it cannot be told. */
-        fun of(args: Array<Any?>): Int? = read(args)
-    }
-
-    /**
-     * The way to tell whose clipboard `m`, a clip setter, writes to. ClipboardService keeps one for each
-     * user, and the clip setters listed at [clipSetter] name the user in one of three ways:
-     *
-     * - by the `Clipboard` itself, whose field `userId` has it;
-     * - by an int of its own between the uid and the device, `(ClipData, int uid, int userId, int
-     *   deviceId, String)`, as android17-qpr2-release has it. The copying app's uid may be of another
-     *   user there: a clip that comes from another device is set by the system for any user;
-     * - by the uid alone, on the releases before, where the clipboard is always that of the uid's user.
-     */
-    fun clipOwner(m: Method): ClipOwner {
-        val p = m.parameterTypes
-        val board = p.indexOfFirst { it.simpleName == "Clipboard" }
-        if (board >= 0) return ClipOwner("clipboard") { args -> field(args.getOrNull(board), "userId") as? Int }
-        val uidAt = uidArg(m, 0)
-        val int = java.lang.Integer.TYPE
-        if (uidAt >= 0 && p.getOrNull(uidAt + 1) == int && p.getOrNull(uidAt + 2) == int)
-            return ClipOwner("argument") { args -> args.getOrNull(uidAt + 1) as? Int }
-        return ClipOwner("uid") { args -> (args.getOrNull(uidAt) as? Int)?.let { it / PER_USER_RANGE } }
-    }
-
-    /**
      * Tells whether a ClipboardService call comes from this app: the package string names us AND
      * the uid is ours. The package alone is whatever the binder caller passed, so any app could
      * claim it; the uid is the system's own record of the caller. An unreadable uid answers no.
@@ -572,11 +538,9 @@ internal object Common {
      * Pull the ClipData out of a clip-setter call and push it unless we wrote it ourselves, which
      * [isOurCall] decides from the source package and the uid together.
      *
-     * Only a clip for the clipboard of [SERVICE_USER] is pushed. A copy in a work profile, a private
-     * space or a second user belongs to that user, and whether it may leave is for the system to decide:
-     * where it may, ClipboardService puts it onto the clipboards of the related users next, and
-     * SyncService hears of it from its own clipboard listener, which [Entry] lets through in the
-     * background too.
+     * Whichever user copied it, deliberately: a copy in a work profile or by a second user is pushed as
+     * well. Whoever installs the module has chosen to have every copy synced, to devices of their own, and
+     * telling the users apart would tie the push to details of ClipboardService that change between releases.
      *
      * Runs synchronously inside the setter, under ClipboardService's lock, so the grant is issued
      * while this clip is still the primary one: a later copy revokes it, and a grant issued after
@@ -586,14 +550,11 @@ internal object Common {
      * @param clipAt [clipArg]'s answer for the hooked method
      * @param sourceAt [sourceArg]'s answer, or -1 when the overload carries no source package
      * @param uidAt [uidArg]'s answer, or -1
-     * @param owner [clipOwner]'s answer
      * @param granter [uriGranter]'s answer, or null
      */
-    fun onClipSet(svc: Any?, args: Array<Any?>, clipAt: Int, sourceAt: Int, uidAt: Int, owner: ClipOwner,
-                  granter: UriGranter?) {
+    fun onClipSet(svc: Any?, args: Array<Any?>, clipAt: Int, sourceAt: Int, uidAt: Int, granter: UriGranter?) {
         try {
             val clip = args.getOrNull(clipAt) as? ClipData ?: return
-            if (owner.of(args) != SERVICE_USER) return
             val uid = args.getOrNull(uidAt) as? Int
             if (isOurCall(args.getOrNull(sourceAt), uid)) return
             if (svc != null && granter != null && uid != null) grantReads(svc, granter, clip, uid)
@@ -612,11 +573,12 @@ internal object Common {
      * `getPrimaryClip()`, because that is the copying app's clipboard, not ours.
      */
     private fun grantReads(svc: Any, granter: UriGranter, clip: ClipData, uid: Int) {
+        val user = uid / PER_USER_RANGE
         for (i in 0 until clip.itemCount) {
             val item = clip.getItemAt(i) ?: continue
             if (item.uri == null && item.intent?.data == null) continue
             try {
-                granter.grant(svc, item, uid, SERVICE_USER)
+                granter.grant(svc, item, uid, user)
             } catch (t: Throwable) {
                 Log.w(TAG, "uri grant via ${granter.path} failed: $t")
             }
