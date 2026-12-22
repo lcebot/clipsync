@@ -49,7 +49,7 @@ import java.nio.charset.StandardCharsets
  * knows nothing about chunks, offers or relays, and it does not decide when to dial. It holds no
  * link state: which peer has already been given a clip is [Link]'s answer.
  *
- * **Locking.** The monitor is *not* this object's: it is the one `SyncService`
+ * **Locking.** The monitor is *not* this object's: it is the one `SyncCore`
  * holds and every dialler waits on, passed in at construction. That is deliberate
  * and must not be "tidied" into a private lock. The gate a dialler sleeps on asks
  * `(!screenOn && !worthWaking()) || !hasNetwork`, and [PendingClip.worthWaking] reads the pending

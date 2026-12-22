@@ -27,7 +27,7 @@ import java.net.UnknownHostException
 internal class Dialer(
     /** A listed address, or the name of a peer found on the local network, see [Discovery.isMdns]. */
     val target: String,
-    /** The device's one monitor, whose gate every dialer sleeps on; see the service's KDoc. */
+    /** The device's one monitor, whose gate every dialer sleeps on; see [SyncCore]. */
     private val lock: Any,
     private val peers: PeerRegistry,
     private val device: DeviceState,
@@ -223,7 +223,7 @@ internal class Dialer(
                 //
                 // No timeout: everything that can open this gate already notifies it, namely the
                 // device's wake(), which a new clip, one that waits again, the screen coming on and a
-                // network change all call, and its onDestroy, so a poll would only wake every dialer
+                // network change all call, and its stop, so a poll would only wake every dialer
                 // a minute to discover nothing had changed and rewrite status.json for no reason.
                 // On a sleeping phone that is exactly the kind of CPU and file-write churn Doze
                 // batching exists to prevent. The heartbeat keeps status.json fresh; this does

@@ -27,7 +27,7 @@ import io.github.lcebot.clipsync.network.usesLocalNetwork
  */
 internal class Discovery(
     private val ctx: Context,
-    /** The device's one monitor; see the service's KDoc. */
+    /** The device's one monitor; see [SyncCore]. */
     private val lock: Any,
     private val peers: PeerRegistry,
     private val linkOwner: Link.Owner,

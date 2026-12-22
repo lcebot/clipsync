@@ -32,17 +32,17 @@ internal class Sessions internal constructor(
     private val device: DeviceState,
     private val peers: PeerRegistry,
     private val activity: ActivityClock,
+    private val clip: ClipboardBridge,
+    private val files: FileExchange,
+    private val frames: FrameRouter,
+    private val keys: KeyRotation,
+    private val trust: TrustList,
+    private val sleep: SleepKeeper,
     private val host: Host,
 ) {
-    /** The parts a link touches. Read when it does, because some of them are assembled later than this. */
     internal interface Host {
-        val clip: ClipboardBridge
-        val files: FileExchange
-        val frames: FrameRouter
+        /** Asked for when a link needs it, because its dialers run the links of [owner]. */
         val discovery: Discovery
-        val keys: KeyRotation
-        val trust: TrustList
-        val sleep: SleepKeeper
 
         fun refreshStatus()
     }
@@ -52,7 +52,7 @@ internal class Sessions internal constructor(
     /** What a [Link] may ask: state that belongs to the device, not to a peer. */
     val owner: Link.Owner = object : Link.Owner {
         override fun onFrame(link: Link, frame: SecureChannel.Frame) {
-            host.frames.handle(link, frame)
+            frames.handle(link, frame)
         }
 
         override fun onConnected(link: Link) {
@@ -63,30 +63,30 @@ internal class Sessions internal constructor(
                     Node.shortId(c.peerDevice) + "] (" + what + ")")
             // The device completed a link with this key, so the key stays open to it once it moves
             // into the ring.
-            host.trust.record(c.matchedSecret, c.peerDevice)
+            trust.record(c.matchedSecret, c.peerDevice)
             // Tell the peer our key schedule, so it can align its successor with ours. Both ends
             // send one if rotation is on; the frame is harmless either way (a peer without rotation
             // simply ignores it), so it goes out unconditionally when the schedule has anything to
             // say, which is whenever a successor exists, because that is news the peer needs
             // whether or not it is rotating itself.
-            host.keys.sendKeys(c)
+            keys.sendKeys(c)
             peers.announcePeers()
             // Both halves of the handshake carry clip_ts / clip_sha, so this runs on a link we
             // dialled and on one we accepted alike, which is the point: the peer that is behind is
             // as often the one that called us as the one we called.
-            host.clip.catchUp(link)
+            clip.catchUp(link)
             host.refreshStatus()
         }
 
-        override fun currentClip(): Clip? { return host.clip.current() }
+        override fun currentClip(): Clip? { return clip.current() }
 
-        override fun pendingClip(): Clip? { return host.clip.pending.clip() }
+        override fun pendingClip(): Clip? { return clip.pending.clip() }
 
         override fun send(link: Link, clip: Clip) {
             // A file that waited while its peer copied something newer elsewhere. The two clocks are
             // known only so well right after the handshake, and a text costs next to nothing, so that
             // goes out either way and the peer compares the versions.
-            if (clip.content is Content.Text || host.clip.newsTo(link, clip)) {
+            if (clip.content is Content.Text || this@Sessions.clip.newsTo(link, clip)) {
                 this@Sessions.send(link, clip)
                 return
             }
@@ -95,13 +95,13 @@ internal class Sessions internal constructor(
                     ": it holds a newer clip")
         }
 
-        override fun delivered(link: Link, clip: Clip) { host.clip.pending.release(clip) }
+        override fun delivered(link: Link, clip: Clip) { this@Sessions.clip.pending.release(clip) }
 
         override fun isRunning(): Boolean { return device.isRunning() }
 
         override fun isScreenOn(): Boolean { return device.isScreenOn() }
 
-        override fun fallAsleep() { host.sleep.fallAsleep() }
+        override fun fallAsleep() { sleep.fallAsleep() }
 
         override fun config(): Config { return device.config() }
 
@@ -121,14 +121,14 @@ internal class Sessions internal constructor(
                         Node.shortId(c.peerDevice) + ", closed")
                 return
             }
-            host.files.serving.serve(c, who, l.connection())
+            files.serving.serve(c, who, l.connection())
         }
 
         override fun era(): Int { return host.discovery.era }
 
         override fun config(): Config { return device.config() }
 
-        override fun trust(): TrustList { return host.trust }
+        override fun trust(): TrustList { return this@Sessions.trust }
 
         override fun activity(): ActivityClock { return this@Sessions.activity }
     }
@@ -143,8 +143,8 @@ internal class Sessions internal constructor(
      */
     fun send(link: Link, c: Clip) {
         when (val content = c.content) {
-            is Content.Text -> host.clip.sendText(link, c, content)
-            is Content.File, is Content.Group -> host.files.offer(link, c)
+            is Content.Text -> clip.sendText(link, c, content)
+            is Content.File, is Content.Group -> files.offer(link, c)
         }
     }
 
@@ -190,19 +190,19 @@ internal class Sessions internal constructor(
      */
     fun end(l: Link) {
         l.close()
-        host.files.linkGone(l)
+        files.linkGone(l)
         peers.release(l)
         // Stop counting this link as a waiter for anything we were relaying to it, and ask again
         // over the peer's other link for a file that was coming over this one. A release() that let
         // the peer go, here or earlier, has already walked past it, so nothing here asks it again.
-        host.files.relayWaits.onLinkGone(l)
-        host.files.relayServing.onLinkGone(l)
+        files.relayWaits.onLinkGone(l)
+        files.relayServing.onLinkGone(l)
     }
 
     /** The last link to a peer is closed and out of the registry. */
     fun peerGone(pid: String) {
         CopyProgress.drop(pid)
-        host.files.relayWaits.onPeerGone(pid)
+        files.relayWaits.onPeerGone(pid)
         // A target that deferred to that link may dial again.
         host.discovery.linkReleased(pid)
     }

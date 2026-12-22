@@ -4,14 +4,10 @@ import io.github.lcebot.clipsync.config.Config
 
 /**
  * What the parts of the service read about the device as a whole. One implementation, in
- * `SyncService`.
+ * `SyncCore`.
  */
 internal interface DeviceState {
-    /**
-     * The configuration in force. Not set until the first one has loaded, which is why the status
-     * asks only while there is a peer to describe: an invalid configuration is reported before any
-     * has loaded.
-     */
+    /** The configuration in force. */
     fun config(): Config
 
     fun isRunning(): Boolean
