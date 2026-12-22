@@ -25,6 +25,9 @@ import io.github.lcebot.clipsync.config.Config
  * - **the end when the screen is off.** Whether anything still moves is a question about all links
  *   together, since a file that one of them asked for can be on its way to another.
  *
+ * Nothing that sends on a link waits for the peer: every frame goes into the connection's [Outbox],
+ * and one that the peer never takes ends the link, seen by the heartbeat.
+ *
  * [delivered] is per link rather than shared across them: a clip has to reach every peer,
  * so "have I already sent this" is a question each link answers for itself.
  */
@@ -48,8 +51,8 @@ internal class Link private constructor(
         fun pendingClip(): Clip?
 
         /**
-         * Put one clip on one link. Throws like any send; the caller decides what that means. A
-         * return also covers a clip the peer has no use for or no room for, which counts as delivered.
+         * Queue one clip on one link. Throws like any send. A return also covers a clip the peer has no
+         * use for or no room for, which counts as delivered.
          */
         fun send(link: Link, clip: Clip)
 
@@ -68,11 +71,12 @@ internal class Link private constructor(
         fun activity(): ActivityClock
     }
 
-    /** Held while a roster is read and sent on this link, see `PeerRegistry`. */
-    internal val rosterLock = Any()
+    init {
+        conn.queueSends()
+    }
 
-    /** How often a roster was asked for since the last one was sent on this link; a worker is at it while not 0. */
-    internal val rostersAsked = java.util.concurrent.atomic.AtomicInteger()
+    /** Held while a roster is read and queued on this link, see `PeerRegistry`. */
+    internal val rosterLock = Any()
 
     /** The target this link was dialled for: a listed address, or the mDNS service name. */
     internal val target: String = target
@@ -80,8 +84,11 @@ internal class Link private constructor(
     @Volatile
     private var open = true
 
+    /** The clip whose frames were queued last, so that it is not queued twice. Under this link's monitor. */
+    private var handedOver: Clip? = null
+
     /**
-     * The clip this link has already delivered.
+     * The clip this link has already delivered: its frames are written.
      *
      * Per link, not global: a clip has to reach every peer, including one that connects a minute
      * later, so each link tracks its own delivery state rather than sharing one flag that the first
@@ -204,7 +211,7 @@ internal class Link private constructor(
     }
 
     internal fun isOpen(): Boolean {
-        return this.open
+        return this.open && !conn.isClosed()
     }
 
     /**
@@ -212,12 +219,21 @@ internal class Link private constructor(
      * meaningful when there are several links.
      */
     private fun alive(): Boolean {
-        return this.open && owner.isRunning()
+        return isOpen() && owner.isRunning()
     }
 
     override fun close() {
         this.open = false
         conn.close()
+    }
+
+    /**
+     * Close once what is queued on this link has gone out, or shortly after when the peer does not
+     * take it. To everyone here the link is closed as soon as this returns.
+     */
+    internal fun finish() {
+        this.open = false
+        conn.finish()
     }
 
     /**
@@ -230,42 +246,36 @@ internal class Link private constructor(
         try {
             conn.sendJson(Wire.T_BYE, org.json.JSONObject().put("reason", reason))
         } catch (ignored: Exception) {
-            // it is going away regardless; a peer that cannot hear the reason still sees the close
+            // closed already; there is nobody left to tell
         }
-        close()
+        finish()
     }
 
     /** This device closed the link because its screen is off and nothing moved. */
     @Volatile
-    internal var asleep = false
-        private set
+    private var asleep = false
 
-    /** Close this link because the device sleeps. True for the first caller, who then says [bye]. */
-    internal fun startSleep(): Boolean {
-        synchronized(this) {
-            if (asleep) return false
-            asleep = true
-            return true
-        }
+    /**
+     * Close this link because the device sleeps.
+     *
+     * The goodbye is worth its frame. A link that simply closes leaves the peer unable to tell a device
+     * that went to sleep from one that crashed, for as long as its read timeout, and the two call for
+     * opposite responses, redial soon versus leave it alone. A peer that has just dialled would see a
+     * reset, which reads as a fault and is not one.
+     */
+    internal fun sleep() {
+        asleep = true
+        bye(Wire.BYE_IDLE)
     }
-
-    /** A PING is on its way out. A dead link with a full buffer can hold one there for minutes. */
-    private val pinging = java.util.concurrent.atomic.AtomicBoolean()
 
     /**
      * One keep-alive frame, sent by the device's single heartbeat. Carries `t1` so the peer's
-     * PONG can be turned into a clock offset; see [clockOffset]. Does nothing while the previous one
-     * is still being written, so a dead link never holds more than one of the threads that ping.
+     * PONG can be turned into a clock offset; see [clockOffset].
      */
     internal fun ping() {
-        if (!alive() || !pinging.compareAndSet(false, true)) return
-        try {
-            val j = org.json.JSONObject()
-            j.put("t1", System.currentTimeMillis())
-            conn.sendJson(Wire.T_PING, j)
-        } finally {
-            pinging.set(false)
-        }
+        val j = org.json.JSONObject()
+        j.put("t1", System.currentTimeMillis())
+        conn.sendJson(Wire.T_PING, j)
     }
 
     /** PONGs received, which is how [answers] sees the peer reply to its PING. */
@@ -285,17 +295,13 @@ internal class Link private constructor(
      */
     internal fun answers(): Boolean {
         val before = pongs.get()
-        // On its own thread, because a send blocks once a dead link's buffer is full, or behind
-        // another thread that is already blocked in one.
-        Thread({
-            try {
-                ping()
-            } catch (ignored: Exception) {
-                // no PONG will come, which is the answer
-            }
-        }, "clipsync-probe").start()
+        try {
+            ping()
+        } catch (e: java.io.IOException) {
+            return false        // closed, so no PONG will come
+        }
         val until = SystemClock.elapsedRealtime() + PROBE_MS
-        while (this.open && SystemClock.elapsedRealtime() < until) {
+        while (isOpen() && SystemClock.elapsedRealtime() < until) {
             if (pongs.get() != before) return true
             try {
                 Thread.sleep(PROBE_POLL_MS)
@@ -312,18 +318,37 @@ internal class Link private constructor(
      *
      * Idempotent, because it is called on connect and whenever the device has news, and a peer must get
      * a clip exactly once however many of those fire.
+     *
+     * It counts as delivered once its frames are written, not when they are queued: a link that fails
+     * before then must not have let go of the clip, which would leave nothing to wake the radio for it.
      */
     @Synchronized
     internal fun deliver() {
         val clip = owner.pendingClip() ?: return
-        if (hasDelivered(clip)) return
-        // Marked after the send, not before: marking first would let a link claim delivery it never
-        // made if the send throws, skipping `delivered` and leaving the clip stuck pending. The cost
-        // of this order is a possible duplicate if the send half-succeeds, which the peer discards
-        // by version.
+        if (clip.sameVersion(handedOver)) return
+        handedOver = clip
         owner.send(this, clip)
-        delivered = clip
-        owner.delivered(this, clip)
+        conn.afterSends {
+            delivered = clip
+            owner.delivered(this, clip)
+        }
+    }
+
+    /**
+     * [deliver], on this link's own queue, so that the caller neither builds a large frame nor waits
+     * for a delivery already going on. Does nothing on a link that is closed.
+     */
+    internal fun deliverSoon() {
+        try {
+            conn.afterSends {
+                try {
+                    deliver()
+                } catch (e: Exception) {
+                    if (isOpen()) throw e       // closing refuses new frames, and must not lose the goodbye over it
+                }
+            }
+        } catch (ignored: java.io.IOException) {
+        }
     }
 
     /** Has this link delivered this very clip? */

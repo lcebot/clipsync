@@ -34,6 +34,9 @@ sealed interface PairUi {
     /** Which side of the conversation this device is on; it decides the title and the body. */
     val offering: Boolean
 
+    /** Local network access was refused, and neither side of pairing works without it. */
+    data class NoLocalAccess(override val offering: Boolean) : PairUi
+
     /** Deriving the channel key, binding and advertising. The code cannot exist yet. */
     data object Opening : PairUi {
         override val offering = true
@@ -76,6 +79,18 @@ sealed interface PairUi {
     }
 
     data class Finished(override val offering: Boolean, val message: String) : PairUi
+}
+
+/** What a pairing session is opened for. [offering] is the side of the conversation it puts this device on. */
+enum class PairGoal(val offering: Boolean) {
+    /** Hand out the key this device has. */
+    OFFER(true),
+
+    /** Make the first key, then hand it out. */
+    GENERATE(true),
+
+    /** Get the key from another device. */
+    JOIN(false),
 }
 
 /** A caller proved it knows the code and now waits for a person to say yes. */
@@ -131,10 +146,21 @@ class PairController(
         return n
     }
 
+    fun begin(goal: PairGoal) = when (goal) {
+        PairGoal.OFFER -> offer()
+        PairGoal.GENERATE -> generateAndOffer()
+        PairGoal.JOIN -> browse()
+    }
+
+    /** The user refused local network access: say what it is for, until they grant it or leave. */
+    fun noLocalAccess(goal: PairGoal) {
+        set(PairUi.NoLocalAccess(goal.offering))
+    }
+
     // ------------------------------------------------------------------ offering
 
     /** Offers this device's key. */
-    fun offer() {
+    private fun offer() {
         set(PairUi.Opening)
         launchIo { offerStored() }
     }
@@ -157,7 +183,7 @@ class PairController(
      * The first device: make a key, save it with discovery on (pairing is mDNS at both ends), start
      * the service on it, then offer it like any other device would.
      */
-    fun generateAndOffer() {
+    private fun generateAndOffer() {
         set(PairUi.Opening)
         launchIo {
             try {
@@ -248,10 +274,6 @@ class PairController(
     }
 
     // ------------------------------------------------------------------ joining
-
-    fun join() {
-        browse()
-    }
 
     fun browse() {
         set(PairUi.Browsing)

@@ -200,6 +200,15 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
                 // it is closing regardless; the dialler falls back to its own timeout
             }
             Logger.i("inbound $from: that is this device")
+        } catch (e: Connection.OtherVersion) {
+            // Answered for the same reason: the dialler reads our version from it and says that the two
+            // differ. Closed without a word, it would take the silence for a key we do not accept.
+            try {
+                if (c != null) c.sendHello(ctx, 0, "")
+            } catch (ignored: Exception) {
+                // it is closing regardless
+            }
+            Logger.i("inbound $from: $e")
         } catch (e: Exception) {
             Logger.i("inbound $from: $e")
         } finally {

@@ -160,7 +160,7 @@ object SettingsRules {
         if (Config.checkRange(v.fileMb, 1, 4096, "MB") != null) return null
         val internet = v.fileMb.trim { it <= ' ' }.toLong()
         val lan = v.fileMbLocal.trim { it <= ' ' }.toLong()
-        return if (lan < internet) ConfigProblem.BelowFileLimit(internet) else null
+        return Config.checkLanLimit(lan * MIB, internet * MIB)
     }
 
     /**

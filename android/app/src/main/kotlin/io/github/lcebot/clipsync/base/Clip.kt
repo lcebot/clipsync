@@ -13,8 +13,13 @@ internal sealed interface Content {
     /** The user lifted the size limits for it. */
     val limitWaived: Boolean
 
-    /** [toString] is what the log calls it. */
-    class Text(val text: String) : Content {
+    /**
+     * [toString] is what the log calls it.
+     *
+     * @param sensitive the app it was copied from marked it as something not to show, such as a
+     *                  password. It says how to treat the text and is no part of it, so [sha] leaves it out.
+     */
+    class Text(val text: String, val sensitive: Boolean) : Content {
         override val sha: String = Hex.sha256(normalise(text))
         override val files: List<FileRef> get() = emptyList()
         override val limitWaived: Boolean get() = false

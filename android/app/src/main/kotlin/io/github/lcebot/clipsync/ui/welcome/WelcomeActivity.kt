@@ -9,6 +9,8 @@ import androidx.activity.viewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import io.github.lcebot.clipsync.ui.common.LocalNetworkAccess
+import io.github.lcebot.clipsync.ui.pair.PairGoal
 import io.github.lcebot.clipsync.ui.pair.PairSheetHost
 import io.github.lcebot.clipsync.ui.pair.PairViewModel
 import io.github.lcebot.clipsync.ui.theme.ClipSyncTheme
@@ -25,6 +27,7 @@ import kotlinx.coroutines.launch
  */
 class WelcomeActivity : ComponentActivity() {
     private val pairing: PairViewModel by viewModels()
+    private val localNetwork = LocalNetworkAccess(this) { granted -> pairing.begin(granted) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,13 +51,18 @@ class WelcomeActivity : ComponentActivity() {
         setContent {
             ClipSyncTheme {
                 WelcomeScreen(
-                    onJoin = pairing::join,
-                    onGenerate = pairing::generateAndOffer,
+                    onJoin = { pair(PairGoal.JOIN) },
+                    onGenerate = { pair(PairGoal.GENERATE) },
                     onManual = { finish() },
                 )
-                PairSheetHost(pairing)
+                PairSheetHost(pairing, onAllow = { localNetwork.request(orSettings = true) })
             }
         }
+    }
+
+    private fun pair(goal: PairGoal) {
+        pairing.want(goal)
+        localNetwork.request(orSettings = false)
     }
 
     companion object {

@@ -18,6 +18,7 @@ import io.github.lcebot.clipsync.service.Status
 import io.github.lcebot.clipsync.sync.ClipboardBridge
 import io.github.lcebot.clipsync.sync.SharedFiles
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,8 +37,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * One copy from the share sheet, from the question about the limits to the last byte reaching the
- * last device.
+ * One copy from the share sheet, from sizing the files to the last byte reaching the last device.
  *
  * Process-wide rather than tied to the sheet, because the user may send the sheet to the background
  * and the copy has to carry on without it; the sheet only shows [state] and passes on the user's
@@ -98,20 +98,26 @@ internal object ShareJob {
 
     /** The user sent the sheet away, so the outcome is told in a toast. */
     @Volatile var background = false
+        private set
 
     private var job: Job? = null
-    private var asked: Request? = null
 
-    private class Request(
-        val ctx: Context,
-        val uris: List<Uri>,
-        val names: List<String>,
+    /** The question on screen, waiting for its answer. */
+    private var asked: CompletableDeferred<Choice>? = null
+
+    /** Where a copy of [total] bytes can go, as things stand. */
+    private class Plan(
         val total: Long,
         val routes: List<Routes.Route>,
         val alive: Boolean,
         val lan: Long,
         val internet: Long,
-    )
+    ) {
+        /** Whom the limits keep the copy from: devices, or kinds of link while no device is connected. */
+        val refused: Set<String?> =
+            if (routes.isNotEmpty()) routes.filter { it.over }.mapTo(HashSet()) { it.peer.session }
+            else setOfNotNull("lan".takeIf { total > lan }, "internet".takeIf { total > internet })
+    }
 
     @Synchronized
     fun start(ctx: Context, uris: List<Uri>): Long {
@@ -121,7 +127,7 @@ internal object ShareJob {
         CopyProgress.clear()
         ui.value = Ui.Reading(uris.size)
         val mine = ++id
-        job = scope.launch { size(ctx.applicationContext, uris) }
+        job = scope.launch { run(ctx.applicationContext, uris) }
         return mine
     }
 
@@ -138,9 +144,30 @@ internal object ShareJob {
 
     @Synchronized
     fun answer(choice: Choice) {
-        val r = asked ?: return
+        asked?.complete(choice)
         asked = null
-        job = scope.launch { copy(r, waived = choice == Choice.ALL) }
+    }
+
+    /** The sheet goes behind the app it came from, where it can ask nothing any more. */
+    @Synchronized
+    fun toBackground() {
+        background = true
+        answer(Choice.SKIP_OVER)
+    }
+
+    /**
+     * Put `question` to the user and wait for the answer. With the sheet in the background nobody would
+     * see it, and the limits hold.
+     */
+    private suspend fun ask(question: Ui): Choice {
+        val job = currentCoroutineContext().job
+        val answer = CompletableDeferred<Choice>()
+        synchronized(this) {
+            if (background) return Choice.SKIP_OVER
+            show(job, question)
+            asked = answer
+        }
+        return answer.await()
     }
 
     /**
@@ -153,45 +180,40 @@ internal object ShareJob {
         ui.value = next
     }
 
-    /**
-     * Size the files and decide whether to ask. With devices connected only their limits count; with
-     * none, both do, since either kind may connect later and a device must never be dropped without
-     * the user having chosen it.
-     */
-    private suspend fun size(ctx: Context, uris: List<Uri>) {
+    /** Size the files, ask about the limits if need be, and copy. */
+    private suspend fun run(ctx: Context, uris: List<Uri>) {
         val described = uris.map { ProviderFiles.describe(ctx, it) }
-        val total = described.sumOf { Math.max(0L, it.second) }
+        val p = planFor(ctx, described.sumOf { Math.max(0L, it.second) })
+        val waived = question(p)?.let { ask(it) } == Choice.ALL
+        copy(ctx, uris, described.map { it.first }, p, waived)
+    }
+
+    private fun planFor(ctx: Context, total: Long): Plan {
         val p = Config.raw(ctx)
-        val internet = Setting.MAX_FILE_BYTES.of(p)
-        val lan = Setting.MAX_FILE_BYTES_LOCAL.of(p)
         val status = Status.read(ctx)
         val alive = status.alive()
         val peers = if (alive) status.peers else emptyList()
-        val routes = Routes.plan(ctx, peers, total)
-        val r = Request(ctx, uris, described.map { it.first }, total, routes, alive, lan, internet)
+        return Plan(total, Routes.plan(ctx, peers, total), alive, Setting.MAX_FILE_BYTES_LOCAL.of(p),
+                Setting.MAX_FILE_BYTES.of(p))
+    }
 
-        val question: Ui? = if (routes.isNotEmpty()) {
-            val over = routes.count { it.over }
-            when {
-                over == 0 -> null
-                over == routes.size || routes.map { it.limit }.distinct().size == 1 ->
-                    Ui.OverLimit(total, routes.maxOf { it.limit })
-                else -> Ui.SomeOver(total, tree(routes))
-            }
-        } else when {
-            total <= internet -> null
-            total <= lan -> Ui.SomeOver(total, emptyList())
-            else -> Ui.OverLimit(total, Math.max(lan, internet))
+    /**
+     * What to ask about the limits, or null when the copy is within all of them. With devices connected
+     * only their limits count; with none, both do, since either kind may connect later and a device must
+     * never be dropped without the user having chosen it.
+     */
+    private fun question(p: Plan): Ui? = if (p.routes.isNotEmpty()) {
+        val over = p.routes.count { it.over }
+        when {
+            over == 0 -> null
+            over == p.routes.size || p.routes.map { it.limit }.distinct().size == 1 ->
+                Ui.OverLimit(p.total, p.routes.maxOf { it.limit })
+            else -> Ui.SomeOver(p.total, tree(p.routes))
         }
-        if (question == null) {
-            copy(r, waived = false)
-            return
-        }
-        val job = currentCoroutineContext().job
-        synchronized(this) {
-            show(job, question)
-            asked = r
-        }
+    } else when {
+        p.total <= p.internet -> null
+        p.total <= p.lan -> Ui.SomeOver(p.total, emptyList())
+        else -> Ui.OverLimit(p.total, Math.max(p.lan, p.internet))
     }
 
     /** The devices in the order the sheet lists them: each relay followed by the devices it serves. */
@@ -211,12 +233,13 @@ internal object ShareJob {
     }
 
     /** Copy the files into this app's cache, put them on the clipboard, and follow them out. */
-    private suspend fun copy(r: Request, waived: Boolean) {
-        val ctx = r.ctx
-        val going = r.routes.count { waived || !it.over }
+    private suspend fun copy(ctx: Context, uris: List<Uri>, names: List<String>, planned: Plan, agreed: Boolean) {
+        var plan = planned
+        var waived = agreed
+        var going = plan.routes.count { waived || !it.over }
         // While the files are copied here and while they go out are one run, so the bar fills once:
         // the two halves of it, when there is anywhere for them to go.
-        val halves = if (going > 0) 2 else 1
+        var halves = if (going > 0) 2 else 1
         val job = currentCoroutineContext().job
         val clipboard = ctx.getSystemService(ClipboardManager::class.java)
         var unreadable = ""
@@ -224,9 +247,9 @@ internal object ShareJob {
         val shared = SharedFiles.begin(ctx).use { files ->
             var done = 0L
             var shown = 0L
-            for ((i, uri) in r.uris.withIndex()) {
-                val name = r.names[i]
-                show(job, Ui.Copying(r.uris.size, going, done / halves, r.total, name))
+            for ((i, uri) in uris.withIndex()) {
+                val name = names[i]
+                show(job, Ui.Copying(uris.size, going, done / halves, plan.total, name))
                 try {
                     files.copy(uri, name, ProviderFiles.mimeOf(ctx, uri, name)) { n ->
                         job.ensureActive()
@@ -234,7 +257,7 @@ internal object ShareJob {
                         val now = System.nanoTime()
                         if (now - shown > FRAME_NS) {
                             shown = now
-                            show(job, Ui.Copying(r.uris.size, going, done / halves, Math.max(r.total, done), name))
+                            show(job, Ui.Copying(uris.size, going, done / halves, Math.max(plan.total, done), name))
                         }
                     }
                 } catch (e: Exception) {
@@ -244,11 +267,22 @@ internal object ShareJob {
                     return@use null
                 }
             }
+            // An app that shares a file may not say how large it is, or be wrong about it. The copies
+            // tell, and when they are kept from anyone the user has not been asked about, ask now.
+            // Before the copies are kept, so that calling it off here leaves nothing behind.
+            if (!waived && files.bytes != plan.total) {
+                val real = planFor(ctx, files.bytes)
+                if (!plan.refused.containsAll(real.refused)) waived = question(real)?.let { ask(it) } == Choice.ALL
+                plan = real
+                going = plan.routes.count { waived || !it.over }
+                halves = if (going > 0) 2 else 1
+                show(job, Ui.Copying(uris.size, going, done / halves, plan.total, names.last()))
+            }
             val refs = try {
                 files.finish()
             } catch (e: Exception) {
                 Logger.w("share: cannot keep the copies: $e")
-                unreadable = r.names[0]
+                unreadable = names[0]
                 return@use null
             }
             // First file first: an app that pastes a single item takes that one.
@@ -275,7 +309,7 @@ internal object ShareJob {
         // The id the copy goes out under: a single file is offered as itself, several as a group.
         val sha = if (refs.size == 1) refs[0].sha256 else FileGroup.idOf(refs.map { it.sha256 })
 
-        if (!r.alive) {
+        if (!plan.alive) {
             // No service to let go of the shares before this one, and none that uses them.
             SharedFiles.sweep(ctx) { emptySet() }
             end(ctx, Ui.Local(refs.size))

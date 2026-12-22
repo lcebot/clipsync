@@ -20,10 +20,11 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.ui.common.LocalNetworkAccess
 import io.github.lcebot.clipsync.ui.pair.PairEvent
+import io.github.lcebot.clipsync.ui.pair.PairGoal
 import io.github.lcebot.clipsync.ui.pair.PairSheetHost
 import io.github.lcebot.clipsync.ui.pair.PairViewModel
-import io.github.lcebot.clipsync.ui.status.LocalNetwork
 import io.github.lcebot.clipsync.ui.theme.ClipSyncTheme
 import io.github.lcebot.clipsync.ui.theme.drawEdgeToEdge
 import io.github.lcebot.clipsync.ui.welcome.WelcomeActivity
@@ -61,13 +62,10 @@ class MainActivity : ComponentActivity() {
         if (r.data?.getBooleanExtra(WelcomeActivity.EXTRA_KEY_CHANGED, false) == true) vm.onKeyChanged()
     }
 
-    /**
-     * After a second refusal the system answers without showing its dialog, and only the app's own
-     * page in system settings can grant the permission, so a refusal that came with no rationale to
-     * show leads there.
-     */
-    private val localNetwork = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted && !shouldShowRequestPermissionRationale(LocalNetwork.PERMISSION)) openAppDetails()
+    /** Asked for to pair, and on its own from the settings page's notice. */
+    private val localNetwork = LocalNetworkAccess(this) { granted ->
+        val turnedOn = granted && pairing.wanted != null && vm.prepareToPair()
+        pairing.begin(granted, notice = if (turnedOn) R.string.pair_turned_discovery_on else null)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -91,11 +89,12 @@ class MainActivity : ComponentActivity() {
                     MainScreen(
                         vm = vm,
                         onPair = {
-                            pairing.offer(notice = if (vm.prepareToPair()) R.string.pair_turned_discovery_on else null)
+                            pairing.want(PairGoal.OFFER)
+                            localNetwork.request(orSettings = false)
                         },
                         onSetup = ::openWelcome,
                         onBatteryFix = ::openBatterySettings,
-                        onLocalNetworkFix = { localNetwork.launch(LocalNetwork.PERMISSION) },
+                        onLocalNetworkFix = { localNetwork.request(orSettings = true) },
                         // No message of the app's own: the system confirms every clipboard write.
                         onCopy = { text ->
                             getSystemService(ClipboardManager::class.java)
@@ -104,7 +103,7 @@ class MainActivity : ComponentActivity() {
                     )
                     SideEffect { composed = true }
                 }
-                PairSheetHost(pairing)
+                PairSheetHost(pairing, onAllow = { localNetwork.request(orSettings = true) })
             }
         }
         holdFirstFrame()
@@ -170,14 +169,6 @@ class MainActivity : ComponentActivity() {
             } catch (e2: Exception) {
                 Logger.w("no battery optimisation settings on this ROM", e2)
             }
-        }
-    }
-
-    private fun openAppDetails() {
-        try {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(Uri.parse("package:$packageName")))
-        } catch (e: Exception) {
-            Logger.w("no app details page on this ROM", e)
         }
     }
 }

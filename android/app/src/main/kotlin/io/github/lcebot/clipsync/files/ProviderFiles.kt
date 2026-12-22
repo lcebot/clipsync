@@ -55,7 +55,14 @@ object ProviderFiles {
         return mimeFor(try { ctx.contentResolver.getType(uri) } catch (e: Exception) { null }, name)
     }
 
-    /** Describe and hash a clip URI. Null (and a log line) if unreadable or over `maxBytes`. */
+    /** The file is larger than whoever asked for it can use. */
+    class TooLarge internal constructor(name: String, max: Long) : Exception("$name is over $max bytes")
+
+    /**
+     * Describe and hash a clip URI. Null (and a log line) if unreadable.
+     *
+     * @throws TooLarge if it is over `maxBytes`, found from what its provider says or else while reading
+     */
     fun stat(ctx: Context, uri: Uri, maxBytes: Long): FileRef? {
         val scheme = uri.scheme ?: ""
         try {
@@ -76,7 +83,7 @@ object ProviderFiles {
                 Logger.i("uri: unsupported scheme $scheme")
                 return null
             }
-            if (size > maxBytes) { Logger.i("uri: $size bytes > limit: $name"); return null }
+            if (size > maxBytes) throw TooLarge(name, maxBytes)
             if (!name.contains(".") && mime != null) {
                 val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
                 if (ext != null) name = "$name.$ext"
@@ -89,11 +96,13 @@ object ProviderFiles {
                     val n = inp.read(buf)
                     if (n <= 0) break
                     total += n
-                    if (total > maxBytes) { Logger.i("uri: more than $maxBytes bytes, skipped: $name"); return null }
+                    if (total > maxBytes) throw TooLarge(name, maxBytes)
                     md.update(buf, 0, n)
                 }
             }
             return FileRef(uri, name, mimeFor(mime, name), total, Hex.encode(md.digest()))
+        } catch (e: TooLarge) {
+            throw e
         } catch (e: SecurityException) {
             Logger.i("uri: no permission (" + e.message + "): " + uri)
         } catch (e: Exception) {

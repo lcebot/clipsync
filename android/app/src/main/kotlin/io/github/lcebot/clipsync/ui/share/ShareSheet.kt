@@ -69,9 +69,10 @@ import kotlinx.coroutines.delay
 import java.util.Locale
 
 /**
- * The share sheet: one sheet that moves through the copy, asking about the limits first when the
- * copy is over some of them, then filling one bar while the files are copied here and go out, and
- * ending on where they went.
+ * The share sheet: one sheet that moves through the copy, filling one bar while the files are copied
+ * here and go out, and ending on where they went. It asks about the limits as soon as the copy is known
+ * to be over some of them: at the start, or after the copying when an app did not say how large its
+ * files are.
  *
  * Its parts come and go in place as the copy moves on, so the sheet changes rather than being
  * replaced: the title and the line under it cross-fade, the bar and the device list open and close

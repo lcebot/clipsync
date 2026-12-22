@@ -19,6 +19,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketAddress
 import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -246,6 +247,8 @@ class Connection : AutoCloseable {
         /** Two short JSON frames is all a pairing channel ever carries. */
         private const val PAIR_MAX_FRAME = 4096
 
+        /** How long the frames still queued may take to go out before [finish] closes without them. */
+        private const val LINGER_MS = 2_000L
     }
 
     private val socket: Socket
@@ -301,6 +304,17 @@ class Connection : AutoCloseable {
      */
     val peerDevice: String
     private val sendLock = Any()
+
+    /**
+     * What a link still has to write; null on a connection that carries no link, whose frames are
+     * written by whoever sends them. See [queueSends].
+     */
+    @Volatile
+    private var outbox: Outbox? = null
+
+    /** [finish] is seeing the last frames out, and closes the socket itself. */
+    @Volatile
+    private var leaving = false
 
     /**
      * Told of each piece of a frame and not of each frame, because a chunk or a large text can take
@@ -459,8 +473,7 @@ class Connection : AutoCloseable {
         if (f.type != Wire.T_HELLO) throw IOException("expected HELLO, got frame type " + f.type)
         val theirs = Hello.parse(JSONObject(String(f.payload, StandardCharsets.UTF_8)))
         if (theirs.v != Wire.PROTOCOL_VERSION)
-            throw IOException("protocol version mismatch (peer speaks " + theirs.v +
-                ", we speak " + Wire.PROTOCOL_VERSION + ")")
+            throw OtherVersion(theirs.v)
         val them = PeerInfo.of(theirs, peerName, remote.port,
             if (inbound && theirs.has(Hello.K_LAN)) theirs.lan else onMyLan)
         declared = them
@@ -496,8 +509,16 @@ class Connection : AutoCloseable {
      * under no key it accepts from us, and closed.
      */
     private fun refusedByPeer(e: IOException): IOException {
-        return if (inbound) e else IOException("closed during the handshake (the peer may hold another key)", e)
+        return if (inbound) e else OtherKey(e)
     }
+
+    /** The peer speaks another version of the protocol. */
+    class OtherVersion internal constructor(theirs: Int) :
+        IOException("protocol version mismatch (peer speaks $theirs, we speak ${Wire.PROTOCOL_VERSION})")
+
+    /** The peer closed on our proof of the key, see [refusedByPeer]. */
+    class OtherKey internal constructor(cause: IOException) :
+        IOException("closed during the handshake (the peer may hold another key)", cause)
 
     /**
      * The peer reached by this connection turned out to be this device.
@@ -646,7 +667,7 @@ class Connection : AutoCloseable {
         var off = 0
         while (off < buf.size) {
             val left = handshakeDeadline - SystemClock.elapsedRealtime()
-            if (left <= 0) throw IOException("handshake did not finish in " + HANDSHAKE_TIMEOUT_MS / 1000 + "s")
+            if (left <= 0) throw SocketTimeoutException("handshake did not finish in " + HANDSHAKE_TIMEOUT_MS / 1000 + "s")
             socket.setSoTimeout(left.toInt())
             val n = `in`.read(buf, off, buf.size - off)
             if (n < 0) throw EOFException("closed during the handshake")
@@ -654,7 +675,40 @@ class Connection : AutoCloseable {
         }
     }
 
+    /**
+     * From here on every frame goes out through an [Outbox], so that no caller waits for the peer.
+     * For a link, once its HELLOs are exchanged: a handshake is a conversation, and a data connection
+     * has a thread of its own whose pace the peer is meant to set.
+     */
+    internal fun queueSends() {
+        outbox = Outbox { e ->
+            if (!isClosed()) Logger.i("$peer: sending failed, closing the link: $e")
+            shut()
+        }
+    }
+
+    /**
+     * Send one frame. On a link it is queued, and the only thing that fails here is a connection
+     * that has closed; an error in the writing closes it.
+     */
     fun send(type: Int, payload: ByteArray) {
+        val q = outbox
+        if (q == null) transmit(type, payload) else q.post { transmit(type, payload) }
+    }
+
+    /** Run `work` once every frame sent so far on this link is written. An error in it closes the link. */
+    internal fun afterSends(work: () -> Unit) {
+        val q = outbox ?: throw IllegalStateException("not a link")
+        q.post(work)
+    }
+
+    /** Is there nothing on its way out? */
+    internal fun sendsIdle(): Boolean = outbox?.isIdle() ?: true
+
+    /** How long a link has had something to write without any of it getting out. */
+    internal fun stuckFor(): Long = outbox?.stuckFor() ?: 0
+
+    private fun transmit(type: Int, payload: ByteArray) {
         val pt = ByteArray(1 + payload.size)
         pt[0] = type.toByte()
         System.arraycopy(payload, 0, pt, 1, payload.size)
@@ -672,6 +726,7 @@ class Connection : AutoCloseable {
             val n = Math.min(PIECE, len - off)
             out.write(frame, off, n)
             off += n
+            outbox?.progressed()
             if (!keepsQuiet(type)) activity?.touch()
         }
         out.flush()
@@ -790,8 +845,37 @@ class Connection : AutoCloseable {
         return Frame(pt[0].toInt() and 0xff, pt.copyOfRange(1, n))
     }
 
+    /** Close at once, unless [finish] is about to: what it still has to write is the goodbye. */
     override fun close() {
+        if (!leaving) shut()
+    }
+
+    /**
+     * Take no more frames, and close once the queued ones are out or [LINGER_MS] have passed,
+     * whichever comes first. Returns at once.
+     */
+    internal fun finish() {
+        if (leaving || isClosed()) return
+        val q = outbox
+        if (q == null) {
+            shut()
+            return
+        }
+        leaving = true
+        q.finish()
+        val t = Thread({
+            q.awaitDrained(LINGER_MS)
+            shut()
+        }, "clipsync-finish")
+        t.isDaemon = true
+        t.start()
+    }
+
+    internal fun isClosed(): Boolean = socket.isClosed
+
+    private fun shut() {
         try { socket.close() } catch (ignored: IOException) {}
+        outbox?.drop()
     }
 
     class Frame internal constructor(val type: Int, val payload: ByteArray)

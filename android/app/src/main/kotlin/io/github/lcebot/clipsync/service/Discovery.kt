@@ -5,15 +5,23 @@ package io.github.lcebot.clipsync.service
 import android.content.Context
 import android.net.Network
 import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.OsConstants
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.Config
 import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Link
+import io.github.lcebot.clipsync.network.LocalNetwork
 import io.github.lcebot.clipsync.network.Mdns
 import io.github.lcebot.clipsync.network.PeerRegistry
 import io.github.lcebot.clipsync.security.Node
+import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 /**
  * How this device finds its peers and how they find it: the listening socket and its mDNS
@@ -120,7 +128,34 @@ internal class Discovery(
          * about whether the peer is there.
          */
         private const val MDNS_MISSES = 4
+
+        /**
+         * What the sheet says about a dial that failed: what the user can check or do. The error itself
+         * is in the log.
+         */
+        private fun failureText(e: Exception): Int = when (e) {
+            is Connection.OtherVersion -> R.string.peer_other_version
+            is Connection.OtherKey -> R.string.peer_other_key
+            is UnknownHostException -> R.string.peer_unknown_host
+            // A machine that is off does not answer on the LAN either, which arrives as no route to it.
+            is SocketTimeoutException, is NoRouteToHostException -> R.string.peer_timeout
+            is ConnectException -> when ((e.cause as? ErrnoException)?.errno) {
+                OsConstants.ECONNREFUSED -> R.string.peer_not_listening
+                OsConstants.ETIMEDOUT, OsConstants.EHOSTUNREACH -> R.string.peer_timeout
+                else -> R.string.peer_failed
+            }
+            else -> R.string.peer_failed
+        }
     }
+
+    /** The target's advertisement is gone, so there is no address to dial. */
+    private class NotAdvertised : IOException("no longer advertising on this network")
+
+    /**
+     * May this device look for peers on the LAN and be found there: both the setting and the system
+     * have to allow it. Asked each time, because the permission can be granted while this runs.
+     */
+    private fun onLocalNetwork(): Boolean = device.config().discovery && LocalNetwork.granted(ctx)
 
     // ------------------------------------------------------------------ listening
     @Volatile
@@ -191,7 +226,7 @@ internal class Discovery(
      *
      * Tied to the same switch as browsing: "Local network discovery" is one idea to the user, and
      * a device that looks for peers on the LAN but hides from them is not one of the ways anybody
-     * wants it to work.
+     * wants it to work. Without [LocalNetwork] access there is neither, and the settings page says so.
      *
      * @param why a phrase for the log when this is a re-advertisement, or null at start-up, where
      *            "listening on …" has already said everything
@@ -205,9 +240,16 @@ internal class Discovery(
             advert = null
             a?.close()
             val cfg = device.config()
-            if (!cfg.discovery || server == null) return
+            if (!onLocalNetwork() || server == null) return
             advert = Mdns.advertise(ctx, Node.name(), cfg.port)
-            if (why != null) Logger.i("mDNS re-advertising $why")
+            if (why != null && advert != null) Logger.i("mDNS re-advertising $why")
+        }
+    }
+
+    /** Advertise if nothing is advertised and it may be: access was granted since the last try. */
+    private fun advertiseIfAllowed() {
+        synchronized(listenLock) {
+            if (advert == null) republishAdvert("now that it can")
         }
     }
 
@@ -510,21 +552,21 @@ internal class Discovery(
                     else syncDialers()
                     return
                 } catch (e: Exception) {
-                    if (l != null && !l.isOpen()) {
-                        // We closed it: the network changed, the configuration was reloaded, or the
-                        // heartbeat found it dead. The read failing afterwards
-                        // is the consequence, not the cause, and calling it a fault would put a red
-                        // "Socket closed" against every target every time the phone changes network.
-                        // Only the catch can tell these apart, because by the time the finally runs
-                        // the link has been closed either way.
+                    if (l != null) {
+                        // A link that was up and ended: the network changed, the configuration was
+                        // reloaded, the heartbeat found it dead, or the peer went away. Nothing to act
+                        // on yet, so no fault; if the peer cannot be reached again, the next dial says why.
+                        if (l.isOpen()) Logger.i("$target: $e")
+                        note(ctx.getString(R.string.peer_disconnected), Status.Why.WAITING)
+                    } else if (e is NotAdvertised) {
+                        // The peer left the network, which is the ordinary end of a visit. The target goes
+                        // too, once enough browses have missed it.
                         note(ctx.getString(R.string.peer_disconnected), Status.Why.WAITING)
                     } else {
                         Logger.i("$target: $e")
                         // The one branch that IS a fault: a timeout, a refusal, a name that will not
-                        // resolve. The message, not the class name: "Connection timed out" is what
-                        // the user can act on, "java.net.SocketTimeoutException" is not.
-                        note(if (e.message != null) e.message else e.javaClass.simpleName,
-                                Status.Why.FAULT)
+                        // resolve.
+                        note(ctx.getString(failureText(e)), Status.Why.FAULT)
                         // And it is not merely asleep: a device that will not answer at all has a
                         // better explanation than the last one it gave, and this is also what keeps a
                         // peer switched off while idle from reading as *Idle* for the life of the
@@ -591,9 +633,7 @@ internal class Discovery(
             val net = host.activeNetwork()
             if (!isMdns(target)) return Link.toPeer(ctx, linkOwner, target, net)
             val inst = discovered[instanceOf(target)]
-            // Gone since the last browse. Not an error to log loudly, because a laptop leaving the
-            // network is the ordinary case, and the dialer dies with the target at the next syncDialers().
-            if (inst == null) throw java.io.IOException("no longer advertising on this network")
+            if (inst == null) throw NotAdvertised()
             return Link.viaMdns(ctx, linkOwner, target, inst, net)
         }
 
@@ -682,11 +722,13 @@ internal class Discovery(
     private fun browseLoop() {
         while (device.isRunning()) {
             val asked = synchronized(browseLock) { browseAsked }
-            if (device.config().discovery && device.hasNetwork() && (device.isScreenOn() || host.worthWaking())) browse()
-            else {
+            if (onLocalNetwork() && device.hasNetwork() && (device.isScreenOn() || host.worthWaking())) {
+                advertiseIfAllowed()
+                browse()
+            } else {
                 discoveryState = null
                 // A listed address that was this device on the last network may be another on this one.
-                if (!device.config().discovery) syncDialers()
+                if (!onLocalNetwork()) syncDialers()
             }
             val until = SystemClock.elapsedRealtime() + REBROWSE_MS
             synchronized(browseLock) {

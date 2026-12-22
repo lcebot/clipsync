@@ -20,15 +20,13 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * **Locking.** None of its own. Every map here is a concurrent one, and the one compound step,
  * taking a link out of the map and letting its peer go, is made to happen once by a conditional
- * remove rather than by a monitor. A roster is read and sent under a lock of the link it goes out on.
+ * remove rather than by a monitor. A roster is read and queued under a lock of the link it goes out on.
  *
  * @param config     the configuration in force, for the file limit of each link
- * @param send       runs work that writes to a socket on another thread
  * @param onPeerGone called once for each peer [release] lets go, after its roster is dropped
  */
 internal class PeerRegistry(
     private val config: () -> Config,
-    private val send: (() -> Unit) -> Unit,
     private val onPeerGone: (String) -> Unit,
 ) {
     /**
@@ -253,8 +251,7 @@ internal class PeerRegistry(
                     Logger.i("the link to " + other.target + " [" + Node.shortId(session) +
                             "] does not answer: replacing it")
                     other.ended(Link.End.SUPERSEDED)
-                    // No goodbye: nobody is there to read it, and a send can block on a link that is
-                    // gone.
+                    // No goodbye: nobody is there to read it.
                     other.close()
                     return null
                 }
@@ -289,7 +286,7 @@ internal class PeerRegistry(
         val pid = l.peerSession()
         if (!byPeer.remove(pid, l)) return
         rosters.remove(pid)
-        broadcastPeers()
+        announcePeers()
         onPeerGone(pid)
     }
 
@@ -303,7 +300,7 @@ internal class PeerRegistry(
     private fun sendPeers(l: Link) {
         val c = l.connection()
         try {
-            // Read under the lock it is sent under, so that the last roster a peer gets is the newest.
+            // Read under the lock it is queued under, so that the last roster a peer gets is the newest.
             synchronized(l.rosterLock) {
                 val entries = rosterFor(c)
                 val arr = JSONArray()
@@ -334,31 +331,11 @@ internal class PeerRegistry(
     }
 
     /**
-     * `own` is up: send an updated T_PEERS to every connected peer, to its own first and on this thread,
-     * because the clip that follows on it is judged by what the roster says.
+     * A link has come up: send an updated T_PEERS to every connected peer. The one at its far end gets
+     * it before the clip that follows on the link, which it judges by what the roster says.
      */
-    fun announcePeers(own: Link) {
-        sendPeers(own)
-        broadcastPeers(own)
-    }
-
-    /**
-     * Send an updated T_PEERS to every connected peer but `except`.
-     *
-     * Each off this thread, so that a peer that has gone without closing holds up only itself, and at most
-     * one at a time for a link, so that threads do not pile up on it. One asked for meanwhile is sent by
-     * the same thread, once.
-     */
-    private fun broadcastPeers(except: Link? = null) {
-        for (l in byPeer.values) {
-            if (l === except || !l.isOpen() || l.rostersAsked.getAndIncrement() > 0) continue
-            send {
-                do {
-                    val asked = l.rostersAsked.get()
-                    sendPeers(l)
-                } while (!l.rostersAsked.compareAndSet(asked, 0))
-            }
-        }
+    fun announcePeers() {
+        for (l in byPeer.values) if (l.isOpen()) sendPeers(l)
     }
 
     /**

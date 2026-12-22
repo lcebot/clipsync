@@ -101,24 +101,29 @@ import kotlinx.coroutines.delay
  *
  * A bottom sheet, like the peer sheet, so the two read as one app and predictive back comes with
  * the surface.
+ *
+ * @param onAllow asks for local network access, for a session that was refused it
  */
 @Composable
-fun PairSheetHost(vm: PairViewModel) {
+fun PairSheetHost(vm: PairViewModel, onAllow: () -> Unit) {
     val session by vm.session.collectAsStateWithLifecycle()
     val activity = LocalActivity.current
     // Leaving the screen ends the session: an offering window must not keep handing out the key
     // behind the home screen or a locked phone. A rotation also stops the activity, and is the one
-    // stop that does not count, because the same sheet comes straight back.
+    // stop that does not count, because the same sheet comes straight back. A session waiting for local
+    // network access has no window to close, and goes on once the user is back from granting it in
+    // system settings.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        if (activity?.isChangingConfigurations != true) vm.dismiss()
+        val waiting = vm.session.value?.ui?.value is PairUi.NoLocalAccess
+        if (activity?.isChangingConfigurations != true && !waiting) vm.dismiss()
     }
     val c = session ?: return
     // Keyed on the session so a new one starts from a fresh sheet, code field included.
-    key(c) { PairSheet(c, onDismiss = vm::dismiss) }
+    key(c) { PairSheet(c, onAllow = onAllow, onDismiss = vm::dismiss) }
 }
 
 @Composable
-private fun PairSheet(c: PairController, onDismiss: () -> Unit) {
+private fun PairSheet(c: PairController, onAllow: () -> Unit, onDismiss: () -> Unit) {
     val ui by c.ui.collectAsStateWithLifecycle()
     val ask by c.ask.collectAsStateWithLifecycle()
     val haptics = rememberHaptics()
@@ -127,7 +132,8 @@ private fun PairSheet(c: PairController, onDismiss: () -> Unit) {
     // The sheet's own snackbar: it is a window over the page, so the page's would show under it.
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
-    LaunchedEffect(c) { c.takeNotice()?.let { snackbar.showLatest(context.getString(it)) } }
+    // Again once access is granted, because that is when a sheet opened without it begins.
+    LaunchedEffect(c, ui is PairUi.NoLocalAccess) { c.takeNotice()?.let { snackbar.showLatest(context.getString(it)) } }
 
     PairOutcomeHaptics(ui)
 
@@ -136,6 +142,7 @@ private fun PairSheet(c: PairController, onDismiss: () -> Unit) {
             PairContent(
                 ui = ui,
                 onClose = closer::close,
+                onAllow = onAllow,
                 onBrowse = c::browse,
                 onPick = c::pick,
                 onConnect = c::connect,
@@ -210,6 +217,7 @@ private fun PairOutcomeHaptics(ui: PairUi) {
 private fun PairContent(
     ui: PairUi,
     onClose: () -> Unit,
+    onAllow: () -> Unit,
     onBrowse: () -> Unit,
     onPick: (Mdns.Instance) -> Unit,
     onConnect: (Mdns.Instance, String) -> Unit,
@@ -222,6 +230,7 @@ private fun PairContent(
         haptics.tap()
         when (a) {
             Action.CANCEL, Action.DONE, Action.CLOSE -> onClose()
+            Action.ALLOW -> onAllow()
             Action.SEARCH_AGAIN -> onBrowse()
             Action.CONNECT -> if (entering != null) onConnect(entering.device, codeField.text.toString())
         }
@@ -502,6 +511,7 @@ private fun Given(devices: List<String>) {
 
 @Composable
 private fun body(ui: PairUi): String = when (ui) {
+    is PairUi.NoLocalAccess -> stringResource(R.string.settings_lan_blocked)
     is PairUi.Opening, is PairUi.Offering -> stringResource(R.string.pair_offer_hint)
     is PairUi.Browsing -> stringResource(R.string.pair_join_body)
     is PairUi.NoneFound -> stringResource(R.string.pair_none_found)
@@ -544,11 +554,13 @@ private enum class Action(val label: Int, val closes: Boolean) {
     CANCEL(R.string.pair_cancel, closes = true),
     DONE(R.string.pair_done, closes = true),
     CLOSE(R.string.pair_close, closes = true),
+    ALLOW(R.string.notice_allow, closes = false),
     SEARCH_AGAIN(R.string.pair_search_again, closes = false),
     CONNECT(R.string.pair_connect, closes = false),
 }
 
 private fun action(ui: PairUi): Action? = when (ui) {
+    is PairUi.NoLocalAccess -> Action.ALLOW
     is PairUi.Opening -> Action.CANCEL
     is PairUi.Offering -> if (ui.given.isEmpty()) Action.CANCEL else Action.DONE
     is PairUi.NoneFound -> Action.SEARCH_AGAIN

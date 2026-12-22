@@ -2,6 +2,7 @@ package io.github.lcebot.clipsync.network
 
 import android.content.Context
 import android.net.Network
+import android.net.nsd.DiscoveryRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import io.github.lcebot.clipsync.base.Logger
@@ -16,7 +17,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Finding peers on the LAN, and being found there, via mDNS/DNS-SD (`_clipsync._tcp`), using the
- * platform NsdManager (no extra permissions, works from a background service).
+ * platform NsdManager, which works from a background service. Both need [LocalNetwork] access.
  * Uses the API 34+ `registerServiceInfoCallback` resolution path (minSdk 35).
  *
  * Both halves live here: [discover] finds peers on the LAN, and [advertise] makes
@@ -181,7 +182,15 @@ object Mdns {
         val s = Session(nsd, type)
         try {
             // pinned to the active (Wi-Fi) network: multicast never leaks to a cellular interface
-            nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, net, s.executor, s.browser)
+            if (LocalNetwork.required()) {
+                // Without access this fails instead of opening the system's device picker, which would
+                // come up over whatever the user is doing and allow one device only.
+                val request = DiscoveryRequest.Builder(type).setNetwork(net)
+                    .setFlags(DiscoveryRequest.FLAG_NO_PICKER, DiscoveryRequest.FLAG_NO_PICKER).build()
+                nsd.discoverServices(request, s.executor, s.browser)
+            } else {
+                nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, net, s.executor, s.browser)
+            }
             s.done.await(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (e: Exception) {
             Logger.w("mdns discovery: $e")

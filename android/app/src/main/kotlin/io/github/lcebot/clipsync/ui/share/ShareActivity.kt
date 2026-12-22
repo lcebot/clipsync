@@ -87,7 +87,7 @@ class ShareActivity : ComponentActivity() {
             finish()
             return
         }
-        ShareJob.background = true
+        ShareJob.toBackground()
         moveTaskToBack(true)
     }
 

@@ -44,17 +44,40 @@ class PairViewModel(app: Application) : AndroidViewModel(app) {
         private set
     val events: Flow<PairEvent> = eventChannel.receiveAsFlow()
 
-    /** [notice], when given, is a string the sheet shows once as it opens. */
-    fun offer(notice: Int? = null) = start {
-        it.notice = notice
-        it.offer()
+    /**
+     * What the user wants to pair for, until [begin] has begun it. Pairing needs local network access,
+     * so the screen asks for that in between, and may be recreated while it does.
+     */
+    var wanted: PairGoal? = null
+        private set
+
+    /** The user wants to pair. The screen makes sure of local network access and then calls [begin]. */
+    fun want(goal: PairGoal) {
+        dismiss()
+        wanted = goal
     }
 
-    fun join() = start { it.join() }
-
-    fun generateAndOffer() = start { it.generateAndOffer() }
+    /**
+     * Begin what is [wanted], or say in the sheet that it needs local network access when that was
+     * refused; the wish stays then, for the user to grant it from there. Does nothing when nothing is
+     * wanted, since the permission is also asked for on its own.
+     *
+     * @param notice a string the sheet shows once as it begins
+     */
+    fun begin(granted: Boolean, notice: Int? = null) {
+        val goal = wanted ?: return
+        val c = _session.value ?: open()
+        if (!granted) {
+            c.noLocalAccess(goal)
+            return
+        }
+        wanted = null
+        c.notice = notice
+        c.begin(goal)
+    }
 
     fun dismiss() {
+        wanted = null
         val c = _session.value ?: return
         _session.value = null
         c.close()
@@ -66,8 +89,7 @@ class PairViewModel(app: Application) : AndroidViewModel(app) {
         _session.value = null
     }
 
-    private fun start(begin: (PairController) -> Unit) {
-        dismiss()
+    private fun open(): PairController {
         val c = PairController(getApplication(), viewModelScope, object : PairController.Events {
             override fun keyChanged() {
                 this@PairViewModel.keyChanged = true
@@ -75,6 +97,6 @@ class PairViewModel(app: Application) : AndroidViewModel(app) {
             }
         })
         _session.value = c
-        begin(c)
+        return c
     }
 }

@@ -24,7 +24,7 @@ import org.json.JSONObject
  * and persists it under [scheduleLock]. Link threads reconcile and the heartbeat rotates, and two
  * of them starting from the same configuration would each persist a result missing the other's
  * change, such as a rotation computed from the older list dropping a key just accepted from a
- * peer. Announcing happens after the lock is released, because it writes to every link's socket.
+ * peer. Announcing happens after the lock is released, because it needs none of what the lock guards.
  * The announcement throttle is two volatiles whose worst race is one announcement more than
  * needed, which the peer answers without changing anything.
  */

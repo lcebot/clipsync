@@ -8,10 +8,8 @@ import java.util.concurrent.TimeUnit
 /**
  * Where the delayed work of file transfers runs. **Not the main looper.**
  *
- * The step timeout and the busy retry of `RelayWaits` and the debounced re-ask of `Fetches` all end in
- * a socket write, and a socket write on the main thread throws NetworkOnMainThreadException. A relay
- * that had to retry or fall back at all would otherwise fail silently right when the fallback path is
- * what it needs most.
+ * The step timeout and the busy retry of `RelayWaits` and the debounced re-ask of `Fetches` can end a
+ * transfer or start another, and both read and write files, which the main thread must not wait for.
  *
  * One thread for all of them, because they are short and rare: a relay that had to fall back, a stream
  * that ended with the file incomplete.

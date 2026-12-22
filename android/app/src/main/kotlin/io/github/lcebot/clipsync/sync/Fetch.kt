@@ -488,8 +488,6 @@ internal class Fetches internal constructor(
 
     /**
      * Arm the debounced re-ask for this file, at most one timer per fetch.
-     *
-     * On the [FileTimer], because [reask] ends in a socket write.
      */
     private fun scheduleReask(f: Fetch) {
         synchronized(this) {

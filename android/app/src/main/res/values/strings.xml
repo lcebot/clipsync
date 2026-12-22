@@ -168,6 +168,14 @@
          and naming it twice would suggest otherwise. The screen being off is what makes it clearly
          not something to act on. -->
     <string name="peer_idle">Screen off and idle</string>
+    <!-- Why a target could not be reached, on its row in the sheet. Each names what to check or do; the
+         error itself is in the log. -->
+    <string name="peer_timeout">Connection timed out</string>
+    <string name="peer_not_listening">ClipSync is not running on this port</string>
+    <string name="peer_unknown_host">Host name not found</string>
+    <string name="peer_other_key">Keys do not match; pair again</string>
+    <string name="peer_other_version">Versions do not match; update ClipSync</string>
+    <string name="peer_failed">Could not connect; see the log</string>
     <!-- Field labels inside a device card. Short, because they share a column with each other and
          the column is as wide as the longest of them. No trailing colon: the gap between the two
          columns is what separates a label from its value, and a colon in front of that gap reads as

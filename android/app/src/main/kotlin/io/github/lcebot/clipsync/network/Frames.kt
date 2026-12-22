@@ -10,7 +10,7 @@ import java.nio.charset.StandardCharsets
  * The frame-level rules that more than one read loop has to get right, in one place.
  *
  * There are three read loops in this app and there is no honest way to make them one: the
- * **control** loop (`SyncService.handleFrame`) runs a peer session and understands every
+ * **control** loop (`FrameRouter`) runs a peer session and understands every
  * frame type; the **inbound data** loop (`Serving`) is one stream of one
  * transfer that a peer opened, so it must also answer PULL; and the **outbound pull** loop
  * (`Transfer.pull`) is one stream this end opened and only ever receives. Two of the three

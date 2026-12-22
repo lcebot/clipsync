@@ -1,6 +1,7 @@
 package io.github.lcebot.clipsync.sync
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
@@ -41,7 +42,7 @@ import java.nio.charset.StandardCharsets
  * - **the pending slot**: what this device is still trying to hand to its peers, which is
  *   also what decides whether the radio may sleep.
  *
- * **What it does not do.** It never touches a socket except for a text's CLIP frame, it
+ * **What it does not do.** It sends nothing but a text's CLIP frame, it
  * knows nothing about chunks, offers or relays, and it does not decide when to dial. It holds no
  * link state: which peer has already been given a clip is [Link]'s answer, and the pending
  * slot deliberately does not track it.
@@ -277,7 +278,7 @@ internal class ClipboardBridge internal constructor(
             // it is not what the user copied. Unless the user lifted the limits, which only the share
             // sheet asks about, and whose files are already copied and hashed.
             val waived = isShare && sh.waived
-            val refs: List<FileRef> = if (isShare) sh.refs else readFiles(uris, cfg.maxFileAny(), source)
+            val refs: List<FileRef> = if (isShare) sh.refs else readFiles(uris, cfg.maxFileAny(), source) ?: return
             val content: Content? = if (refs.isEmpty()) readText(cd, cfg) else contentOf(refs, waived)
             if (content == null) {
                 Logger.i("clip ($source): nothing usable in it")
@@ -291,7 +292,7 @@ internal class ClipboardBridge internal constructor(
                 // The same content delivered again, under another stamp or set back by another app. A
                 // share is asked for in so many words, so it goes out even then: a peer that still
                 // holds it answers HAVE.
-                if (!isShare && content.sha == current?.sha) return
+                if (!isShare && content.sha == current?.sha && !marksCurrentLocked(content)) return
                 val now = System.currentTimeMillis()
                 val c = Clip(content, now, Node.session())
                 current = c
@@ -317,15 +318,21 @@ internal class ClipboardBridge internal constructor(
         return Content.File(refs[0])
     }
 
-    /** The first non-empty text of a clip that holds no readable file, or null. */
+    /**
+     * The first non-empty text of a clip that holds no readable file, or null.
+     *
+     * Only the text the clip carries. Having the system turn an item into text would open the file
+     * behind its URI and take what is in it, which is not what was copied.
+     */
     private fun readText(cd: ClipData, cfg: Config): Content.Text? {
+        val sensitive = cd.description?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true
         for (i in 0 until cd.itemCount) {
             val item = cd.getItemAt(i)
-            val cs: CharSequence? = if (item.text != null) item.text else item.coerceToText(ctx)
-            if (cs == null || cs.length == 0) continue
+            val cs: CharSequence = item.text ?: continue
+            if (cs.isEmpty()) continue
             val itemUri: Uri? = item.uri
             if (itemUri != null && cs.toString() == itemUri.toString()) continue   // just the URI as text
-            val text = Content.Text(cs.toString())
+            val text = Content.Text(cs.toString(), sensitive)
             if (text.bytes <= cfg.maxBytes) return text
             Logger.i("text too long, skipped ($text)")
         }
@@ -371,6 +378,7 @@ internal class ClipboardBridge internal constructor(
         j.put("mime", "text/plain")
         j.put("sha256", text.sha)
         j.put("data", text.text)
+        if (text.sensitive) j.put("sensitive", true)
         return j.toString().toByteArray(StandardCharsets.UTF_8)
     }
 
@@ -381,7 +389,7 @@ internal class ClipboardBridge internal constructor(
         // without passing null where org.json declares a non-null fallback.
         val data: String? = if (msg.opt("data") == null) null else msg.optString("data")
         if (data == null || "text/plain" != msg.optString("mime", "text/plain")) return
-        val text = Content.Text(data)
+        val text = Content.Text(data, msg.optBoolean("sensitive", false))
         val max = device.config().maxBytes
         if (text.bytes > max) {
             Logger.i("$text from " + l.connection().peerInfo.label + " dropped: " + text.bytes + " bytes, over the " +
@@ -474,6 +482,15 @@ internal class ClipboardBridge internal constructor(
     }
 
     /**
+     * Is `content` sensitive while the current clip is not? The same text then counts as a new clip,
+     * because the mark has to reach the clipboard and the other devices.
+     */
+    private fun marksCurrentLocked(content: Content): Boolean {
+        val held = current?.content
+        return content is Content.Text && content.sensitive && !(held is Content.Text && held.sensitive)
+    }
+
+    /**
      * What happens to a clip a peer gave this device, whichever kind it is and however its bytes got
      * here: a text as it arrives, a file or a group once all of it is here, which it may have been
      * all along. A text or a file offered by itself that was seen before does not get here.
@@ -487,7 +504,7 @@ internal class ClipboardBridge internal constructor(
      */
     internal fun receive(clip: Clip): Boolean {
         val applied = synchronized(lock) {
-            if (agreesLocked(clip.sha, clip.ts, clip.from)) return false
+            if (!marksCurrentLocked(clip.content) && agreesLocked(clip.sha, clip.ts, clip.from)) return false
             val news = newerLocked(clip.ts, clip.from)
             if (news) {
                 current = clip
@@ -525,7 +542,11 @@ internal class ClipboardBridge internal constructor(
             ClipData.newUri(ctx.contentResolver, first.name, first.uri)
         }
         for (m in content.files.drop(1)) cd.addItem(ctx.contentResolver, ClipData.Item(m.uri))
-        cd.description.extras = PersistableBundle().apply { putBoolean(FROM_PEER, true) }
+        cd.description.extras = PersistableBundle().apply {
+            putBoolean(FROM_PEER, true)
+            // The system then keeps the text out of the preview it shows for a new clip.
+            if (content is Content.Text && content.sensitive) putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
         synchronized(writing) {
             // By content, because agreeing with a peer gives the current clip another version.
             if (current?.content !== content) return
@@ -555,24 +576,25 @@ internal class ClipboardBridge internal constructor(
     }
 
     /**
-     * Describe and hash the files of a clip, or none of them when together they are over `limit`.
+     * Describe and hash the readable files of a clip. Null when together they are over `limit`, which is
+     * not the same as there being none: such a clip goes nowhere, and must not be taken for a text.
      *
      * Sized from the provider before anything is read, so a copy too large to go anywhere costs a
      * query rather than a full read; then sized again from the hashed bytes, which are the truth.
      */
-    private fun readFiles(uris: List<Uri>, limit: Long, source: String): List<FileRef> {
+    private fun readFiles(uris: List<Uri>, limit: Long, source: String): List<FileRef>? {
         if (uris.isEmpty()) return emptyList()
         val guess = uris.sumOf { Math.max(0L, ProviderFiles.describe(ctx, it).second) }
         if (guess > limit) {
             Logger.i("clip ($source): " + uris.size + " file(s), " + guess + " bytes, over every limit, skipped")
-            return emptyList()
+            return null
         }
         val refs = ArrayList<FileRef>()
-        for (u in uris) ProviderFiles.stat(ctx, u, limit)?.let { refs.add(it) }
-        val total = refs.sumOf { it.size }
-        if (total > limit) {
-            Logger.i("clip ($source): " + refs.size + " file(s), " + total + " bytes, over every limit, skipped")
-            return emptyList()
+        try {
+            for (u in uris) ProviderFiles.stat(ctx, u, limit - refs.sumOf { it.size })?.let { refs.add(it) }
+        } catch (e: ProviderFiles.TooLarge) {
+            Logger.i("clip ($source): " + uris.size + " file(s), over every limit of " + limit + " bytes, skipped")
+            return null
         }
         return refs
     }

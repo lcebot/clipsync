@@ -80,7 +80,8 @@ internal fun NumberRow(
     @StringRes placeholder: Int? = null,
 ) {
     val name = stringResource(title)
-    val note = error?.let { problemText(it) to MaterialTheme.colorScheme.error }
+    val problem = error?.let { problemText(it) }
+    val note = problem?.let { it to MaterialTheme.colorScheme.error }
         ?: supporting?.let { stringResource(it) to Color.Unspecified }
     val style = MaterialTheme.typography.bodyLarge.withTabularFigures().copy(textAlign = TextAlign.End)
     val valueWidth = with(LocalDensity.current) { style.fontSize.toDp() } * NUMBER_FIELD_EMS
@@ -109,7 +110,11 @@ internal fun NumberRow(
                 modifier = Modifier
                     .width(valueWidth + NUMBER_FIELD_SIDE * 2)
                     .heightIn(min = NUMBER_FIELD_HEIGHT)
-                    .semantics { contentDescription = name },
+                    .semantics {
+                        contentDescription = name
+                        // Spoken with the field: the line that shows it belongs to the row.
+                        if (problem != null) this.error(problem)
+                    },
             )
         },
     ) {

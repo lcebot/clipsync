@@ -86,6 +86,12 @@
     <string name="peer_same_as">与 %1$s 为同一设备</string>
     <string name="peer_disconnected">已断开</string>
     <string name="peer_idle">设备屏幕已关闭，处于空闲状态</string>
+    <string name="peer_timeout">连接超时</string>
+    <string name="peer_not_listening">对方未在此端口运行 ClipSync</string>
+    <string name="peer_unknown_host">找不到该主机名</string>
+    <string name="peer_other_key">密钥不一致，请重新配对</string>
+    <string name="peer_other_version">两端版本不一致，请更新 ClipSync</string>
+    <string name="peer_failed">连接失败，详情见日志</string>
     <string name="field_device">设备 ID</string>
     <string name="field_session">会话</string>
     <string name="field_type">类型</string>

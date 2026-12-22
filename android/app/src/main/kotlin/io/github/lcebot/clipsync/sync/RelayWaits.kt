@@ -448,11 +448,15 @@ internal class RelayWaits internal constructor(
         // satisfied or abandoned is stale and says nothing worth logging.
         val rw = waits[sha] ?: return
         val pid = l.peerSession()
-        if (pid != currentRelayFor(rw)) return
+        synchronized(rw) {
+            // Under the wait's lock, where its steps are taken, so that an answer which comes as the
+            // relay times out cannot take the clock from the candidate asked next.
+            if (pid != currentRelayFor(rw)) return
+            // Its OFFER comes with the first chunk it receives; originalOf() recognises it and the
+            // caller WANTs directly. Until then the second clock runs.
+            armTimeout(rw, pid, RELAY_START_TIMEOUT_MS)
+        }
         Logger.i("relay: " + Node.shortId(pid) + " accepted relay for " + Frames.shortSha(sha))
-        // Its OFFER comes with the first chunk it receives; originalOf() recognises it and the
-        // caller WANTs directly. Until then the second clock runs.
-        armTimeout(rw, pid, RELAY_START_TIMEOUT_MS)
     }
 
     /**
@@ -497,8 +501,9 @@ internal class RelayWaits internal constructor(
         val jitter = 500 + (Math.random() * 1000).toLong()
         timer.schedule(jitter) {
             val walkOn = synchronized(rw) {
-                val w = waits[sha]
-                if (w !== rw) return@schedule
+                // The step may have timed out in the meantime, and the walk have gone on to the next
+                // candidate, whose turn this must not take.
+                if (waits[sha] !== rw || currentRelayFor(rw) != pid) return@schedule
                 try {
                     val relay = peers.linkTo(l.peerSession())
                     if (relay != null && relay.isOpen()) {

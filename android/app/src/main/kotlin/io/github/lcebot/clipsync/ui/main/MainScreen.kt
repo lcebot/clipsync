@@ -322,6 +322,10 @@ private fun combine(inner: PaddingValues, cutout: PaddingValues): PaddingValues 
  * up its height as it opens, so no field is ever behind it. Apply is disabled while a
  * field holds an error; Revert still works then, since putting the saved values back is one way out
  * of an error.
+ *
+ * Built from a Surface rather than one of Material's toolbars. A floating one lies over the content,
+ * which would hide the last fields, and is a pill with no room for the label. A docked one is as wide as
+ * the window and would stack a second bar on the navigation bar.
  */
 @Composable
 private fun ApplyBar(

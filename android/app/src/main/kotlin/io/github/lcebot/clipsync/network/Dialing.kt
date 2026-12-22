@@ -11,6 +11,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
@@ -122,7 +123,7 @@ internal object Dialing {
             if (e is InterruptedException) Thread.currentThread().interrupt()
             // An address that won in the instant this gave up has nobody else to close it.
             if (!first.completeExceptionally(e)) first.thenAccept { s -> s.close() }
-            throw IOException("no address answered", e)
+            throw SocketTimeoutException("no address answered")
         }
     }
 

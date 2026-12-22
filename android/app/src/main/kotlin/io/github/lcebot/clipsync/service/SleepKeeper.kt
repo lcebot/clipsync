@@ -2,8 +2,6 @@ package io.github.lcebot.clipsync.service
 
 import android.content.Context
 import android.os.PowerManager
-import android.os.SystemClock
-import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.network.ActivityClock
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Link
@@ -27,12 +25,6 @@ internal class SleepKeeper(
 ) {
     internal interface Host {
         fun outstanding(): Outstanding
-
-        /** Run `work`, which writes to a socket, off this thread. False when the service is going. */
-        fun send(work: () -> Unit): Boolean
-
-        /** Close every live link, without a goodbye. */
-        fun closeLinks()
     }
 
     private companion object {
@@ -44,9 +36,6 @@ internal class SleepKeeper(
 
         /** Enough for a relay that never starts to be given up on and the next one to be asked. */
         private const val PREPARING_MS = 60_000L
-
-        /** How long a peer's goodbye may take to be written before its link is closed without it. */
-        private const val GOODBYE_MS = 2_000L
 
         /** How often the links are looked at, and the CPU is held between looks. */
         private const val POLL_MS = 250L
@@ -74,46 +63,44 @@ internal class SleepKeeper(
     }
 
     /**
-     * Ends with the last link, or when the screen comes on.
+     * Ends with the last link, or when the screen comes on, and in either case not before the goodbyes
+     * already said are out and their links closed.
      *
      * The CPU is held meanwhile, because with the screen off nothing else keeps it running between two
-     * chunks. Each look renews the hold for a few seconds, so that it lapses by itself whatever becomes of
-     * this thread.
+     * chunks, or until a goodbye is written. Each look renews the hold for a few seconds, so that it lapses
+     * by itself whatever becomes of this thread.
      */
     private fun run() {
         val power = ctx.getSystemService(PowerManager::class.java) ?: throw NullPointerException("PowerManager")
         val cpu = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "clipsync:transfer")
         cpu.setReferenceCounted(false)
-        var goodbyeAt = 0L
+        // Links that were told goodbye and are not closed yet. They count as closed everywhere else.
+        val leaving = ArrayList<Link>()
         while (true) {
+            leaving.removeAll { it.connection().isClosed() }
             // Looked at under the lock, so that a link which comes up as this ends either is seen here or
             // finds nothing running and starts it again.
             val open = synchronized(lock) {
-                val all = peers.links().filter { it.isOpen() }
-                val links = if (!device.isRunning() || device.isScreenOn()) emptyList<Link>() else all
-                running = links.isNotEmpty()
-                // One that was said goodbye to is of no more use. Its goodbye may be stuck, and the link
-                // would hold off a new one to the same peer until its read timed out.
-                if (links.isEmpty()) for (l in all) if (l.asleep) l.close()
+                val links = if (!device.isRunning() || device.isScreenOn()) emptyList<Link>()
+                        else peers.links().filter { it.isOpen() }
+                running = links.isNotEmpty() || leaving.isNotEmpty()
                 links
             }
-            if (open.isEmpty()) {
+            if (open.isEmpty() && leaving.isEmpty()) {
                 if (cpu.isHeld) cpu.release()
                 return
             }
             cpu.acquire(AWAKE_MS)
             // The state before the clock: a file that is filed in between has touched the clock by the time
             // it is no longer outstanding.
-            val patience = patience()
+            // A text on its way out is known to its link only, and may take a slow one a while.
+            val sending = open.any { !it.connection().sendsIdle() }
+            val patience = if (sending) Math.max(patience(), STALLED_MS) else patience()
             if (activity.quietFor() >= patience) {
-                val now = SystemClock.elapsedRealtime()
-                if (goodbyeAt == 0L) goodbyeAt = now
-                // A goodbye to a peer that has gone blocks once the link's buffer is full. Closing the link
-                // is what ends that.
-                if (now - goodbyeAt >= GOODBYE_MS) host.closeLinks()
-                else for (l in open) if (l.startSleep()) sayGoodbye(l)
-            } else {
-                goodbyeAt = 0L        // a link opened since, which gets a goodbye of its own
+                for (l in open) {
+                    l.sleep()
+                    leaving.add(l)
+                }
             }
             Thread.sleep(POLL_MS)
         }
@@ -123,15 +110,5 @@ internal class SleepKeeper(
         Outstanding.NOTHING -> QUIET_MS
         Outstanding.TRANSFER -> STALLED_MS
         Outstanding.PREPARING -> PREPARING_MS
-    }
-
-    /**
-     * The goodbye is worth its frame. A link that simply closes leaves the peer unable to tell a device
-     * that went to sleep from one that crashed, for as long as its read timeout, and the two call for
-     * opposite responses, redial soon versus leave it alone. A peer that has just dialled would see a
-     * reset, which reads as a fault and is not one.
-     */
-    private fun sayGoodbye(l: Link) {
-        if (!host.send { l.bye(Wire.BYE_IDLE) }) l.close()      // the close alone still ends the link
     }
 }

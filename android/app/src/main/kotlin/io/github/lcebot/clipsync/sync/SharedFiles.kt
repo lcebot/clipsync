@@ -80,6 +80,9 @@ internal object SharedFiles {
         private val copied = ArrayList<Copied>()
         private var finished = false
 
+        /** How many bytes were copied so far. */
+        val bytes: Long get() = copied.sumOf { it.size }
+
         /**
          * Copy one shared file, hashing it on the way.
          *

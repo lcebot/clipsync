@@ -358,7 +358,10 @@ class Config private constructor(p: Properties) {
             check(Setting.THREADS, p) { checkRange(it, 1, 32, "") }
             check(Setting.MAX_BYTES, p) { checkRange(it, 1024, 65536L * 1024, "bytes") }
             check(Setting.MAX_FILE_BYTES, p) { checkRange(it, 1024L * 1024, 4096L * 1024 * 1024, "bytes") }
-            check(Setting.MAX_FILE_BYTES_LOCAL, p) { checkRange(it, 1024L * 1024, 4096L * 1024 * 1024, "bytes") }
+            check(Setting.MAX_FILE_BYTES_LOCAL, p) {
+                checkRange(it, 1024L * 1024, 4096L * 1024 * 1024, "bytes") ?:
+                        checkLanLimit(Setting.MAX_FILE_BYTES_LOCAL.of(p), Setting.MAX_FILE_BYTES.of(p))
+            }
             check(Setting.FILES_DIR, p) { checkPath(it) }
             check(Setting.KEEP_HOURS, p) { checkRange(it, 0, 8760, "h") }
             check(Setting.KEEP_MAX_MB, p) { checkRange(it, 0, 1024L * 1024, "MB") }
@@ -519,6 +522,11 @@ class Config private constructor(p: Properties) {
             }
             if (v < min || v > max) return ConfigProblem.OutOfRange(min, max, unit)
             return null
+        }
+
+        /** The LAN's file limit against the internet's, both in bytes and in range. See [ConfigProblem.BelowFileLimit]. */
+        fun checkLanLimit(lan: Long, internet: Long): ConfigProblem? {
+            return if (lan < internet) ConfigProblem.BelowFileLimit(internet / (1024 * 1024)) else null
         }
 
         /** Nearest of 1, 2, 4, 8, 16. */
