@@ -284,8 +284,13 @@ internal class PeerRegistry(
      */
     fun release(l: Link) {
         val pid = l.peerSession()
-        if (!byPeer.remove(pid, l)) return
-        rosters.remove(pid)
+        var held = false
+        byPeer.computeIfPresent(pid) { _, now ->
+            held = now === l
+            if (held) rosters.remove(pid)       // in the same step, see onPeers
+            if (held) null else now
+        }
+        if (!held) return
         announcePeers()
         onPeerGone(pid)
     }
@@ -340,6 +345,9 @@ internal class PeerRegistry(
 
     /**
      * A peer reported its direct-peer roster. Replace our record for that sender.
+     *
+     * Only while `l` holds the peer, and in one step with that check: another thread can release the link
+     * while this frame is being read, and a roster stored after that would never be removed again.
      */
     fun onPeers(l: Link, msg: JSONObject) {
         val c = l.connection()
@@ -350,8 +358,13 @@ internal class PeerRegistry(
             val o = arr.optJSONObject(i) ?: continue
             entries.add(RosterEntry.of(o))
         }
-        rosters[pid] = entries
-        Logger.i("roster from " + c.peerInfo.label + ": " + entries.size + " peer(s) [" +
+        var held = false
+        byPeer.computeIfPresent(pid) { _, now ->
+            held = now === l
+            if (held) rosters[pid] = entries
+            now
+        }
+        if (held) Logger.i("roster from " + c.peerInfo.label + ": " + entries.size + " peer(s) [" +
                 (if (entries.isNotEmpty()) names(entries) else "none") + "]")
     }
 

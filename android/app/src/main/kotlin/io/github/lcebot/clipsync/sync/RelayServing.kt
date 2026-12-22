@@ -46,8 +46,11 @@ internal class RelayServing internal constructor(
         /** Remember this file as offered, so a WANT for it can be answered. */
         fun rememberOffered(sha: String, f: FileRef)
 
-        /** Is the complete file already in the cache? */
+        /** Is the complete file already in the cache? Asked in [whenKnown] only. */
         fun cached(sha: String): Boolean
+
+        /** Run `then` once [cached] and [refFor] can answer for `sha` without reading the file, unless `l` has closed. */
+        fun whenKnown(l: Link, sha: String, then: () -> Unit)
 
         /** This device's own download of the file once it has a first chunk, until it has the last. */
         fun arriving(sha: String): Partial?
@@ -105,18 +108,20 @@ internal class RelayServing internal constructor(
         accepted.compute(sha) { _, w -> (w ?: ConcurrentHashMap.newKeySet<Link>()).apply { add(l) } }
         if (lifted) waivedShas.add(sha)
         Logger.i("relay: accepted " + Frames.shortSha(sha) + " for " + Node.shortId(l.peerSession()))
-        // If we already have the file, offer immediately.
-        if (host.cached(sha)) {
-            offerToWaiters(sha)
-            return
+        host.whenKnown(l, sha) {
+            // If we already have the file, offer immediately.
+            if (host.cached(sha)) {
+                offerToWaiters(sha)
+            } else {
+                // Every chunk may be in with only the last step missing. Otherwise the offer comes with the
+                // first chunk of our own download (earlyOfferToWaiters), or when it completes; either way
+                // of completing ends in offerToWaiters.
+                host.finishIfComplete(sha)
+                // The first chunk has gone by already, and its offer with it: this waiter gets its own, or
+                // it would wait for the whole file and may give up on us and fetch it from the origin as well.
+                host.arriving(sha)?.let { earlyOffer(listOf(l), sha, it) }
+            }
         }
-        // Every chunk may be in with only the last step missing. Otherwise the offer comes with the
-        // first chunk of our own download (earlyOfferToWaiters), or when it completes; either way of
-        // completing ends in offerToWaiters.
-        host.finishIfComplete(sha)
-        // The first chunk has gone by already, and its offer with it: this waiter gets its own, or it
-        // would wait for the whole file and may give up on us and fetch it from the origin as well.
-        host.arriving(sha)?.let { earlyOffer(listOf(l), sha, it) }
     }
 
     /**
@@ -148,7 +153,13 @@ internal class RelayServing internal constructor(
         val waiters = accepted.remove(sha)
         val waived = waivedShas.remove(sha)
         if (waiters == null || waiters.isEmpty()) return
-        val f = host.refFor(sha) ?: return
+        val f = host.refFor(sha)
+        if (f == null) {
+            // Gone or changed since it was filed. Said at once, or the waiter would only move on when its
+            // start timeout has passed.
+            refuse(waiters, sha, Fetch.End.FAILED)
+            return
+        }
         host.rememberOffered(sha, f)
         offerTo(waiters, f.name, f.mime, f.size, sha, waived, early = false)
     }
@@ -202,14 +213,19 @@ internal class RelayServing internal constructor(
     internal fun fetchEnded(sha: String, how: Fetch.End) {
         val waiters = accepted.remove(sha) ?: return
         waivedShas.remove(sha)
+        refuse(waiters, sha, how)
+    }
+
+    /** Tell each of the `waiters` that `sha` does not come from here. */
+    private fun refuse(waiters: Collection<Link>, sha: String, how: Fetch.End) {
         for (w in waiters) {
             if (!w.isOpen()) continue
             try {
                 w.connection().sendJson(Wire.T_RELAY_NO, Frames.shaMsg(sha).put("reason", how.relayNo))
-                Logger.i("relay: could not fetch " + Frames.shortSha(sha) + " (" + how.relayNo + "), told " +
+                Logger.i("relay: cannot pass on " + Frames.shortSha(sha) + " (" + how.relayNo + "), told " +
                     Node.shortId(w.peerSession()))
             } catch (e: Exception) {
-                Logger.w("relay: telling " + Node.shortId(w.peerSession()) + " the fetch failed did not work: " + e)
+                Logger.w("relay: telling " + Node.shortId(w.peerSession()) + " so did not work: " + e)
             }
         }
     }

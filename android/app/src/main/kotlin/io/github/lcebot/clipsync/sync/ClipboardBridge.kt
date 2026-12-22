@@ -349,20 +349,26 @@ internal class ClipboardBridge internal constructor(
      * point.
      */
     internal fun sendText(link: Link, clip: Clip, text: Content.Text) {
-        if (tooLongFor(link, text)) return
-        link.connection().send(Wire.T_CLIP, frame(clip, text, peers.knownPeerSessions(), false))
+        val payload = frame(clip, text, peers.knownPeerSessions(), false)
+        if (tooLongFor(link, text, payload)) return
+        link.connection().send(Wire.T_CLIP, payload)
         Logger.i("sent local clip to remote ($text)")
     }
 
     /**
-     * Is `text` more than the peer at `link` takes? Sending it anyway would break the link on the
-     * peer's frame limit, and again on every reconnect for as long as it is the current clip.
+     * Is `text`, or the `payload` it is sent as, more than the peer at `link` takes? Sending it anyway would
+     * break the link on the peer's frame limit, and again on every reconnect for as long as it is the
+     * current clip.
      */
-    private fun tooLongFor(link: Link, text: Content.Text): Boolean {
+    private fun tooLongFor(link: Link, text: Content.Text, payload: ByteArray): Boolean {
         val c = link.connection()
         val max = c.peerInfo.maxText
-        if (text.bytes <= max) return false
-        Logger.i("not sending $text to " + c.peerInfo.label + ": " + text.bytes + " bytes, over the " + max + " it takes")
+        val frame = payload.size.toLong() + Wire.FRAME_OVERHEAD
+        val maxFrame = Config.frameLimit(max)
+        if (text.bytes <= max && frame <= maxFrame) return false
+        Logger.i("not sending $text to " + c.peerInfo.label + ": " +
+                if (text.bytes > max) text.bytes.toString() + " bytes, over the " + max + " it takes"
+                else frame.toString() + " bytes once encoded, over the " + maxFrame + " of the largest frame it takes")
         return true
     }
 
@@ -435,14 +441,15 @@ internal class ClipboardBridge internal constructor(
             val peerSession = peer.peerSession()
             if (recipients.contains(peerSession)) continue
             if (peer === l) continue             // don't send back to the link it came from
-            if (tooLongFor(peer, text)) continue
+            val payload = frame(clip, text, recipients + peerSession, true)
+            if (tooLongFor(peer, text, payload)) continue
             try {
                 // At its version in this device's clock, because the next hop has an offset for us
                 // and none for the originator. Its seen-set key differs from the originator's with
                 // it; a copy that reaches it by two routes is still stopped by the digest and version
                 // checks, which it runs too. `to` names everyone the originator listed, us and the
                 // peer it goes to.
-                peer.connection().send(Wire.T_CLIP, frame(clip, text, recipients + peerSession, true))
+                peer.connection().send(Wire.T_CLIP, payload)
                 Logger.i("forwarded clip to " + peer.connection().peer)
             } catch (e: Exception) {
                 Logger.i("forward to " + peer.connection().peer + " failed: " + e)
@@ -482,12 +489,15 @@ internal class ClipboardBridge internal constructor(
     }
 
     /**
-     * Is `content` sensitive while the current clip is not? The same text then counts as a new clip,
-     * because the mark has to reach the clipboard and the other devices.
+     * Has `content`, when it is the current clip's, something that the clipboard lacks? It then counts as
+     * a new clip. A text may be marked sensitive now, which the other devices have to hear of as well. And
+     * files that had to be fetched are here under other URIs, because those the clipboard names have been
+     * changed or deleted since.
      */
-    private fun marksCurrentLocked(content: Content): Boolean {
-        val held = current?.content
-        return content is Content.Text && content.sensitive && !(held is Content.Text && held.sensitive)
+    private fun addsToCurrentLocked(content: Content): Boolean {
+        val held = current?.content ?: return false
+        if (content is Content.Text) return content.sensitive && !(held is Content.Text && held.sensitive)
+        return content.files.map { it.uri } != held.files.map { it.uri }
     }
 
     /**
@@ -504,7 +514,7 @@ internal class ClipboardBridge internal constructor(
      */
     internal fun receive(clip: Clip): Boolean {
         val applied = synchronized(lock) {
-            if (!marksCurrentLocked(clip.content) && agreesLocked(clip.sha, clip.ts, clip.from)) return false
+            if (!addsToCurrentLocked(clip.content) && agreesLocked(clip.sha, clip.ts, clip.from)) return false
             val news = newerLocked(clip.ts, clip.from)
             if (news) {
                 current = clip

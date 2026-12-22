@@ -275,10 +275,12 @@ internal class Fetches internal constructor(
         if (missing.isEmpty()) {
             // Already complete on disk, so ask for nothing. An empty range list means "everything" to
             // the peer, so sending it would re-stream the whole file to be discarded chunk by chunk.
-            val here = finish(f)
-            synchronized(this) { f.opening = false }
-            if (here) c.sendJson(Wire.T_HAVE, Frames.shaMsg(sha))
-            else c.sendJson(Wire.T_SKIP, Frames.shaMsg(sha).put("reason", "cannot store it"))
+            timer.verify {
+                val here = finish(f)
+                synchronized(this) { f.opening = false }
+                if (here == true) c.sendJson(Wire.T_HAVE, Frames.shaMsg(sha))
+                else if (here == false) c.sendJson(Wire.T_SKIP, Frames.shaMsg(sha).put("reason", "cannot store it"))
+            }
             return
         }
         try {
@@ -555,7 +557,7 @@ internal class Fetches internal constructor(
     /** Finish `sha` if every chunk of it is here and only the last step is missing. */
     internal fun finishIfComplete(sha: String) {
         val f = fetches[sha] ?: return
-        if (f.partial.complete()) finish(f)
+        if (f.partial.complete()) timer.verify { finish(f) }
     }
 
     /**
@@ -565,11 +567,13 @@ internal class Fetches internal constructor(
      * The fetch stays in the map until the file is filed, so that an OFFER arriving while a large file
      * is being hashed finds either the fetch or the file, and never opens a second partial file.
      *
-     * @return false when the file turned out to be unusable
+     * @return whether the file is here, or null when that is another thread's to say, or the fetch is over.
+     *         A peer must not be told of the file then: the check can still fail, and the peer would not offer
+     *         the file again. The originator hears of it as the file is filed.
      */
-    private fun finish(f: Fetch): Boolean {
+    private fun finish(f: Fetch): Boolean? {
         synchronized(this) {
-            if (f.finishing || fetches[f.sha] !== f) return true
+            if (f.finishing || fetches[f.sha] !== f) return null
             f.finishing = true
         }
         val uri: Uri = try {

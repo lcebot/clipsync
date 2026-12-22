@@ -820,7 +820,7 @@ class Connection : AutoCloseable {
     /** Blocks until a frame arrives. Returns {type, payload}. */
     fun recv(): Frame {
         val len = `in`.readInt()
-        if (len < 17 || len > maxFrame) throw IOException("bad frame length $len")
+        if (len < Wire.FRAME_OVERHEAD || len > maxFrame) throw IOException("bad frame length $len")
         if (recvCipher.size < len) {
             recvCipher = ByteArray(len)
             recvPlain = ByteArray(len)          // the plaintext is 16 bytes shorter, so this always fits

@@ -87,9 +87,9 @@ class Hello private constructor(
     @JvmField val clock: Long,
     /** 0 when absent; the caller keeps whatever it already believed. */
     @JvmField val port: Int,
-    /** 0 when absent, which leaves the sender without a limit to respect. */
+    /** 0 when absent, and then the peer is sent no text at all. Both ends of a link always name it. */
     @JvmField val maxText: Long,
-    /** 0 when absent, which leaves this end's own limit in force on the link. */
+    /** The two file limits likewise: 0 when absent, which makes 0 the limit of the link. */
     @JvmField val maxFile: Long,
     @JvmField val maxFileLocal: Long,
     present: Set<String>,

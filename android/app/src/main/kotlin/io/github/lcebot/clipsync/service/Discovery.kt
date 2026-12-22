@@ -246,10 +246,15 @@ internal class Discovery(
         }
     }
 
-    /** Advertise if nothing is advertised and it may be: access was granted since the last try. */
+    /**
+     * Advertise if nothing is advertised and it may be: access was granted since the last try, or the
+     * system refused that one. Every round of the browse loop asks, which sets the pace of the retries.
+     */
     private fun advertiseIfAllowed() {
         synchronized(listenLock) {
-            if (advert == null) republishAdvert("now that it can")
+            val a = advert
+            if (a == null) republishAdvert("now that it can")
+            else if (a.failed) republishAdvert("after a failure")
         }
     }
 

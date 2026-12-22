@@ -113,6 +113,11 @@ internal object CopyProgress {
         }
     }
 
+    /** `peer` turned `sha` down. Its answer to a file of an earlier clip can still come in, and says nothing here. */
+    fun declined(peer: String?, sha: String) {
+        if (watch?.members?.containsKey(sha) == true) drop(peer)
+    }
+
     /**
      * `peer` is not getting the clip after all: it turned it down, or went away. It gets it when it
      * reconnects, like any other device, so the copy does not wait for it.

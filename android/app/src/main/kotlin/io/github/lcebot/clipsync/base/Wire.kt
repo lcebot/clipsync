@@ -104,6 +104,9 @@ object Wire {
     /** Chunk size (CHUNK frames carry u32 index ‖ bytes); also the largest frame anyone buffers. */
     const val CHUNK = 512 * 1024
 
+    /** What a frame's length counts beyond the payload: the type byte and the tag. */
+    const val FRAME_OVERHEAD = 17
+
     fun chunks(size: Long): Int {
         return Math.max(1L, (size + CHUNK - 1) / CHUNK).toInt()
     }

@@ -45,6 +45,9 @@ class FileCache(ctx: Context) {
     private val ctx: Context = ctx.applicationContext
     private val file: File = File(this.ctx.filesDir, FILE)
     private val entries: MutableMap<String, Entry> = LinkedHashMap()
+
+    /** Files that turned out to be gone or changed, as (digest, URI), see [outdated]. */
+    private val dropped = HashSet<Pair<String, String>>()
     private var lastStore = 0L
 
     init {
@@ -144,10 +147,11 @@ class FileCache(ctx: Context) {
     }
 
     /**
-     * The file with that content, under the name it arrived with, which the folder may have changed to
-     * keep it apart from an older one. Null when it is not here or cannot be read; marks it as used.
+     * The file filed under that content, under the name it arrived with, which the folder may have changed
+     * to keep it apart from an older one. Null when it is not here or cannot be read; marks it as used.
+     * Whether it still holds that content is for [intact] to say.
      */
-    fun get(sha: String): FileRef? {
+    private fun get(sha: String): FileRef? {
         val asked = synchronized(this) { entries[sha] } ?: return null
         // Outside the lock, like every call to the provider here: it runs in another process, and each
         // thread that asks about a file would wait for the ones before it.
@@ -156,8 +160,7 @@ class FileCache(ctx: Context) {
             val e = entries[sha] ?: return null
             // The same file may have been stored again in the meantime, and that one is here.
             if (!here && e === asked) {
-                entries.remove(sha)
-                store()
+                drop(sha, e)
                 return null
             }
             e.used = System.currentTimeMillis()
@@ -166,29 +169,65 @@ class FileCache(ctx: Context) {
         }
     }
 
+    /** `e` does not hold `sha` any more. Under the lock. */
+    private fun drop(sha: String, e: Entry) {
+        if (entries[sha] !== e) return
+        entries.remove(sha)
+        dropped.add(Pair(sha, e.uri))
+        store()
+    }
+
     /** One file is hashed at a time, and the eight streams of a transfer that ask together hash it once. */
     private val hashing = Any()
 
     /**
-     * [get], if the file still holds the content it was filed under: the folder is the user's, who may
-     * have edited it since. That is told by its [mark][ProviderFiles.mark], and only a file whose mark has moved
-     * is read, because every data connection of a transfer asks this again.
+     * The file with that content, marked as used, or null when there is none here.
+     *
+     * The folder is the user's, who may have edited the file since. That is told by its
+     * [mark][ProviderFiles.mark], and only a file whose mark has moved is read, because every data connection
+     * of a transfer asks this again. One that has changed is dropped, so that it is not read again and the
+     * content can be fetched anew. It is the user's file from then on, and [prune] leaves it alone.
      */
     fun intact(sha: String): FileRef? {
         val f = get(sha) ?: return null
         if (unmoved(sha, ProviderFiles.mark(ctx, f.uri))) return f
         synchronized(hashing) {
+            val e = synchronized(this) { entries[sha] } ?: return null
+            if (e.uri != f.uri.toString()) return get(sha)      // stored again meanwhile, and so just checked
             // Taken before the file is read, so that an edit during the read moves it again.
             val mark = ProviderFiles.mark(ctx, f.uri)
             if (unmoved(sha, mark)) return f
             // No limit: the cache holds only what this device accepted, waived limits included.
-            if (ProviderFiles.stat(ctx, f.uri, Long.MAX_VALUE)?.sha256 != sha) return null
+            if (ProviderFiles.stat(ctx, f.uri, Long.MAX_VALUE)?.sha256 != sha) {
+                Logger.i("cache: " + f.name + " has been changed since it was received, so it is not used for that any more")
+                synchronized(this) { drop(sha, e) }
+                return null
+            }
             synchronized(this) {
-                entries[sha]?.mark = mark
+                e.mark = mark
                 store()
             }
             return f
         }
+    }
+
+    /** Can [intact] answer for `sha` without reading a whole file? */
+    fun settled(sha: String): Boolean {
+        val e = synchronized(this) { entries[sha] } ?: return true
+        return unmoved(sha, ProviderFiles.mark(ctx, Uri.parse(e.uri)))
+    }
+
+    /**
+     * Is `f` a received file that does not hold its content any more? Asked about a file known from
+     * elsewhere, such as the clip it is part of, which cannot tell a received file from one of another app.
+     */
+    fun outdated(f: FileRef): Boolean {
+        val uri = f.uri.toString()
+        synchronized(this) {
+            if (Pair(f.sha256, uri) in dropped) return true
+            if (entries[f.sha256]?.uri != uri) return false
+        }
+        return intact(f.sha256)?.uri != f.uri
     }
 
     @Synchronized

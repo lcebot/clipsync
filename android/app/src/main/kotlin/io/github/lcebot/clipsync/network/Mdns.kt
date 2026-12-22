@@ -110,6 +110,11 @@ object Mdns {
         private val type: String,
     ) : NsdManager.RegistrationListener, AutoCloseable {
 
+        /** The system refused it, so nothing is advertised and another try is needed. */
+        @Volatile
+        internal var failed = false
+            private set
+
         override fun onServiceRegistered(si: NsdServiceInfo?) {
             // The name, as registered: mDNS may have suffixed it to resolve a collision.
             Logger.i("advertising as \"" + si?.serviceName + "\" " + type)
@@ -117,6 +122,7 @@ object Mdns {
 
         override fun onRegistrationFailed(si: NsdServiceInfo?, err: Int) {
             Logger.w("mdns advertise failed ($err): this device can dial out but will not be discovered")
+            failed = true
         }
 
         override fun onServiceUnregistered(si: NsdServiceInfo?) {}

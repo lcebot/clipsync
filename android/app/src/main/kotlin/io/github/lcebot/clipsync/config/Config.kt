@@ -118,12 +118,22 @@ class Config private constructor(p: Properties) {
         return Math.max(maxFileBytes, maxFileBytesLocal)
     }
 
-    /** Largest frame we accept: a CHUNK, or a CLIP whose JSON escaping doubled the text. */
+    /** The largest frame this device accepts. */
     fun maxFrame(): Int {
-        return Math.max(Wire.CHUNK, maxBytes * 2) + 64 * 1024
+        return frameLimit(maxBytes.toLong()).toInt()
     }
 
     companion object {
+        /**
+         * The largest frame accepted by a node that takes texts of up to `maxText` bytes: a CHUNK, or a
+         * CLIP whose JSON escaping doubled the text.
+         *
+         * Escaping can make a text of control characters six times as long. A sender therefore holds the
+         * finished frame against this number as well, because the receiver ends the link over a larger one.
+         * `frame_limit` on Windows computes the same.
+         */
+        internal fun frameLimit(maxText: Long): Long = Math.max(Wire.CHUNK.toLong(), maxText * 2) + 64 * 1024
+
         const val FILE = "clipsync.conf"
 
         val THREAD_STEPS = intArrayOf(1, 2, 4, 8, 16)

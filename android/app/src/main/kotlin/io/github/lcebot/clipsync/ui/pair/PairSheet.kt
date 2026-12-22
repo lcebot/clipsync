@@ -353,9 +353,17 @@ private fun PairContent(
         }
 
         val checking = ui as? PairUi.Checking
-        // A code typed for one device means nothing to another.
         val codeDevice = entering?.device ?: checking?.device
-        LaunchedEffect(codeDevice) { if (codeDevice != null) codeField.clearText() }
+        // A code typed for one device means nothing to another, nor to a later pairing window of the same
+        // one, which advertises other attributes. Saved along with the digits, which a rotation then keeps.
+        val codeWindow = codeDevice?.let { it.name + it.attrs }
+        var typedFor by rememberSaveable { mutableStateOf<String?>(null) }
+        LaunchedEffect(codeWindow) {
+            if (codeWindow != null && codeWindow != typedFor) {
+                codeField.clearText()
+                typedFor = codeWindow
+            }
+        }
         // The step stays until the keyboard is on its way down: a field leaving while it holds the
         // focus cuts the keyboard's slide short. Saved, so a step already on screen is simply there
         // after a rotation rather than opening again.

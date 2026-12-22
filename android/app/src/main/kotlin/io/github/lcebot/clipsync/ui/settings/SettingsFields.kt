@@ -237,10 +237,13 @@ internal fun PskField(state: TextFieldState, name: String, problem: String?, onG
     }
 }
 
-/** Every character drawn as a dot, one for one, so the cursor and selection still map onto the key. */
+/**
+ * Every character drawn as a dot. Each is replaced by itself, because the field maps the cursor and the
+ * selection through its replacements: within one that spans the whole key, every place would be the same.
+ */
 private object MaskAll : OutputTransformation {
     override fun TextFieldBuffer.transformOutput() {
-        replace(0, length, "\u2022".repeat(length))
+        for (i in 0 until length) replace(i, i + 1, "\u2022")
     }
 }
 

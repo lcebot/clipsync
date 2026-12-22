@@ -62,7 +62,7 @@ internal class FileExchange internal constructor(
     private val device: DeviceState,
     private val peers: PeerRegistry,
     private val activity: ActivityClock,
-    timer: FileTimer,
+    private val timer: FileTimer,
 ) {
 
     /** Refuse a file over this link's limit that no relay could take either. */
@@ -104,7 +104,10 @@ internal class FileExchange internal constructor(
 
         override fun rememberOffered(sha: String, f: FileRef) = this@FileExchange.rememberOffered(sha, f)
 
-        override fun cached(sha: String): Boolean = cache.get(sha) != null
+        override fun cached(sha: String): Boolean = cache.intact(sha) != null
+
+        override fun whenKnown(l: Link, sha: String, then: () -> Unit) =
+            this@FileExchange.whenKnown(l.connection(), listOf(sha), then)
 
         override fun arriving(sha: String): Partial? = fetches.arriving(sha)
 
@@ -205,14 +208,58 @@ internal class FileExchange internal constructor(
     // ------------------------------------------------------------------ receiving a file
 
     /**
+     * Run `then`, which a frame from `c` asks for and which depends on whether `shas` are here: at once, or
+     * on the thread for that when a file has to be read to tell, because the user may have edited it. What
+     * is asked of the cache then finds the answer noted there.
+     */
+    private fun whenKnown(c: Connection, shas: Collection<String>, then: () -> Unit) {
+        if (shas.all { cache.settled(it) }) {
+            then()
+            return
+        }
+        timer.verify {
+            for (sha in shas) cache.intact(sha)
+            if (!c.isClosed()) then()
+        }
+    }
+
+    /** Whether the files of the current clip were all still here when it was offered again, by that announcement. */
+    private class Agreement(val clip: String, val seq: Long, val from: String, val here: Boolean)
+
+    /** The last one, because each file of a group has an OFFER of its own, and one look answers them all. */
+    @Volatile private var agreement: Agreement? = null
+
+    private fun agreementOn(id: String, o: Offer): Agreement? =
+        agreement?.takeIf { it.clip == id && it.seq == o.seq && it.from == o.from }
+
+    /**
+     * Is `id`, a file or a group that `o` offers, the content of the current clip, and are its files what
+     * they were? If the user has edited one, the clipboard does not hold what is offered.
+     */
+    private fun agrees(id: String, o: Offer): Boolean {
+        val held = clip.current()?.takeIf { it.sha == id } ?: return false
+        val known = agreementOn(id, o)
+            ?: Agreement(id, o.seq, o.from, held.content.files.all { refFor(it.sha256) != null }).also { agreement = it }
+        return known.here && clip.agrees(id, o.ts, o.from)
+    }
+
+    /**
      * A peer offers a file: re-use the copy we have (HAVE), refuse (SKIP), let a better-placed LAN
      * peer fetch it for us, or ask for the chunks we miss (WANT) and pull them.
      */
     internal fun onOffer(l: Link, msg: JSONObject) {
+        val sent = Offer.parse(msg, l)
+        val group = sent.place?.group
+        val about = if (group != null && clip.current()?.sha == group && agreementOn(group, sent) == null)
+            clip.currentShas() + sent.sha else setOf(sent.sha)
+        whenKnown(l.connection(), about) { judge(l, sent) }
+    }
+
+    /** [onOffer], once it is known which files are here. */
+    private fun judge(l: Link, sent: Offer) {
         // The file's version arrives in the sender's clock and is read into this device's here,
         // once, through the link that delivered it, as a CLIP's ts is. Every later reader of this
         // offer (applying the file, forwarding it) then sees this device's clock.
-        val sent = Offer.parse(msg, l)
         val c = l.connection()
         val sha = sent.sha
         if (!sent.wellFormed) {
@@ -232,7 +279,7 @@ internal class FileExchange internal constructor(
             // at most told that the file is here. A relay offers a file twice, as it starts arriving
             // there and once it is complete, so the second one often finds the wait over.
             if (original == null) {
-                if (cache.get(sha) != null) have(c, sha)
+                if (cache.intact(sha) != null) have(c, sha)
                 Logger.i("offer: " + sent.name + " from a relay this device is not waiting for, ignored")
                 return
             }
@@ -248,11 +295,11 @@ internal class FileExchange internal constructor(
         // A file of a group, which only a relay offers by itself. It is no clip of its own.
         val member = o.place != null
         if (o.forwarded) Logger.i("offer: " + o.name + " (forwarded)")
-        if (!member && clip.agrees(sha, o.ts, o.from)) {
+        if (!member && agrees(sha, o)) {
             have(c, sha)
             return
         }
-        val cached = cache.get(sha)
+        val cached = cache.intact(sha)
         if (cached != null) {
             // The bytes are here, and whether the clip is news is for its version to say, exactly as
             // for a file that has just finished downloading: an offer can arrive long after the fact,
@@ -409,7 +456,7 @@ internal class FileExchange internal constructor(
         val id = place.group
         val total = place.total
         // Already on our clipboard: nothing to fetch, and the clipboard must not be written again.
-        if (clip.agrees(id, o.ts, o.from)) {
+        if (agrees(id, o)) {
             have(c, sha)
             return
         }
@@ -429,7 +476,7 @@ internal class FileExchange internal constructor(
         })
         // As for a single file: a copy of this device's own answers for a group that is not going onto
         // the clipboard, and one that is needs files this device can put there.
-        val here: Uri? = cache.get(sha)?.uri
+        val here: Uri? = cache.intact(sha)?.uri
             ?: if (clip.newer(o.ts, o.from)) null else ownFile(sha)?.uri
         if (here != null) {
             groups.here(added.group, place.index, here)
@@ -489,6 +536,11 @@ internal class FileExchange internal constructor(
     /** The peer wants (part of) a file we offered, or one we still have: push the requested chunks. */
     internal fun onWant(c: Connection, msg: JSONObject) {
         val sha = msg.optString("sha256")
+        whenKnown(c, listOf(sha)) { serveWant(c, sha, msg) }
+    }
+
+    /** [onWant], once it is known whether the file is here. */
+    private fun serveWant(c: Connection, sha: String, msg: JSONObject) {
         if (!c.drivesTransfer()) {
             // The other end opens the streams on this link (Connection.drivesTransfer), so there is
             // nothing to start: it will PULL, and Serving answers. Exactly what the PC does in
@@ -546,11 +598,14 @@ internal class FileExchange internal constructor(
         }
     }
 
-    /** A file of this device's own that can be read right now: still offered, recently sent, or in the clip it holds. */
+    /**
+     * A file this device has offered, recently sent, or holds in a clip, if it can be read right now. A
+     * received one gets into all three as well, by being passed on, and it counts only while it is unchanged.
+     */
     private fun ownFile(sha: String): FileRef? {
         val f = synchronized(offered) { offered[sha] ?: sent[sha] }
             ?: clip.heldFiles().firstOrNull { it.sha256 == sha }
-        return f?.takeIf { !SharedFiles.isGone(ctx, it.uri) }
+        return f?.takeIf { !SharedFiles.isGone(ctx, it.uri) && !cache.outdated(it) }
     }
 
     /**
@@ -580,7 +635,7 @@ internal class FileExchange internal constructor(
         val sha = msg.optString("sha256")
         val f = answered(sha)
         // Not coming to that device at all, so it is not one the copy is waiting for.
-        CopyProgress.drop(c.peerInfo.session)
+        CopyProgress.declined(c.peerInfo.session, sha)
         Logger.i("peer skipped " + (if (f != null) f.name else Frames.shortSha(sha)) + ": " + msg.optString("reason"))
     }
 

@@ -141,9 +141,33 @@ internal data class Offer(
             var s = (if (cut < 0) raw else raw.substring(cut + 1)).trim { it <= ' ' }
             if (s == "." || s == "..") return "clip"     // before filtering: neither has a filtered char
             s = s.replace(Regex("[<>:\"/\\\\|?*\\x00-\\x1f]"), "_")
-            if (s.length > 150) s = s.substring(0, 150)
-            return if (s.isEmpty()) "clip" else s
+            return if (s.isEmpty()) "clip" else shorten(s)
         }
+
+        /**
+         * A long name loses the end of its stem and keeps its extension, because that is what says which
+         * app opens the file. Characters are code points here, as they are to Python.
+         */
+        private fun shorten(name: String): String {
+            val dot = name.lastIndexOf('.')
+            val ext = if (dot > 0 && characters(name.substring(dot)) <= MAX_EXT) name.substring(dot) else ""
+            var stem = name.substring(0, name.length - ext.length)
+            val room = MAX_NAME - characters(ext)
+            if (characters(stem) > room) stem = stem.substring(0, stem.offsetByCodePoints(0, room))
+            while ((stem + ext).toByteArray().size > MAX_NAME_BYTES)
+                stem = stem.substring(0, stem.offsetByCodePoints(stem.length, -1))
+            return stem + ext
+        }
+
+        private fun characters(s: String): Int = s.codePointCount(0, s.length)
+
+        /**
+         * The longest name a received file gets, in characters and in bytes of UTF-8, of which the filesystem
+         * allows 255, and the longest ending, dot included, that counts as its extension.
+         */
+        private const val MAX_NAME = 150
+        private const val MAX_NAME_BYTES = 200
+        private const val MAX_EXT = 16
     }
 }
 
