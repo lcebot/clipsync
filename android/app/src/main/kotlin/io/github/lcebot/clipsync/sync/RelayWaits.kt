@@ -337,17 +337,11 @@ internal class RelayWaits internal constructor(
         }
         timer.schedule(ms + 500) {
             val timedOut = synchronized(rw) {
-                val late = waits[rw.sha256] === rw && rw.over == null && rw.askTime > 0 &&
-                    rw.nextIdx < rw.candidates.size && rw.candidates[rw.nextIdx] == cid &&
-                    Clock.sinceBoot() - rw.askTime >= rw.timeout
-                if (late) {
-                    Logger.i("relay: " + Node.shortId(cid) + " timed out for " + Frames.shortSha(rw.sha256))
-                    rw.failed.add(cid)
-                    rw.nextIdx++
-                }
-                late
+                waits[rw.sha256] === rw && rw.over == null && rw.askTime > 0 &&
+                    Clock.sinceBoot() - rw.askTime >= rw.timeout && pass(rw, cid)
             }
             if (!timedOut) return@schedule
+            Logger.i("relay: " + Node.shortId(cid) + " timed out for " + Frames.shortSha(rw.sha256))
             // It may have accepted, and would keep this device as a waiter for as long as the link is up.
             tellToStop(cid, rw.sha256, "it did not start in time")
             askRelay(rw)
@@ -364,22 +358,45 @@ internal class RelayWaits internal constructor(
             if (waits[rw.sha256] !== rw) return false
             val cid = rw.candidates[rw.nextIdx]
             if (cid == Node.device() || cid == rw.origin.peerDevice()) break // reached self or origin
-            if (rw.failed.contains(cid)) { rw.nextIdx++; continue }
-            val relay = peers.linkTo(cid)
-            if (relay == null || !relay.isOpen()) { rw.failed.add(cid); rw.nextIdx++; continue }
-            try {
-                relay.connection().sendJson(Wire.T_RELAY_ASK, relayAsk(rw))
+            if (cid !in rw.failed && question(rw, cid)) {
                 rw.retried = false
-                rw.over = null
-                armTimeout(rw, cid, RELAY_ASK_TIMEOUT_MS)
-                Logger.i("relay: asking " + Node.shortId(cid) + " to relay " + Frames.shortSha(rw.sha256))
                 return false
-            } catch (e: Exception) {
-                Logger.w("relay: could not ask " + Node.shortId(cid) + " for " + Frames.shortSha(rw.sha256) + ": " + e)
-                rw.failed.add(cid)
-                rw.nextIdx++
             }
+            pass(rw, cid)
         }
+        return true
+    }
+
+    /**
+     * Put the file to the relay [cid] and start the clock on its answer, under the wait's lock.
+     *
+     * @return false when it cannot be asked, for want of an open link or because the send failed
+     */
+    private fun question(rw: RelayWait, cid: String): Boolean {
+        val relay = peers.linkTo(cid)
+        if (relay == null || !relay.isOpen()) return false
+        try {
+            relay.connection().sendJson(Wire.T_RELAY_ASK, relayAsk(rw))
+        } catch (e: Exception) {
+            Logger.w("relay: could not ask " + Node.shortId(cid) + " for " + Frames.shortSha(rw.sha256) + ": " + e)
+            return false
+        }
+        rw.over = null
+        armTimeout(rw, cid, RELAY_ASK_TIMEOUT_MS)
+        Logger.i("relay: asking " + Node.shortId(cid) + " to relay " + Frames.shortSha(rw.sha256))
+        return true
+    }
+
+    /**
+     * Give up on the relay [cid] and move the walk past it, under the wait's lock.
+     *
+     * @return false when the wait is not on that relay, whose failure then says nothing about the
+     *   current step
+     */
+    private fun pass(rw: RelayWait, cid: String): Boolean {
+        if (cid != currentRelayFor(rw)) return false
+        rw.failed.add(cid)
+        rw.nextIdx++
         return true
     }
 
@@ -454,8 +471,7 @@ internal class RelayWaits internal constructor(
                 rw.retried = true
                 true
             } else {
-                rw.failed.add(pid)
-                rw.nextIdx++
+                pass(rw, pid)
                 false
             }
         }
@@ -468,26 +484,10 @@ internal class RelayWaits internal constructor(
         timer.schedule(jitter) {
             val walkOn = synchronized(rw) {
                 // The step may have timed out in the meantime, and the walk have gone on to the next
-                // candidate, whose turn this must not take.
-                if (waits[sha] !== rw || currentRelayFor(rw) != pid) return@schedule
-                try {
-                    val relay = peers.linkTo(l.peerDevice())
-                    if (relay != null && relay.isOpen()) {
-                        relay.connection().sendJson(Wire.T_RELAY_ASK, relayAsk(rw))
-                        armTimeout(rw, l.peerDevice(), RELAY_ASK_TIMEOUT_MS)
-                        Logger.i("relay: retrying " + Node.shortId(l.peerDevice()) + " for " + Frames.shortSha(sha))
-                        false
-                    } else {
-                        rw.failed.add(l.peerDevice())
-                        rw.nextIdx++
-                        true
-                    }
-                } catch (e: Exception) {
-                    Logger.w("relay: retry to " + Node.shortId(l.peerDevice()) + " failed: " + e)
-                    rw.failed.add(l.peerDevice())
-                    rw.nextIdx++
-                    true
-                }
+                // candidate, whose turn this must not take. Or the relay has the file by now and is
+                // passing it on, and has nothing left to be asked.
+                if (waits[sha] !== rw || currentRelayFor(rw) != pid || rw.over != null) return@schedule
+                !question(rw, pid) && pass(rw, pid)
             }
             if (walkOn) askRelay(rw)
         }
@@ -515,15 +515,7 @@ internal class RelayWaits internal constructor(
      */
     internal fun onPeerGone(pid: String) {
         for (rw in ArrayList(waits.values)) {
-            val walkOn = synchronized(rw) {
-                val waitingOnIt = pid == currentRelayFor(rw)
-                if (waitingOnIt) {
-                    rw.failed.add(pid)
-                    rw.nextIdx++
-                }
-                waitingOnIt
-            }
-            if (walkOn) askRelay(rw)
+            if (synchronized(rw) { pass(rw, pid) }) askRelay(rw)
         }
     }
 
