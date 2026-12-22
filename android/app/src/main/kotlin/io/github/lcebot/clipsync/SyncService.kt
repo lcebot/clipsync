@@ -22,16 +22,13 @@ import io.github.lcebot.clipsync.base.Content
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
-import io.github.lcebot.clipsync.files.CopyProgress
 import io.github.lcebot.clipsync.files.FileCache
 import io.github.lcebot.clipsync.files.FileTimer
 import io.github.lcebot.clipsync.network.ActivityClock
 import io.github.lcebot.clipsync.network.DeviceState
-import io.github.lcebot.clipsync.network.Introduction
 import io.github.lcebot.clipsync.network.KeyRotation
 import io.github.lcebot.clipsync.network.Link
 import io.github.lcebot.clipsync.network.PeerRegistry
-import io.github.lcebot.clipsync.network.SecureChannel
 import io.github.lcebot.clipsync.security.Node
 import io.github.lcebot.clipsync.security.TrustList
 import io.github.lcebot.clipsync.service.Dialer
@@ -40,8 +37,8 @@ import io.github.lcebot.clipsync.service.Heartbeat
 import io.github.lcebot.clipsync.service.Listener
 import io.github.lcebot.clipsync.service.NetworkWatch
 import io.github.lcebot.clipsync.service.Root
-import io.github.lcebot.clipsync.service.Server
 import io.github.lcebot.clipsync.service.ServiceControl
+import io.github.lcebot.clipsync.service.Sessions
 import io.github.lcebot.clipsync.service.SleepKeeper
 import io.github.lcebot.clipsync.service.Status
 import io.github.lcebot.clipsync.service.StatusPublisher
@@ -73,11 +70,12 @@ import java.util.concurrent.Executors
  * - [FrameRouter]: which of them a frame on a control connection is for;
  * - [Heartbeat]: the PINGs, and the end of a link whose peer takes nothing any more;
  * - [SleepKeeper]: when the links are closed once the screen is off;
+ * - [Sessions]: every link from its first frame to its end, whichever end opened it;
  * - [Link]: one session.
  *
- * What remains is the service itself: the Android lifecycle, the assembly of those parts, the
- * one thing that is genuinely per-device because the device has exactly one of it, which is its
- * screen; what follows from a change of network; and the end of a link, which most of the parts have a stake in.
+ * What remains is the service itself: the Android lifecycle, the assembly of those parts, the one thing
+ * that is genuinely per-device because the device has exactly one of it, which is its screen, and what
+ * follows from a change of network.
  *
  * **The packages.** `base`, `config`, `security`, `network`, `files`, `sync` and `service`, each of which
  * imports only from those before it. This class stays outside them, because the system and the Xposed
@@ -111,19 +109,6 @@ class SyncService : Service() {
 
         /** Re-read files/clipsync.conf and reconnect, in place (no service restart, no process churn). */
         const val ACTION_RELOAD = "io.github.lcebot.clipsync.RELOAD"
-
-        /**
-         * Does this link survive the loss of `gone`?
-         *
-         * Only if it is demonstrably on another network. A link whose network is unknown is closed
-         * with the rest, because the failure that costs something here is keeping a dead link, which
-         * looks connected until a read times out ninety seconds later, and not closing a live one,
-         * which costs a reconnect.
-         */
-        private fun spared(l: Link, gone: Network?): Boolean {
-            val on = l.connection().network
-            return gone != null && on != null && gone != on
-        }
 
         /**
          * How often the retention settings are applied to the received files. Receiving one applies
@@ -321,7 +306,7 @@ class SyncService : Service() {
             // deserves to be judged again rather than stay silently written off.
             clip.pending.forgetStaleReport()
             discovery.forget()
-            closeLinks(null, Link::finish)   // the dialers reconnect with the new settings
+            sessions.finish()                // the dialers reconnect with the new settings
             discovery.syncDialers()          // ... and the set of targets may itself have changed
             listener.start()       // the port or the discovery switch may have changed too
             // The service may have been stopped since this was queued, and have closed its listener
@@ -341,7 +326,7 @@ class SyncService : Service() {
             network.stop()
             discovery.cancelDialers()
             listener.stop()
-            dropConnection()
+            sessions.close()
             heartbeat.stop()
             discovery.stopBrowsing()
             synchronized(lock) { (lock as Object).notifyAll() }
@@ -405,7 +390,7 @@ class SyncService : Service() {
             // discovered on the old one is not merely stale, it is about somewhere else. Before the
             // links are dropped, so that one still being opened there is not kept either.
             discovery.forget()
-            dropConnection()           // a session bound to the old network is dead anyway
+            sessions.close()           // a session bound to the old network is dead anyway
             discovery.rebrowse()
             wake()
         }
@@ -420,7 +405,7 @@ class SyncService : Service() {
             // last: "no network" beside a peer list that is about to be emptied lists dead peers as live
             // to a sheet opened in that window.
             discovery.forget()     // that LAN's peers are not reachable from wherever we are next
-            dropConnection(n)
+            sessions.close(n)
             status.refresh()
         }
     })
@@ -444,7 +429,7 @@ class SyncService : Service() {
 
     /** What [ClipboardBridge] may ask of the device. */
     private val clipHost: ClipboardBridge.Host = object : ClipboardBridge.Host {
-        override fun sendClip(l: Link, clip: Clip) { this@SyncService.sendClip(l, clip) }
+        override fun sendClip(l: Link, clip: Clip) { sessions.send(l, clip) }
 
         override fun supersede(except: Set<String>) { files.supersede(except) }
 
@@ -453,21 +438,6 @@ class SyncService : Service() {
         override fun reaches(l: Link, content: Content): Boolean { return files.reaches(l, content) }
 
         override fun clipReplaced() { files.sweepShares() }
-    }
-
-    /**
-     * Put one clip on one link.
-     *
-     * Two kinds, two paths, and they diverge here rather than sharing a method that would have to
-     * branch on the type twice over: text goes out whole in a CLIP frame and is compared by version,
-     * a file, or each file of a group, is announced by hash in an OFFER and its bytes only move if
-     * the peer answers WANT.
-     */
-    private fun sendClip(link: Link, c: Clip) {
-        when (val content = c.content) {
-            is Content.Text -> clip.sendText(link, c, content)
-            is Content.File, is Content.Group -> files.offer(link, c)
-        }
     }
 
     /**
@@ -531,136 +501,11 @@ class SyncService : Service() {
         }
     }
 
-    /** Close every live link at once. A changed network and shutdown both mean this. */
-    private fun dropConnection() {
-        dropConnection(null)
-    }
-
-    /** Close the links on one network at once, or every link when `gone` is null. */
-    private fun dropConnection(gone: Network?) {
-        closeLinks(gone, Link::close)
-    }
-
-    /**
-     * Close the links on one network, or every link when `gone` is null, each the way `close` does.
-     *
-     * Inbound links count as being on the network they were accepted from, which is the active
-     * one at that moment, near enough, and the alternative is to leave a link the peer cannot reach
-     * us on looking alive until its read times out.
-     */
-    private fun closeLinks(gone: Network?, close: (Link) -> Unit) {
-        // Every link closed before any is released, so the roster each release() broadcasts goes
-        // only to the links that stay, not to the ones about to close.
-        val dropped = ArrayList<Link>()
-        for (l in peers.links()) {
-            if (spared(l, gone)) continue
-            close(l)
-            dropped.add(l)
-        }
-        for (l in dropped) peers.release(l)
-        for (d in discovery.snapshotDialers()) {
-            val l = d.live
-            if (l == null || spared(l, gone)) continue
-            close(l)
-        }
-    }
-
-    /** What a [Link] may ask of the service: state that belongs to the device, not to a peer. */
-    private val linkOwner: Link.Owner = object : Link.Owner {
-        override fun onFrame(link: Link, frame: SecureChannel.Frame) {
-            frames.handle(link, frame)
-        }
-
-        override fun onConnected(link: Link) {
-            val c = link.connection()
-            val what = (if (c.peerInfo.lan) "LAN link" else "internet link") +
-                    ", limit " + c.fileLimit(cfg)
-            Logger.i("connected via " + c.via + " to " + c.peer + " [" +
-                    Node.shortId(c.peerDevice) + "] (" + what + ")")
-            // The device completed a link with this key, so the key stays open to it once it moves
-            // into the ring.
-            trust.record(c.matchedSecret, c.peerDevice)
-            // Tell the peer our key schedule, so it can align its successor with ours. Both ends
-            // send one if rotation is on; the frame is harmless either way (a peer without rotation
-            // simply ignores it), so it goes out unconditionally when the schedule has anything to
-            // say, which is whenever a successor exists, because that is news the peer needs
-            // whether or not it is rotating itself.
-            keys.sendKeys(c)
-            peers.announcePeers()
-            // Both halves of the handshake carry clip_ts / clip_sha, so this runs on a link we
-            // dialled and on one we accepted alike, which is the point: the peer that is behind is
-            // as often the one that called us as the one we called.
-            clip.catchUp(link)
-            status.refresh()
-        }
-
-        override fun currentClip(): Clip? { return clip.current() }
-
-        override fun pendingClip(): Clip? { return clip.pending.clip() }
-
-        override fun send(link: Link, clip: Clip) {
-            // A file that waited while its peer copied something newer elsewhere. The two clocks are
-            // known only so well right after the handshake, and a text costs next to nothing, so that
-            // goes out either way and the peer compares the versions.
-            if (clip.content is Content.Text || this@SyncService.clip.newsTo(link, clip)) {
-                sendClip(link, clip)
-                return
-            }
-            CopyProgress.drop(link.peerDevice())
-            Logger.i("not sending " + clip.content + " to " + link.connection().peerInfo.label +
-                    ": it holds a newer clip")
-        }
-
-        override fun delivered(link: Link, clip: Clip) { this@SyncService.clip.pending.release(clip) }
-
-        override fun isRunning(): Boolean { return running }
-
-        override fun isScreenOn(): Boolean { return screenOn }
-
-        override fun fallAsleep() { sleep.fallAsleep() }
-
-        override fun config(): Config { return cfg }
-
-        override fun activity(): ActivityClock { return activity }
-    }
-
-    private val serverHandler: Server.Handler = object : Server.Handler {
-        override fun onControl(c: SecureChannel, who: Introduction, era: Int) { serveInbound(c, who, era) }
-
-        override fun onData(c: SecureChannel, who: Introduction) {
-            // A data connection rides on the live link of the device that opened it. Server closes it on
-            // return.
-            val l = peers.linkTo(c.peerDevice)
-            if (l == null || !l.isOpen()) {
-                Logger.i("data connection from " + c.peer + ": no live link of device " +
-                        Node.shortId(c.peerDevice) + ", closed")
-                return
-            }
-            files.serving.serve(c, who)
-        }
-
-        override fun era(): Int { return discovery.era }
-
-        override fun config(): Config { return cfg }
-
-        override fun trust(): TrustList { return trust }
-
-        override fun activity(): ActivityClock { return activity }
-    }
-
     // ------------------------------------------------------------------ the parts
-    // Declared after the hosts and handlers they are handed, because properties initialise in the
-    // order they are written and an object handed over before its own initialiser has run is null.
+    // Each declared after those it is handed, because properties initialise in the order they are
+    // written and an object handed over before its own initialiser has run is null.
 
-    private val peers = PeerRegistry({ cfg }, { pid -> peerGone(pid) })
-
-    /** The last link to a peer is closed and out of the registry. */
-    private fun peerGone(pid: String) {
-        CopyProgress.drop(pid)
-        files.relayWaits.onPeerGone(pid)
-        // A target that deferred to that link may dial again.
-        discovery.linkReleased(pid)
-    }
+    private val peers = PeerRegistry({ cfg }, { pid -> sessions.peerGone(pid) })
 
     /** The facts about the device that every part reads, implemented once. */
     private val device = object : DeviceState {
@@ -673,8 +518,27 @@ class SyncService : Service() {
         override fun hasNetwork(): Boolean { return network.hasNetwork }
     }
 
+    /** Every link from its first frame to its end. The parts it reaches here are assembled after it. */
+    private val sessions: Sessions = Sessions(this, device, peers, activity, object : Sessions.Host {
+        override val clip: ClipboardBridge get() = this@SyncService.clip
+
+        override val files: FileExchange get() = this@SyncService.files
+
+        override val frames: FrameRouter get() = this@SyncService.frames
+
+        override val discovery: Discovery get() = this@SyncService.discovery
+
+        override val keys: KeyRotation get() = this@SyncService.keys
+
+        override val trust: TrustList get() = this@SyncService.trust
+
+        override val sleep: SleepKeeper get() = this@SyncService.sleep
+
+        override fun refreshStatus() { status.refresh() }
+    })
+
     /** Closes the links once the screen is off and nothing moves. */
-    private val sleep = SleepKeeper(this, device, peers, activity, object : SleepKeeper.Host {
+    private val sleep: SleepKeeper = SleepKeeper(this, device, peers, activity, object : SleepKeeper.Host {
         override fun outstanding(): FileExchange.Outstanding { return files.outstanding() }
 
         override fun sleeping() { cache.save() }
@@ -683,15 +547,15 @@ class SyncService : Service() {
     /** Which devices have connected with which key; see [TrustList]. */
     private val trust: TrustList by lazy { TrustList.of(this) }
 
-    private val keys = KeyRotation(this, device, object : KeyRotation.Host {
+    private val keys: KeyRotation = KeyRotation(this, device, object : KeyRotation.Host {
         override fun adopt(cfg: Config) { this@SyncService.cfg = cfg }
 
         override fun links(): Iterable<Link> { return peers.links() }
     })
 
-    private val listener = Listener(this, serverHandler, device)
+    private val listener = Listener(this, sessions.server, device)
 
-    private val discovery: Discovery = Discovery(this, lock, peers, linkOwner, device,
+    private val discovery: Discovery = Discovery(this, lock, peers, sessions.owner, device,
             object : Discovery.Host {
         override fun onLan(): Boolean { return network.onLan }
 
@@ -701,7 +565,7 @@ class SyncService : Service() {
 
         override fun worthWaking(): Boolean { return clip.pending.worthWaking() }
 
-        override fun teardown(l: Link) { this@SyncService.teardown(l) }
+        override fun teardown(l: Link) { sessions.end(l) }
 
         override fun refreshStatus() { status.refresh() }
     })
@@ -713,53 +577,6 @@ class SyncService : Service() {
 
         override fun discoveryState(): String? { return discovery.state() }
     })
-
-    /**
-     * One session with a peer that dialled us.
-     *
-     * The mirror of [Dialer]'s body with everything about retrying removed, because there
-     * is nothing to retry: we did not choose this link and cannot rebuild it. Past the handshake the
-     * two are the same thing, using the same [Link], the same registry, and the same
-     * broadcast, which is the
-     * property that makes a peer a peer regardless of who reached whom.
-     */
-    private fun serveInbound(c: SecureChannel, who: Introduction, era: Int) {
-        val l = Link.accepted(this, linkOwner, c, who)
-        try {
-            val winner = peers.register(l)
-            if (winner != null) return      // a duplicate; register() has already said goodbye
-            // Once registered, so that a change from here on finds the link and closes it.
-            if (era != discovery.era) {
-                Logger.i("inbound " + c.peer + ": closed, the network or the settings changed while it was connecting")
-                return
-            }
-            l.run()
-        } finally {
-            teardown(l)
-            status.refresh()
-        }
-    }
-
-    /**
-     * After a link's owner is done with it: stop whatever it was carrying, release it, and keep what
-     * can be resumed.
-     *
-     * Called once per link, from the `finally` of the one thread that owns it, which is what makes
-     * the per-link part run exactly once. Usually in this order: stop the transfers that were riding
-     * this link, which puts an undelivered file back into the pending slot, then let the peer go if
-     * nobody has yet. A heartbeat or a network change may have let the peer go already, before the
-     * transfers here were stopped; nothing in that clean-up depends on them.
-     */
-    private fun teardown(l: Link) {
-        l.close()
-        files.linkGone(l)
-        peers.release(l)
-        // Stop counting this link as a waiter for anything we were relaying to it, and ask again
-        // over the peer's other link for a file that was coming over this one. A release() that let
-        // the peer go, here or earlier, has already walked past it, so nothing here asks it again.
-        files.relayWaits.onLinkGone(l)
-        files.relayServing.onLinkGone(l)
-    }
 
     private val heartbeat = Heartbeat(device, peers, object : Heartbeat.Host {
         /** On [Clock.sinceBoot]. */
