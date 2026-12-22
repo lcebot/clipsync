@@ -20,8 +20,8 @@ import java.nio.charset.StandardCharsets
  * Persisted as files/cache.json so it survives process death.
  *
  * The digests are computed when the content passes through and are read back from this file
- * afterwards; nothing is ever re-hashed at start-up, and [intact] hashes a file only once it has
- * changed. (The Windows side keeps a separate digest index in %TMP% to reach the same position: it
+ * afterwards; nothing is ever re-hashed at start-up, and [intact] and [prune] hash a file only once it
+ * has changed. (The Windows side keeps a separate digest index in %TMP% to reach the same position: it
  * owns a folder rather than a set of MediaStore rows, so it cannot assume the folder only changes
  * through it.)
  */
@@ -270,29 +270,30 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
         // The index is saved after, because a file still listed is tried again if this is cut short, while
         // one that is not listed stays for good.
         val leaving = synchronized(this) { takeExpired(keepHours, keepMaxBytes, keep) }
+        var removed = 0
         for ((sha, e) in leaving) {
             if (!asReceived(sha, e)) {
-                Logger.i("prune: " + e.name + " has been changed since it was received, kept")
+                Logger.i("prune: " + e.name + " is gone or was changed since it was received, left alone")
                 continue
             }
             try {
-                ctx.contentResolver.delete(Uri.parse(e.uri), null, null)       // 0 rows = user already removed it
+                removed += ctx.contentResolver.delete(Uri.parse(e.uri), null, null)
             } catch (ex: Exception) {
                 Logger.i("prune: cannot delete " + e.uri + ": " + ex)
             }
         }
         if (leaving.isNotEmpty()) {
             storeSoon()
-            Logger.i("prune: removed " + leaving.size + " old file(s) from ClipSync folders")
+            Logger.i("prune: removed " + removed + " old file(s) from ClipSync folders")
         }
         prunePartials(keepHours, keep)
     }
 
-    /** Does the file of `e` still hold `sha`? Read only when its mark has moved. False when that cannot be told. */
+    /** Does the file of `e` still hold `sha`? Read whole unless its mark says so. False when it is gone. */
     private fun asReceived(sha: String, e: Entry): Boolean {
         val uri = Uri.parse(e.uri)
-        val mark = ProviderFiles.mark(ctx, uri) ?: return false
-        return mark == e.mark || ProviderFiles.stat(ctx, uri, Long.MAX_VALUE)?.sha256 == sha
+        val mark = ProviderFiles.mark(ctx, uri)
+        return (mark != null && mark == e.mark) || ProviderFiles.stat(ctx, uri, Long.MAX_VALUE)?.sha256 == sha
     }
 
     /** Take what [prune] is to delete out of the index. Under the lock. */

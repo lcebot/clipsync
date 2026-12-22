@@ -318,7 +318,12 @@ internal class Link private constructor(
      */
     @Synchronized
     internal fun deliver() {
-        val clip = owner.pendingClip() ?: return
+        handOver(owner.pendingClip() ?: return)
+    }
+
+    /** Send `clip`, the pending one or one the peer has to catch up with, unless this link has had it. */
+    @Synchronized
+    internal fun handOver(clip: Clip) {
         if (clip.sameVersion(handedOver)) return
         handedOver = clip
         owner.send(this, clip)

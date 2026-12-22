@@ -251,18 +251,21 @@ internal class Fetches internal constructor(
         val c = l.connection()
         val sha = offer.sha
         val drives = c.drivesTransfer()
-        val superseded = ArrayList<String>()
+        val superseded = ArrayList<Fetch>()
         val old = ArrayList<Transfer>()
         val f: Fetch? = synchronized(this) {
             for (g in fetches.values) {
                 if (g.sha == sha || g.finishing || !g.downloading() || offer.olderThan(g.offer)) continue
                 g.callOff(Fetch.End.SUPERSEDED)      // before the abort, so that it ends as superseded
-                superseded.add(g.sha)
+                superseded.add(g)
                 old.addAll(g.transfers)
             }
             fetchFor(l, offer)?.also { if (drives && !it.finishing) it.opening = true }
         }
-        for (gone in superseded) relayWaits.stopWaiting(gone)
+        for (gone in superseded) {
+            relayWaits.stopWaiting(gone.sha)
+            sayStopped(gone, "something newer was offered")
+        }
         for (t in old) {
             t.abort()
             t.partial?.keep()
@@ -705,10 +708,16 @@ internal class Fetches internal constructor(
         for (f in fetches.values) {
             if (f.sha in except || f.calledOff != null || !callOff(f, Fetch.End.SUPERSEDED)) continue
             Logger.i("aborting download of " + f.partial.name + ": " + reason)
-            try {
-                f.origin.connection().sendJson(Wire.T_ABORT, Frames.shaMsg(f.sha).put("reason", reason))
-            } catch (ignored: Exception) {
-            }
+            sayStopped(f, reason)
+        }
+    }
+
+    /** Tell the source of `f` that this device called it off, or it would count the file as on its way. */
+    private fun sayStopped(f: Fetch, reason: String) {
+        try {
+            f.origin.connection().sendJson(Wire.T_ABORT, Frames.shaMsg(f.sha).put("reason", reason))
+        } catch (ignored: Exception) {
+            // The link is gone, and its end tells the peer.
         }
     }
 

@@ -139,9 +139,10 @@ T_CLIP = 6
 
 # File transfer.  OFFER {seq,ts,name,mime,size,sha256,from,to,forwarded,relayed} is answered with HAVE
 # (already on disk, nothing moves, and the copy on disk is applied by version as if it had just
-# arrived), SKIP (over this link's size limit), or WANT {ranges of missing
-# chunks}; then the bytes move over up to N parallel data connections, as CHUNK (u32 index || bytes)
-# answered by PULL {ranges}, ending in END or ABORT.
+# arrived), SKIP (it will not be fetched, for the reason given), or WANT {ranges of missing chunks},
+# which a SKIP follows when the receiver gives up on the file by itself.  After a WANT the bytes move
+# over up to N parallel data connections, as CHUNK (u32 index || bytes) answered by PULL {ranges},
+# ending in END or ABORT.
 #
 # An OFFER carries two stamps because it needs two things that a CLIP gets from one.  `ts` is the
 # file's version and behaves exactly like a CLIP's: the originator sets it to its `seq`, every
@@ -274,8 +275,8 @@ READ_TIMEOUT = 90          # seconds without any frame before the client is drop
 # An absolute deadline for the whole handshake, in both directions, not a per-read timeout.  A
 # per-read timeout is no defence against a caller that sends one byte every 14 seconds: each read
 # succeeds, and the worker is held forever.  A pairing handshake spends a key derivation on each
-# side inside it, about two seconds on a slow phone, which this leaves ample room for.  Matches
-# SecureChannel.HANDSHAKE_TIMEOUT_MS.
+# side inside it, about two seconds on a slow phone, which this leaves ample room for; a joiner that may
+# have to wait for its turn adds `extra_time`.  Matches SecureChannel.HANDSHAKE_TIMEOUT_MS.
 HANDSHAKE_TIMEOUT = 15
 # A connection that has not finished its handshake gets a much shorter leash than READ_TIMEOUT: a
 # peer that has said nothing at all is not a peer yet, and 90 seconds of silence per read is 90

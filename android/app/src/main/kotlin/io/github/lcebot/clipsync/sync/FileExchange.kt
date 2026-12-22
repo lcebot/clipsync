@@ -387,8 +387,11 @@ internal class FileExchange internal constructor(
     /**
      * Apply the retention settings, sparing what a transfer is still using, the files of the current
      * clip, every member already in of a group still arriving, and `just`, the file that caused this.
+     *
+     * On the thread that reads whole files, because one that looks changed is read before it is deleted,
+     * and the caller may be the thread that reads a link.
      */
-    private fun prune(just: String?) {
+    private fun prune(just: String?) = timer.verify {
         val keep = fetches.shas().toMutableSet()
         pushes.files().mapTo(keep) { it.sha256 }
         keep.addAll(clip.currentShas())

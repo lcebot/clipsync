@@ -89,9 +89,6 @@ internal class ClipboardBridge internal constructor(
 
     /** What the clipboard sets off elsewhere in the service. */
     internal interface Host {
-        /** Put one clip on one link: text as a CLIP frame, a file or a group as OFFERs. */
-        fun sendClip(l: Link, clip: Clip)
-
         /**
          * A newer clip has just been captured: stop any transfer it supersedes and withdraw the
          * offers that are now about stale content. `except` is the new clip's own file hashes.
@@ -638,7 +635,7 @@ internal class ClipboardBridge internal constructor(
         if (!newsTo(l, clip)) return
         Logger.i("catching " + l.connection().peerInfo.label + " up with " + clip.content)
         try {
-            host.sendClip(l, clip)
+            l.handOver(clip)
         } catch (e: Exception) {
             Logger.i("catch-up to " + l.connection().peerInfo.label + " failed: " + e)
         }

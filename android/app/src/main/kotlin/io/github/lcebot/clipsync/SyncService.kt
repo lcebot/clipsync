@@ -16,7 +16,6 @@ import android.content.pm.ServiceInfo
 import android.net.Network
 import android.os.IBinder
 import android.os.PowerManager
-import io.github.lcebot.clipsync.base.Clip
 import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Content
 import io.github.lcebot.clipsync.base.Logger
@@ -430,7 +429,6 @@ class SyncService : Service() {
 
     /** What [ClipboardBridge] may ask of the device. */
     private val clipHost: ClipboardBridge.Host = object : ClipboardBridge.Host {
-        override fun sendClip(l: Link, clip: Clip) { sessions.send(l, clip) }
 
         override fun supersede(except: Set<String>) { files.supersede(except) }
 

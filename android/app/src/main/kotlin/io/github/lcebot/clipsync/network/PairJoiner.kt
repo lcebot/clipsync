@@ -130,9 +130,10 @@ object PairJoiner {
         for (addr in OnLink.sort(ctx, net, provider.addrs) { it.address }) {
             // The connect is separated from everything after it, and the split is exactly where the
             // meaning changes. Only reaching the address can fail in a way another address might
-            // fix; once the socket is open we are talking to the device, and a handshake failure
-            // past that point is the code being wrong, which every address would report identically
-            // while spending one of the provider's attempts each time.
+            // fix; once the socket is open we are talking to the device. A handshake that fails past
+            // that point is the code being wrong, and one that is never answered is the device being
+            // unable to, and every address would report either identically, a wrong code while
+            // spending one of the provider's attempts each time.
             val s: java.net.Socket = try {
                 Dialing.toPairing(addr, net)
             } catch (e: IOException) {

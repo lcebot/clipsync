@@ -73,7 +73,8 @@ class SecureChannel : AutoCloseable {
          * peer's listen backlog, where nothing answers the handshake until a slot frees.
          *
          * Two bounds come from it. The whole handshake, in both directions, has to finish within it
-         * of the connection being set up ([handshakeDeadline]); a pairing handshake spends about a
+         * of the connection being set up ([handshakeDeadline]), or [Keying.Dial.extraMs] later on an
+         * end that has reason to wait for its turn; a pairing handshake spends about a
          * second of scrypt on each side inside that, and on a slow phone two, which leaves plenty.
          * After the handshake it is the read timeout until the HELLO lands, raised to the session
          * timeout then, or straight after the handshake on a connection whose first answer waits on
