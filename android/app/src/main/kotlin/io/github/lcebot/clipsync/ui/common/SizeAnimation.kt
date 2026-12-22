@@ -37,7 +37,7 @@ import kotlinx.coroutines.launch
  * A label that fades from one [targetState] to the next on [fade] while its container springs to the
  * new label's size on [resize], through [animateSize], so it never goes below the size of the label
  * it holds, which would cut that label off. Both labels sit at [alignment] in the container as it
- * resizes, so neither moves inside it.
+ * resizes, so neither moves inside it. States of one [contentKey] are one label, which changes in place.
  */
 @Composable
 internal fun <S> CrossfadeLabel(
@@ -47,6 +47,7 @@ internal fun <S> CrossfadeLabel(
     resize: FiniteAnimationSpec<Size> = MaterialTheme.motionScheme.fastSpatialSpec(),
     alignment: Alignment = Alignment.Center,
     label: String = "label",
+    contentKey: (S) -> Any? = { it },
     content: @Composable (S) -> Unit,
 ) {
     AnimatedContent(
@@ -55,6 +56,7 @@ internal fun <S> CrossfadeLabel(
         transitionSpec = { (fadeIn(fade) togetherWith fadeOut(fade)) using null },
         contentAlignment = alignment,
         label = label,
+        contentKey = contentKey,
     ) { shown ->
         content(shown)
     }

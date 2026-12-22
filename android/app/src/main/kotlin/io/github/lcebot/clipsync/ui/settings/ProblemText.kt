@@ -22,11 +22,13 @@ import io.github.lcebot.clipsync.ui.common.Reveal
  * What is wrong with the text field above, folding open under it and closed again. The field's own
  * supporting slot would either add its line in one frame or hold it open while nothing is wrong. The
  * text is set as in that slot.
+ *
+ * @param kind what sort of problem it is, where its text also counts what is being typed
  */
 @Composable
-internal fun FieldError(problem: String?) {
-    Reveal(problem) { shown ->
-        NoteExchange(shown) { text ->
+internal fun FieldError(problem: String?, kind: Any? = problem) {
+    Reveal(problem?.let { it to kind }) { shown ->
+        NoteExchange(shown, kind = { it.second }) { (text, _) ->
             Text(
                 text,
                 style = MaterialTheme.typography.bodySmall,
@@ -40,18 +42,20 @@ internal fun FieldError(problem: String?) {
 /**
  * The line under a field or beside one, in which one [note] takes the place of another: they fade over
  * each other while the line takes the new one's height, at the pace of the [Reveal] that folds it open
- * and closed.
+ * and closed. A note of the same [kind] as the one before changes in place: a count in it goes with every
+ * key pressed, and a fade each time would be a flicker.
  */
 @Composable
-internal fun <T> NoteExchange(note: T, content: @Composable (T) -> Unit) {
+internal fun <T> NoteExchange(note: T, kind: (T) -> Any? = { it }, content: @Composable (T) -> Unit) {
     CrossfadeLabel(
         targetState = note,
         resize = MaterialTheme.motionScheme.defaultSpatialSpec(),
         alignment = Alignment.TopStart,
         label = "note",
-        // A field and a list item ask for this slot's height at its full width before they measure it.
-        // Filling that width keeps the two the same size, so neither starts the resize over.
+        // A text field asks for this slot's height at its full width before it measures it. Filling that
+        // width keeps the two the same size, so neither starts the resize over.
         modifier = Modifier.fillMaxWidth(),
+        contentKey = kind,
         content = content,
     )
 }

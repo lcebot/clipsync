@@ -192,11 +192,15 @@ class RelayWaits:
         has already moved on, which is the caller's signal to do nothing at all.
         """
         with self.lock:
-            if rw.next_idx >= len(rw.candidates) or rw.candidates[rw.next_idx] != cid:
-                return False
-            rw.failed.add(cid)
-            rw.next_idx += 1
-            return True
+            return self._advance_locked(rw, cid)
+
+    @staticmethod
+    def _advance_locked(rw: RelayWait, cid: str) -> bool:
+        if rw.next_idx >= len(rw.candidates) or rw.candidates[rw.next_idx] != cid:
+            return False
+        rw.failed.add(cid)
+        rw.next_idx += 1
+        return True
 
     @staticmethod
     def _relay_ask(rw: RelayWait) -> dict:
@@ -217,9 +221,10 @@ class RelayWaits:
 
         def _timeout():
             with self.lock:
+                # One step with the check, or an OFFER in between would be fetched from a relay passed over.
                 late = (self.waits.get(rw.sha) is rw and not rw.fetching and rw.ask_time > 0
-                        and time.monotonic() - rw.ask_time >= rw.timeout)
-            if late and self._advance(rw, cid):
+                        and time.monotonic() - rw.ask_time >= rw.timeout and self._advance_locked(rw, cid))
+            if late:
                 log.info('relay: %s timed out for %s', short_id(cid), rw.sha[:12])
                 # It may have accepted, and would keep this PC as a waiter for as long as the link is up.
                 relay = self.links.by_peer.get(cid)
@@ -283,10 +288,12 @@ class RelayWaits:
         except Exception as e:
             log.warning('relay: fallback to origin failed: %s', e)
 
-    def offered(self, rw: RelayWait) -> bool:
-        """The current relay has offered the file, so it is on its way. True when it had offered it
-        before."""
+    def offered(self, rw: RelayWait, relay: LinkConnection) -> bool | None:
+        """`relay` has offered the file, so it is on its way. True when it had offered it before, and None
+        when the walk has just moved past it, having told it to stop."""
         with self.lock:
+            if self.waits.get(rw.sha) is not rw or relay.device != self.current_for(rw):
+                return None
             again = rw.fetching
             rw.fetching = True
         return again

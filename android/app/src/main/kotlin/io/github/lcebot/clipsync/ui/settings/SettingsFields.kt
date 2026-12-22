@@ -80,8 +80,9 @@ internal fun NumberRow(
 ) {
     val name = stringResource(title)
     val problem = error?.let { problemText(it) }
-    val note = problem?.let { it to MaterialTheme.colorScheme.error }
-        ?: supporting?.let { stringResource(it) to Color.Unspecified }
+    // The text, its colour, and what tells one note from another.
+    val note: Triple<String, Color, Any>? = error?.let { Triple(problemText(it), MaterialTheme.colorScheme.error, it.javaClass) }
+        ?: supporting?.let { Triple(stringResource(it), Color.Unspecified, it) }
     val style = MaterialTheme.typography.bodyLarge.withTabularFigures().copy(textAlign = TextAlign.End)
     val valueWidth = with(LocalDensity.current) { style.fontSize.toDp() } * NUMBER_FIELD_EMS
     SegmentedListItem(
@@ -93,7 +94,9 @@ internal fun NumberRow(
         // The slot stays even when empty, so the row is always laid out as one with a supporting line,
         // and the line folds in and out within the row rather than the row jumping to make room for it.
         supportingContent = {
-            Reveal(note) { shown -> NoteExchange(shown) { (text, color) -> Text(text, color = color) } }
+            // A note that wraps onto one line more still raises the row at once, because a list item's
+            // least height goes by the lines in it, and the component does not animate that.
+            Reveal(note) { shown -> NoteExchange(shown, kind = { it.third }) { (text, color) -> Text(text, color = color) } }
         },
         trailingContent = {
             OutlinedTextField(
@@ -178,7 +181,8 @@ internal fun PathField(state: TextFieldState, name: String, problem: String?) {
  * copied out to another device's settings, which is a thing people do with it.
  */
 @Composable
-internal fun PskField(state: TextFieldState, name: String, problem: String?, onGenerate: () -> Unit) {
+internal fun PskField(state: TextFieldState, name: String, error: ConfigProblem?, onGenerate: () -> Unit) {
+    val problem = error?.let { problemText(it) }
     val haptics = rememberHaptics()
     var shown by rememberSaveable { mutableStateOf(false) }
     Column {
@@ -222,10 +226,10 @@ internal fun PskField(state: TextFieldState, name: String, problem: String?, onG
                 .semantics {
                     contentDescription = name
                     // The error stands outside the field, which a screen reader reads by itself.
-                    if (problem != null) error(problem)
+                    if (problem != null) this.error(problem)
                 },
         )
-        FieldError(problem)
+        FieldError(problem, kind = error?.javaClass)
     }
 }
 
@@ -243,9 +247,10 @@ private object MaskAll : OutputTransformation {
  * The number field, sized so its row stays as low as a two-line row. The 56dp of a standard text
  * field, inside a row's 12dp padding, makes an 80dp row for one short value, taller than any other
  * row on the page. At 48dp with 12dp inside, the value keeps its 24dp line, and the row keeps 8dp
- * above and below, which comes to 64dp. Under a larger font the field grows with the line. The width
- * holds the longest value a number row takes, seven digits, and is counted in ems so that it does at
- * every font size: a fixed one, since a field as wide as its value would push the name about.
+ * above and below, which stays within the 72dp a row of two lines has at least. Under a larger font
+ * the field grows with the line. The width holds the longest value a number row takes, seven digits,
+ * and is counted in ems so that it does at every font size: a fixed one, since a field as wide as
+ * its value would push the name about.
  */
 private const val NUMBER_FIELD_EMS = 5
 private val NUMBER_FIELD_HEIGHT = 48.dp

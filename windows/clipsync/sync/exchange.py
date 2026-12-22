@@ -228,7 +228,10 @@ class FileExchange:
             # "failed"), still moves the walk on and in the end back to the origin, where the
             # partial file resumes; and so that the origin calling the file off (its ABORT, or the
             # relay's RELAY_NO "aborted") ends it.
-            again = self.relay_waits.offered(rw)
+            again = self.relay_waits.offered(rw, origin)
+            if again is None:
+                log.info('offer from relay %s: %s, no longer waited for', short_id(origin.device), name)
+                return
             f = self.transfers.fetching(sha)
             if again and f is not None and f.streams:
                 log.info('offer from relay %s: %s, already on its way', short_id(origin.device), name)

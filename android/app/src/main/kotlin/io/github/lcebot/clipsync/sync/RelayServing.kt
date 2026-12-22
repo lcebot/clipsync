@@ -46,7 +46,10 @@ internal class RelayServing internal constructor(
         /** Remember this file as offered, so a WANT for it can be answered. */
         fun rememberOffered(sha: String, f: FileRef)
 
-        /** Run `then` once [refFor] can answer for `sha` without reading the file, unless `l` has closed. */
+        /** Is the complete file already in the cache? Asked in [whenKnown] only. */
+        fun cached(sha: String): Boolean
+
+        /** Run `then` once [cached] and [refFor] can answer for `sha` without reading the file, unless `l` has closed. */
         fun whenKnown(l: Link, sha: String, then: () -> Unit)
 
         /** This device's own download of the file once it has a first chunk, until it has the last. */
@@ -106,8 +109,9 @@ internal class RelayServing internal constructor(
         if (lifted) waivedShas.add(sha)
         Logger.i("relay: accepted " + Frames.shortSha(sha) + " for " + Node.shortId(l.peerDevice()))
         host.whenKnown(l, sha) {
-            // If we already have the file, received or our own, offer immediately.
-            if (host.refFor(sha) != null) {
+            // If we already have the file, offer immediately. Not for a file of our own, which may be one of
+            // another app that lets us read it no more, and would end the wait with nothing to pull.
+            if (host.cached(sha)) {
                 offerToWaiters(sha)
             } else {
                 // Every chunk may be in with only the last step missing. Otherwise the offer comes with the

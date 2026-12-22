@@ -34,7 +34,7 @@ Protocol (must match the Android side, see Wire.kt / SecureChannel.kt):
              11 CHUNK u32 index||bytes  12 PULL {sha256,ranges}
              13 END {sha256}          14 ABORT {sha256,reason}
              15 PAIR_ASK  16 PAIR_KEY {psk,port,name,type}
-             17 RELAY_ASK {sha256,size}  18 RELAY_OK {sha256}  19 RELAY_NO {sha256,reason}
+             17 RELAY_ASK {sha256,size,from,limit_waived}  18 RELAY_OK {sha256}  19 RELAY_NO {sha256,reason}
              20 PEERS {peers: [{device,name,type,persistent,battery,lan,limit}]}
 
 Text goes as CLIP (JSON, <= max_bytes; sha256 is always over the LF-normalised text, so the two

@@ -185,11 +185,13 @@ internal class RelayWaits internal constructor(
      * moves the walk on and in the end back to the origin, where the partial file resumes.
      *
      * @param coming whether this device is pulling the file already
-     * @return false when the same relay offers again what is on its way
+     * @return false when there is nothing to WANT from it: the same relay offers again what is on its way, or
+     *   the walk has just moved past it, having told it to stop
      */
     internal fun answered(l: Link, sha: String, coming: Boolean): Boolean {
-        val rw = waits[sha] ?: return true
+        val rw = waits[sha] ?: return false
         synchronized(rw) {
+            if (waits[sha] !== rw || l.peerDevice() != currentRelayFor(rw)) return false
             if (rw.over != null && coming) return false
             rw.over = l
         }

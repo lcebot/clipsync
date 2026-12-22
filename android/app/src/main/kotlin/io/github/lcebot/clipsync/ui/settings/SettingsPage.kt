@@ -159,7 +159,7 @@ internal fun SettingsPage(
                     PskField(
                         state = settings.psk,
                         name = name,
-                        problem = error?.let { e -> problemText(e) },
+                        error = error,
                         onGenerate = {
                             // Replacing a usable key cuts off every other device at once; a mis-tap
                             // that costs re-pairing the household is asked about first.

@@ -25,7 +25,7 @@ class LocalNetworkAccess(private val activity: ComponentActivity, private val on
     /** The system would have asked the user to reconsider, so the dialog it shows is really shown. */
     private var askable = false
 
-    /** Every yes comes by this way, whether the dialog or a page in system settings gave it. */
+    /** Every new yes comes by this way, whether the dialog or a page in system settings gave it. */
     private val watch = GrantWatch(activity, "local_network", { LocalNetwork.granted(activity) }) {
         tellService()
         onAnswer(true)
@@ -33,7 +33,7 @@ class LocalNetworkAccess(private val activity: ComponentActivity, private val on
 
     private val launcher = activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
-            watch.look()
+            val _ = watch.look()
         } else {
             // After a second refusal the system answers without showing its dialog, and only the app's
             // own page in system settings can grant the permission. That it showed none is told by the
@@ -52,6 +52,7 @@ class LocalNetworkAccess(private val activity: ComponentActivity, private val on
      *                   asking, take them to the page that can grant it
      */
     fun request(orSettings: Boolean) {
+        if (watch.look()) return
         if (LocalNetwork.granted(activity)) {
             onAnswer(true)
             return
@@ -61,8 +62,14 @@ class LocalNetworkAccess(private val activity: ComponentActivity, private val on
         launcher.launch(LocalNetwork.PERMISSION)
     }
 
-    /** A running service advertises and looks around from now on, rather than from its next look at the network. */
+    /**
+     * A running service advertises and looks around from now on, rather than from its next look at the
+     * network. Told once by all the activities together: each of them notices the grant when it is in front
+     * again, and a second reload would cut the links and transfers begun since the first.
+     */
     private fun tellService() {
+        if (told) return
+        told = true
         activity.lifecycleScope.launch(Dispatchers.IO) {
             val service = ServiceControl(activity)
             if (service.isAlive()) service.reload()
@@ -77,5 +84,10 @@ class LocalNetworkAccess(private val activity: ComponentActivity, private val on
         } catch (e: Exception) {
             Logger.w("no app details page on this ROM", e)
         }
+    }
+
+    private companion object {
+        /** Whether the service knows of the grant. For the life of the process, because taking a grant back ends it. */
+        var told = false
     }
 }

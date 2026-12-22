@@ -129,12 +129,14 @@ T_KEYS = 5
 # offset for the *origin*; it has no connection to it, which is why the clip was forwarded at all.
 # Shifts compose, so the chain stays consistent at any depth.
 #
-# `to` is who the sender sends this to, its direct peers and nobody else, and a receiver forwards to exactly
-# `my peers ∖ to`, the ones the origin could not reach itself.  Three rules keep that bounded:
-# a forwarded frame carries `forwarded: true` and is never forwarded again (so depth is at most two
-# hops and no TTL is needed); a frame is never sent back down the link it arrived on; and every node
-# keeps the last 64 seen keys and drops repeats.  The third is the safety net that makes duplicate
-# delivery harmless whatever the topology, which is what lets the rest stay this simple.
+# `to` is the sender's direct peers and nobody else, those included that it sends nothing because
+# the content is over their limit, so that nobody passes on what it left them out of.  A receiver
+# forwards to exactly `my peers ∖ to`, the ones the origin could not reach itself.  Three rules keep
+# that bounded: a forwarded frame carries `forwarded: true` and is never forwarded again (so depth
+# is at most two hops and no TTL is needed); a frame is never sent back down the link it arrived on;
+# and every node keeps the last 64 seen keys and drops repeats.  The third is the safety net that
+# makes duplicate delivery harmless whatever the topology, which is what lets the rest stay this
+# simple.
 #
 # Content decides nothing but this: a newer version of the content a node already holds moves the
 # version alone, with no clipboard write and no forward.  Copying something again after something
@@ -216,15 +218,16 @@ T_PAIR_ASK, T_PAIR_KEY = 15, 16
 # **Receivers coordinate; the sender does not.**  The sender states who it offered to, and each
 # receiver computes `(OFFER.to ∩ my LAN peers) ∪ {me} ∪ {origin, if on my LAN}` and takes the
 # highest-priority member: itself or the origin means WANT as usual, anyone else means RELAY_ASK
-# {sha256, size} to that one node and wait.  No topology protocol, no election messages: the
+# {sha256, size, from, limit_waived} to that one node and wait.  No topology protocol, no election messages: the
 # priority order is total, so every node derives the same answer from the same inputs.
 #
 # RELAY_OK accepts; RELAY_NO declines with a reason that says whether to come back: `busy`
 # (retryable, because the relay is itself waiting for this file, which caps the depth at one hop by
-# construction rather than by assumption) or `refused` (final, because it is over its size limit, or
-# opted out). On acceptance the relay sends an OFFER when it has the data, and the waiter answers
-# with a normal WANT: there is deliberately no READY frame, because OFFER already means "I have this,
-# do you want it" and reusing it puts the second half of the transfer on the existing, debugged path.
+# construction rather than by assumption) or `refused` (final, because it has opted out, is low on
+# battery, has no link to the file's origin, or the file is over a limit). On acceptance the relay
+# sends an OFFER when it has the data, and the waiter answers with a normal WANT: there is
+# deliberately no READY frame, because OFFER already means "I have this, do you want it" and reusing
+# it puts the second half of the transfer on the existing, debugged path.
 #
 # That OFFER carries `relayed: true`, and only one a relay sends to a device that asked it does.  It
 # answers the RELAY_ASK and is never a clip of its own: a waiter still waiting on that relay takes the

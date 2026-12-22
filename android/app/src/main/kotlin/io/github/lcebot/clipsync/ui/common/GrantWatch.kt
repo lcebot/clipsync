@@ -34,15 +34,22 @@ internal class GrantWatch(
                 had = saved.consumeRestoredStateForKey(key)?.getBoolean(key) ?: granted()
             }
 
-            override fun onResume(owner: LifecycleOwner) = look()
+            override fun onResume(owner: LifecycleOwner) {
+                val _ = look()
+            }
         })
     }
 
-    /** Looks now, for an answer that comes before the activity is in front again. */
-    fun look() {
+    /**
+     * Looks now, for an answer that comes before the activity is in front again.
+     *
+     * @return whether it was granted since the last look, which [onGranted] has been told then
+     */
+    fun look(): Boolean {
         val has = granted()
         val news = has && !had
         had = has
         if (news) onGranted()
+        return news
     }
 }

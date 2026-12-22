@@ -72,13 +72,14 @@ object Wire {
     const val T_PAIR_ASK = 15
     const val T_PAIR_KEY = 16
 
-    // Relay coordination: a node that cannot reach a sender directly asks a peer that can to hold
-    // the file and offer it on.
+    // Relay coordination: of the devices on one LAN that are offered a file, one fetches it from the
+    // sender, and the others ask that one to offer it on.
     /**
      * The waiter sends `RELAY_ASK` to the relay, "I am waiting for this sha; offer it to me
      * when you have it." The relay sends `RELAY_OK` back to the waiter, "accepted." The relay
      * sends `RELAY_NO` back to the waiter, "declined", with a reason: `busy` (retryable)
-     * or `refused` (final: opted out, over the size limit, or battery too low). It sends one after
+     * or `refused` (final: opted out, over the size limit, battery too low, or no
+     * link to the file's origin). It sends one after
      * `RELAY_OK` too when its own fetch ends without the file: `failed` moves the waiter on to its
      * next source, and `aborted`, the source having called the file off, ends the wait.
      */

@@ -103,6 +103,8 @@ internal class FileExchange internal constructor(
 
         override fun rememberOffered(sha: String, f: FileRef) = this@FileExchange.rememberOffered(sha, f)
 
+        override fun cached(sha: String): Boolean = cache.intact(sha) != null
+
         override fun whenKnown(l: Link, sha: String, then: () -> Unit) {
             this@FileExchange.whenKnown(l.connection(), { setOf(sha) }, then = then)
         }
@@ -636,7 +638,8 @@ internal class FileExchange internal constructor(
     }
 
     /**
-     * A file this device has offered, recently sent, or holds in a clip, if it can be read right now. A
+     * A file this device has offered, recently sent, or holds in a clip, unless it is known to be gone or
+     * changed. One of another app may still turn out not to be readable, which only opening it tells. A
      * received one gets into all three as well, by being passed on, and it counts only while it is unchanged.
      */
     private fun ownFile(sha: String): FileRef? {
@@ -658,8 +661,8 @@ internal class FileExchange internal constructor(
      * third device at all.
      */
     private fun refFor(sha: String): FileRef? {
-        ownFile(sha)?.let { return it }
-        return cache.intact(sha)
+        // A received copy first, because this device can always read that one.
+        return cache.intact(sha) ?: ownFile(sha)
     }
 
     // ------------------------------------------------------------------ the peer's answers
