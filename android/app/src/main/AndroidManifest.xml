@@ -134,8 +134,8 @@
              What this does NOT cover: the plain startService push only lands while the service is
              already started (r.startRequested), because the background-start gate in
              ActiveServices#startServiceLocked is evaluated against the TARGET app's uid, not the
-             caller's. That matches SyncService.onStartCommand, which ignores ACTION_CLIP unless
-             `started`.
+             caller's. That matches SyncService.onStartCommand, which ignores every
+             intent until the service's core is up.
 
              Do NOT "fix" a missing push by re-exporting: that restores the hole above, and
              Binder.getCallingUid() cannot replace the check: onStartCommand does not run inside a

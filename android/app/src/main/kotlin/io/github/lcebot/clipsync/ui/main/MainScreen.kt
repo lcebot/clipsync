@@ -227,7 +227,7 @@ fun MainScreen(
                 val pages = rememberBackTransition(tab, back = if (tab == Tab.LOG) Tab.SETTINGS else null, label = "page") {
                     tab = Tab.SETTINGS
                 }
-                pages.AnimatedContent(transitionSpec = { fadeThrough(motion) }) { page ->
+                pages.AnimatedContent(transitionSpec = { fadeThrough(motion, scale = motion.slowSpatialSpec()) }) { page ->
                     when (page) {
                         Tab.SETTINGS -> SettingsPage(
                             settings = settings,

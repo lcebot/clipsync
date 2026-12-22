@@ -544,7 +544,15 @@ internal class FileExchange internal constructor(
     /** No peer is waiting on this offer any more, which then no longer counts as [outstanding]. */
     private fun retire(ref: FileRef) {
         held.retire(ref)
-        // The files of a share are answered for one by one, and only the last answer can free anything.
+        sweepSoon()
+    }
+
+    /**
+     * [sweepShares] in a moment, on the timer's thread. For whatever lets go of a file: deleting a large one
+     * takes longer than a link's thread may be held up, and the files of a share are let go of one by one, of
+     * which only the last can free anything.
+     */
+    internal fun sweepSoon() {
         if (sweepDue.compareAndSet(false, true)) timer.schedule(SWEEP_MS) {
             sweepDue.set(false)
             sweepShares()
@@ -556,8 +564,8 @@ internal class FileExchange internal constructor(
 
     /**
      * Delete the share sheet's copies that nothing here uses: not the current clip, not an open
-     * offer, not an upload that is running or waiting. Called whenever one of those lets go of a file.
-     * A file already sent does not count, since it has reached a peer and hundreds are remembered.
+     * offer, not an upload that is running or waiting. A file already sent does not count, since it has
+     * reached a peer and hundreds are remembered.
      */
     internal fun sweepShares() {
         SharedFiles.sweep(ctx) {

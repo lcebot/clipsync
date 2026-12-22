@@ -3,6 +3,7 @@
 package io.github.lcebot.clipsync.ui.common
 
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -19,11 +20,15 @@ internal const val SWAP_SCALE = 0.92f
 
 /**
  * One piece of content giving way to another in place, as Material's fade through on the expressive
- * springs. Opacity that goes with a size change moves on the slow effects spring, whose pace is
- * close to the default spatial spring's: on the default effects spring a fade is over well before
- * the scale, and the swap reads as a cut followed by a jump in size. The old content leaves on the
- * fast effects spring, so the two are never both seen half drawn over each other.
+ * springs. [scale] is the default tier, for a part of the screen; what fills the window passes the slow
+ * one. Opacity that goes with a size change moves on the slow effects spring, the closest in pace to
+ * either: on the default effects spring a fade is over well before the scale, and the swap reads as a
+ * cut followed by a jump in size. The old content leaves on the fast effects spring, so the two are
+ * never both seen half drawn over each other.
  */
-internal fun fadeThrough(motion: MotionScheme): ContentTransform =
-    fadeIn(motion.slowEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = SWAP_SCALE) togetherWith
-        fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.defaultSpatialSpec(), targetScale = SWAP_SCALE)
+internal fun fadeThrough(
+    motion: MotionScheme,
+    scale: FiniteAnimationSpec<Float> = motion.defaultSpatialSpec(),
+): ContentTransform =
+    fadeIn(motion.slowEffectsSpec()) + scaleIn(scale, initialScale = SWAP_SCALE) togetherWith
+        fadeOut(motion.fastEffectsSpec()) + scaleOut(scale, targetScale = SWAP_SCALE)

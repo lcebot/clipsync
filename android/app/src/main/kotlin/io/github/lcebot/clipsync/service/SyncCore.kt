@@ -216,7 +216,7 @@ internal class SyncCore(private val service: Service, initial: Config) {
 
         override fun reaches(l: Link, content: Content): Boolean { return files.reaches(l, content) }
 
-        override fun clipReplaced() { files.sweepShares() }
+        override fun clipReplaced() { files.sweepSoon() }
     })
 
     /** OFFER/WANT/CHUNK, and the relay coordination that rides on them. */

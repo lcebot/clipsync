@@ -31,6 +31,9 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
 
         /** How long a change of the index waits for others to be written with it. */
         private const val SAVE_MS = 2_000L
+
+        /** How many files [dropped] remembers. More than any clip or list of offers holds. */
+        private const val MAX_DROPPED = 1024
     }
 
     private class Entry {
@@ -48,8 +51,12 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
     private val file: File = File(this.ctx.filesDir, FILE)
     private val entries: MutableMap<String, Entry> = LinkedHashMap()
 
-    /** Files that turned out to be gone or changed, or were pruned, as (digest, URI), see [outdated]. */
-    private val dropped = HashSet<Pair<String, String>>()
+    /**
+     * Files that turned out to be gone or changed, or were pruned, as (digest, URI), the latest last, see
+     * [outdated]. The Windows side needs no such list: it knows files by path, and looks at any of them, its own
+     * or not, for the price of a stat.
+     */
+    private val dropped = LinkedHashSet<Pair<String, String>>()
 
     /** Is the index on its way to the disk, with every change made until then? Under the lock. */
     private var saving = false
@@ -185,8 +192,14 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
     private fun drop(sha: String, e: Entry) {
         if (entries[sha] !== e) return
         entries.remove(sha)
-        dropped.add(Pair(sha, e.uri))
+        noteDropped(sha, e)
         storeSoon()
+    }
+
+    /** Under the lock. */
+    private fun noteDropped(sha: String, e: Entry) {
+        dropped.add(Pair(sha, e.uri))
+        if (dropped.size > MAX_DROPPED) dropped.remove(dropped.first())
     }
 
     /** One file is hashed at a time, and the eight streams of a transfer that ask together hash it once. */
@@ -281,6 +294,10 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
                 removed += ctx.contentResolver.delete(Uri.parse(e.uri), null, null)
             } catch (ex: Exception) {
                 Logger.i("prune: cannot delete " + e.uri + ": " + ex)
+                // Listed again, so that the next prune tries again: a file nobody lists stays for good.
+                synchronized(this) {
+                    if (entries.putIfAbsent(sha, e) == null) dropped.remove(Pair(sha, e.uri))
+                }
             }
         }
         if (leaving.isNotEmpty()) {
@@ -309,7 +326,7 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
             val tooBig = keepMaxBytes > 0 && total > keepMaxBytes
             if (!(tooOld || tooBig)) continue
             entries.remove(sha)
-            dropped.add(Pair(sha, e.uri))
+            noteDropped(sha, e)
             total -= e.size
             out.add(Pair(sha, e))
         }
