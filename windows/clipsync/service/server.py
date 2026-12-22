@@ -9,10 +9,9 @@ import threading
 import time
 
 from clipsync.config.settings import Cfg
-from clipsync.files.transfer import close_quietly
 from clipsync.network.addresses import exclusive_bind
 from clipsync.network.channel import (HANDSHAKE_READ_TIMEOUT, READ_TIMEOUT, T_HELLO, SecureChannel,
-                                      VersionMismatch)
+                                      VersionMismatch, close_quietly)
 from clipsync.network.link import LinkConnection
 from clipsync.security.identity import device, identity, short_id
 from clipsync.service.link_loop import run_link

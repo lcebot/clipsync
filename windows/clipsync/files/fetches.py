@@ -1,16 +1,16 @@
 """
-ClipSync - how the bytes of a file move, in both directions.
+ClipSync - the files on their way here.
 
-One object stands for each transfer. A `Fetch` is one file on its way in, from the WANT that asks for
-it until the file is here or is not coming; a `Push` is one file on its way out to one peer.
-`Transfers` holds both tables and drives them: it opens the data connections when this end of a link
-does so, asks again for what went missing, and puts a finished file in the cache. The connections a
-peer opens are answered in clipsync.files.serving.
+A `Fetch` is one file on its way in, from the WANT that asks for it until the file is here or is not
+coming. `Fetches` holds the table of them and drives them: it opens the data connections when this end
+of a link does so, asks again for what went missing, and puts a finished file in the cache. The
+connections a peer opens are answered in clipsync.files.serving, and the files on their way out are in
+clipsync.files.pushes.
 
 What a file is *for* is decided elsewhere. Which peer to fetch from and what goes onto the clipboard
-are FileExchange's business, which `Transfers` knows as its host and tells two things:
+are FileExchange's business, which `Fetches` knows as its host and tells two things:
 `fetch_ended(sha, how, source)` and `file_arrived(fetch, path)`. Who a file is passed on to is
-RelayServing's, which `Transfers` asks `relaying(sha)` and calls `early_offer_to_waiters(sha, fetch)`
+RelayServing's, which `Fetches` asks `relaying(sha)` and calls `early_offer_to_waiters(sha, fetch)`
 on as the first chunk comes in.
 
 The states of a Fetch:
@@ -25,39 +25,28 @@ The states of a Fetch:
                 each may still hold the Partial open. A WANT in that time makes a new Fetch around
                 the same Partial, so there are never two for one file.
     gone        Out of the table, with whatever arrived parked in the cache for the next WANT.
-
-A Push is live until it has sent everything, or is `stopped`: by the peer's ABORT, by a newer clip
-here, or by the peer's link closing. One that a peer pulls from stays in the table while it is
-stopped, so that the peer's other data connections are refused too, until its next WANT.
 """
 import json
 import logging
-import os
 import socket
 import struct
 import threading
 
-from clipsync.config.settings import CHUNK, Cfg
+from clipsync.config.settings import Cfg
 from clipsync.files.cache import FileCache
 from clipsync.files.offer import Offer
-from clipsync.files.partial import Partial, expand, nchunks, ranges_of
-from clipsync.network.channel import (HANDSHAKE_READ_TIMEOUT, PROTOCOL_VERSION, READ_TIMEOUT, T_ABORT, T_CHUNK, T_END,
-                                      T_HAVE, T_HELLO, T_PING, T_PONG, T_PULL, T_SKIP, T_WANT, SecureChannel)
-from clipsync.network.link import LinkConnection
+from clipsync.files.partial import Partial, expand, ranges_of, stripes
+from clipsync.network.channel import (T_ABORT, T_CHUNK, T_END, T_HAVE, T_PING, T_PONG, T_PULL, T_SKIP, T_WANT,
+                                      SecureChannel, close_quietly)
 from clipsync.network.key_rotation import KeyRotation
+from clipsync.network.link import LinkConnection, data_connection, same_peer
 from clipsync.network.links import Links
-from clipsync.security.identity import device, identity, node_name
 
 log = logging.getLogger('clipsync')
 
 
 _WANT_RETRIES = 3           # how often the receiver re-asks for missing chunks over one link
-_REASK_DEBOUNCE_S = 2.0     # see Transfers.schedule_reask
-# Parallel data connections this end opens for one file, matching Android's `threads` default. Not
-# a configuration key here on purpose: there is no settings window field for it and the number that
-# matters is the one the *opener* picks, which on a link between a PC and a phone is usually the phone.
-_DATA_STREAMS = 8
-
+_REASK_DEBOUNCE_S = 2.0     # see Fetches.schedule_reask
 # How a fetch ends. The first two are also what a relay waiter is told in RELAY_NO, and it acts on
 # them. "aborted" means the source the file was fetched from called it off, which ends the waiter's
 # wait as well, since its origin would only serve a file that has been superseded. "failed" is every
@@ -69,15 +58,8 @@ _DONE = 'done'
 _REPLACED = 'replaced'      # another source takes over, and the waiters go on waiting
 
 
-def _stripes(idxs: list) -> list:
-    """Deal chunk indexes round-robin into at most _DATA_STREAMS stripes, as Android's Transfer
-    does."""
-    n = max(1, min(_DATA_STREAMS, len(idxs)))
-    return [idxs[k::n] for k in range(n)]
-
-
 class Fetch:
-    """One file on its way in. The module notes give its states; Transfers.lock guards the fields."""
+    """One file on its way in. The module notes give its states; Fetches.lock guards the fields."""
 
     __slots__ = ('sha', 'partial', 'offer', 'origin', 'streams', 'pulls', 'tries', 'reask_armed', 'finishing',
                  'over')
@@ -106,23 +88,6 @@ class Fetch:
             self.offer = offer
 
 
-class Push:
-    """One file on its way out to one peer. Transfers.lock guards the fields."""
-
-    __slots__ = ('over', 'streams', 'stopped')
-
-    def __init__(self, over: LinkConnection | None = None, streams: int = 0):
-        self.over = over                      # the link the peer asked for it on, where that is known
-        self.streams = streams                # what is sending: one push thread, or each pull it answers
-        self.stopped = False
-
-
-def same_peer(a, b) -> bool:
-    """Whether two links reach one device. By `device` as well as by object, because a link
-    displaced by a newer one to the same peer still names the transfers it started."""
-    return a is b or (a is not None and b is not None and a.device == b.device)
-
-
 def _hang_up(streams: list):
     """End data connections from outside the threads that own them, which see the peer closing and
     clean up after themselves."""
@@ -133,35 +98,20 @@ def _hang_up(streams: list):
             pass
 
 
-def close_quietly(what):
-    """Close a file or a socket that may not have been opened, and may be closed already."""
-    if what is not None:
-        try:
-            what.close()
-        except OSError:
-            pass
-
-
-class Transfers:
+class Fetches:
     """
-    Every file moving between this device and its peers.
+    Every file on its way here.
 
-    The bytes move over data connections (HELLO role=data) opened by whichever end
-    LinkConnection.drives_transfer() names; both ends can open them, so it is the dialler unless the
-    other end says it cannot.  The end that opens them pushes CHUNK frames when it holds the file and
-    sends PULL {ranges} when it wants them; the accepting end answers in Serving.
-
-    `lock` guards the two tables and the fields of what is in them. It is never held across a socket
-    write or a call into the host or RelayServing. The locks taken inside it are the cache's and a
-    Partial's, and neither of those is ever held while taking this one.
+    `lock` guards the table and the fields of what is in it. It is never held across a socket write or
+    a call into the host or RelayServing. The locks taken inside it are the cache's and a Partial's,
+    and neither of those is ever held while taking this one.
     """
 
     def __init__(self, cfg: Cfg, cache: FileCache, links: Links, keys: KeyRotation, relay_serving, host):
         self.cfg, self.cache, self.links, self.keys = cfg, cache, links, keys
         self.relay_serving, self.host = relay_serving, host
         self.lock = threading.Lock()
-        self.fetches: dict[str, Fetch] = {}
-        self.pushes: dict[tuple, Push] = {}          # by (sha, the peer's device)
+        self.table: dict[str, Fetch] = {}            # by sha
         # Held while a fetch is looked up and, when there is none, its Partial opened: two links that
         # offer the same file at once must not each open one.
         self.opening = threading.Lock()
@@ -169,20 +119,20 @@ class Transfers:
     def fetching(self, sha: str):
         """The live fetch of this file, or None."""
         with self.lock:
-            f = self.fetches.get(sha)
+            f = self.table.get(sha)
             return f if f is not None and f.over is None else None
 
     def live(self) -> list:
         """Every live fetch, including one that has been asked for and has not started."""
         with self.lock:
-            return [f for f in self.fetches.values() if f.over is None]
+            return [f for f in self.table.values() if f.over is None]
 
     def renew(self, offer: Offer):
         """The file of a live fetch was offered again by its originator while a relay passes it on.
         Only the version and the place in a group change, because the rest describes the relay's
         leg."""
         with self.lock:
-            f = self.fetches.get(offer.sha)
+            f = self.table.get(offer.sha)
             if f is not None and f.over is None and offer.ts > f.offer.ts:
                 f.offer = f.offer.at(offer)
 
@@ -240,7 +190,7 @@ class Transfers:
         with self.opening:
             f, dropped = None, []
             with self.lock:
-                old = self.fetches.get(offer.sha)
+                old = self.table.get(offer.sha)
                 live = old is not None and old.over is None
                 # The same peer again: over the same link, or over a new one while the peer itself
                 # opens the data connections, which do not depend on the link. Connections this end
@@ -257,14 +207,14 @@ class Transfers:
                         f.take_offer(old.offer)
                         old.over = _REPLACED
                         dropped = list(old.streams)
-                    self.fetches[offer.sha] = f
+                    self.table[offer.sha] = f
             if f is not None:
                 _hang_up(dropped)
                 self._keep(f.partial)
                 return f
             f = Fetch(self.cache.open_partial(offer), offer, origin)
             with self.lock:
-                self.fetches[offer.sha] = f
+                self.table[offer.sha] = f
             return f
 
     def end(self, f: Fetch, how: str, asked: LinkConnection | None = None) -> bool:
@@ -296,14 +246,14 @@ class Transfers:
         """Drop an ended fetch from the table once nothing holds its Partial. Called as it ends and
         as each connection leaves, and the last of those does it. What arrived stays on disk."""
         with self.lock:
-            if f.running or self.fetches.get(f.sha) is not f:
+            if f.running or self.table.get(f.sha) is not f:
                 return
         self._keep(f.partial)
         with self.lock:
-            if self.fetches.get(f.sha) is f:
+            if self.table.get(f.sha) is f:
                 # In one step with leaving the table, or a WANT in between would find neither.
                 self.cache.park(f.partial)
-                del self.fetches[f.sha]
+                del self.table[f.sha]
 
     @staticmethod
     def _keep(pt: Partial):
@@ -436,44 +386,24 @@ class Transfers:
         A control link ended. `held` says that the peer went with it, rather than being on a newer
         link; `waiting(sha)` is the wait of a file a relay is being asked for, or None.
 
-        What this device was sending the peer stops: the peer keeps what it has and asks for the
-        rest when it is back. A fetch from it with nothing running has nothing left to end it, so
-        the re-ask does, which finds the origin gone and gives up. The one exception is a file from
-        a relay that is on a newer link: the relay is asked for it again over that one.
+        A fetch from it with nothing running has nothing left to end it, so the re-ask does, which
+        finds the origin gone and gives up. The one exception is a file from a relay that is on a
+        newer link: the relay is asked for it again over that one.
         """
         with self.lock:
-            if held:
-                for key in [k for k in self.pushes if k[1] == ch.device]:
-                    self.pushes.pop(key).stopped = True
-            stranded = [f for f in self.fetches.values() if f.over is None and f.origin is ch and not f.running
+            stranded = [f for f in self.table.values() if f.over is None and f.origin is ch and not f.running
                         and (held or waiting(f.sha) is None)]
         for f in stranded:
             self.schedule_reask(f)
 
     def stop(self, sha: str, how: str):
-        """Stop every transfer of `sha`, in and out."""
+        """End the fetch of `sha`, if there is one."""
         with self.lock:
-            for (moving, _), p in self.pushes.items():
-                if moving == sha:
-                    p.stopped = True
-            f = self.fetches.get(sha)
+            f = self.table.get(sha)
         if f is not None:
             self.end(f, how)
 
-    def pushing(self, sha: str, peer: str) -> bool:
-        """Is this file on its way out to `peer`?"""
-        with self.lock:
-            p = self.pushes.get((sha, peer))
-            return p is not None and not p.stopped
-
-    def stop_push(self, sha: str, peer: str):
-        """A peer called off what this device sends it."""
-        with self.lock:
-            p = self.pushes.get((sha, peer))
-            if p is not None:
-                p.stopped = True
-
-    # -- data connections: the part both ends share --
+    # -- data connections, whichever end opens them --
     def take_chunk(self, f: Fetch, fh, payload: bytes):
         """
         Write one chunk. On the first one of a file others wait for here, offer it to them, so they
@@ -495,36 +425,6 @@ class Transfers:
             self.relay_serving.early_offer_to_waiters(f.sha, f)
 
     # -- data connections this end opens (one half of drives_transfer) --
-    def _connect(self, control: LinkConnection, sha: str) -> SecureChannel:
-        """One outbound data connection to the peer behind `control`, already past HELLO.
-
-        Aimed at the peer's **declared listening port**, not at the control socket's remote port:
-        on a connection we accepted that is the peer's ephemeral source port and reaches nothing.
-        The rest of the address is copied from the control socket verbatim, flow info and scope id
-        included, because a link-local IPv6 peer is unreachable without its scope.
-        """
-        peer = control.sock.getpeername()
-        addr = (peer[0], control.peer_port) + tuple(peer[2:])
-        sock = socket.socket(control.sock.family, socket.SOCK_STREAM)
-        try:
-            sock.settimeout(10)
-            sock.connect(addr)
-            sock.settimeout(HANDSHAKE_READ_TIMEOUT)
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            ch = SecureChannel(sock, identity(), self.cfg.max_frame, initiator=True, psk=self.keys.current())
-            # The handshake is through. The first frame on a data connection waits for the peer to
-            # read the file, so the short handshake leash ends here.
-            sock.settimeout(READ_TIMEOUT)
-            # A data connection's HELLO is deliberately short: it enrols nothing, so it carries only
-            # what the accepter needs to route it: who we are, which is also whose link it belongs to,
-            # and which file this stream is for.
-            ch.send_json(T_HELLO, {'v': PROTOCOL_VERSION, 'device': device(), 'name': node_name(),
-                                   'role': 'data', 'sha256': sha})
-        except Exception:
-            close_quietly(sock)
-            raise
-        return ch
-
     def _start_pull(self, f: Fetch):
         """The caller has counted the pull in `f.pulls`, in the step that decided on it."""
         threading.Thread(target=self._pull_transfer, args=(f,), daemon=True, name='clipsync-pull').start()
@@ -547,7 +447,7 @@ class Transfers:
                 if again:
                     log.info('%s incomplete (%s), pulling the rest', f.partial.name, f.partial)
                 idxs = expand(f.partial.missing(), f.partial.n)
-                dealt = _stripes(idxs)
+                dealt = stripes(idxs)
                 log.info('pulling %s from %s: %d chunk(s) over %d connection(s)', f.partial.name,
                          control.name, len(idxs), len(dealt))
                 threads = [threading.Thread(target=self._pull_worker, args=(f, control, mine),
@@ -564,7 +464,7 @@ class Transfers:
     def _pull_worker(self, f: Fetch, control: LinkConnection, mine: list):
         ch = fh = None
         try:
-            ch = self._connect(control, f.sha)
+            ch = data_connection(control, f.sha, self.cfg, self.keys.current())
             with self.lock:
                 if f.over is not None:
                     return
@@ -599,104 +499,13 @@ class Transfers:
             if ch is not None:
                 close_quietly(ch.sock)
 
-    def wanted(self, sha: str, ranges, control: LinkConnection):
-        """A peer wants a file we offered (or that we have): whoever drives the link moves the
-        bytes."""
-        path = self.cache.get(sha)
-        if path is None:
-            # Streaming relay: a file we accepted to relay is still arriving, so by definition it is
-            # not in the cache, but we can forward it chunk by chunk as it lands, which is what
-            # Serving does. An ABORT here on the control connection would end that before
-            # the data connection got the chance, degrading the relay to store-and-forward and
-            # doubling the end-to-end time for every relayed file.
-            if not (self.relay_serving.relaying(sha) and self.fetching(sha) is not None):
-                log.warning('%s wants %s but it is not in the cache any more', control.name, sha[:12])
-                control.send_json(T_ABORT, {'sha256': sha, 'reason': 'not available any more'})
-                return
-        key = (sha, control.device)
-        drives = control.drives_transfer()
-        with self.lock:
-            p = self.pushes.get(key)
-            if p is not None and p.over not in (None, control):
-                # The peer is on a newer link, so what was going out on the old one reaches nobody: its
-                # streams can hang until TCP gives up on them.
-                p.stopped = True
-            sending = p is not None and not p.stopped and p.streams > 0
-            if not sending:
-                # A fresh start: the WANT takes back whatever this peer called off.
-                if drives and path is None:
-                    self.pushes.pop(key, None)
-                else:
-                    p = self.pushes[key] = Push(control, streams=1 if drives else 0)
-        if not drives:
-            # The other end opens the streams on this link: it will PULL, and Serving answers.
-            log.info('%s wants %s: waiting for its data connections', control.name, sha[:12])
-        elif sending:
-            log.info('%s wants %s: already sending it', control.name, sha[:12])
-        elif path is None:
-            # We drive, but the bytes are not all here yet. There is nothing to push; the waiter
-            # will be offered the file again by offer_to_waiters when it completes.
-            log.info('%s wants %s: still receiving it ourselves', control.name, sha[:12])
-        else:
-            threading.Thread(target=self._push_transfer, args=(p, key, path, ranges, control),
-                             daemon=True, name='clipsync-push').start()
-
-    def _push_transfer(self, p: Push, key: tuple, path: str, ranges, control: LinkConnection):
-        """Send the chunks a peer asked for over data connections we open."""
-        sha = key[0]
-        try:
-            idxs = expand(ranges, nchunks(os.path.getsize(path)))
-            if not idxs:
-                return
-            dealt = _stripes(idxs)
-            log.info('pushing %s to %s: %d chunk(s) over %d connection(s)',
-                     os.path.basename(path), control.name, len(idxs), len(dealt))
-            threads = [threading.Thread(target=self._push_worker, args=(p, control, sha, path, mine),
-                                        daemon=True, name='clipsync-push') for mine in dealt]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join()
-        except Exception as e:
-            log.warning('push of %s failed: %s', sha[:12], e)
-        finally:
-            with self.lock:
-                p.streams = 0
-                if self.pushes.get(key) is p:
-                    del self.pushes[key]
-
-    def _push_worker(self, p: Push, control: LinkConnection, sha: str, path: str, mine: list):
-        ch = None
-        try:
-            ch = self._connect(control, sha)
-            with open(path, 'rb') as f:
-                for idx in mine:
-                    if p.stopped:
-                        return
-                    f.seek(idx * CHUNK)
-                    ch.send(T_CHUNK, struct.pack('>I', idx) + f.read(CHUNK))
-            ch.send_json(T_END, {'sha256': sha})
-            # The peer may answer ABORT while we were pushing; a short wait drains it, and an
-            # EOF or a timeout here is the ordinary ending.
-            ch.sock.settimeout(0.5)
-            try:
-                ch.recv()
-            except Exception:
-                pass
-        except Exception as e:
-            if not p.stopped:
-                log.info('push stream for %s failed: %s', sha[:12], e)
-        finally:
-            if ch is not None:
-                close_quietly(ch.sock)
-
     # -- data connections a peer opens (the other half), which Serving answers --
     def count_in(self, sha: str, ch: SecureChannel) -> Fetch:
         """This data connection has shown itself to be a pusher: count it in, and hand back the
         fetch it feeds.  Called from the first CHUNK, never at open, because until a frame arrives
         a pusher and a relay waiter's puller are indistinguishable (see Serving.serve_data)."""
         with self.lock:
-            f = self.fetches.get(sha)
+            f = self.table.get(sha)
             if f is None or f.over is not None or f.finishing:
                 raise ConnectionError(f'no transfer in progress for {sha[:12]}')
             f.streams.add(ch)
@@ -706,7 +515,7 @@ class Transfers:
         """The live fetch of this file when nothing is feeding it and asking its peer again is what
         would move it on, or None."""
         with self.lock:
-            f = self.fetches.get(sha)
+            f = self.table.get(sha)
             if f is None or f.over is not None or f.finishing or f.running or f.partial.complete():
                 return None
             # Only where WANT is our lever at all: when the peer drives, it opens the data connections
@@ -714,25 +523,9 @@ class Transfers:
             # clear either, since _pull_transfer retries its own stripes.
             return None if f.origin.drives_transfer() else f
 
-    def join_push(self, key: tuple) -> Push:
-        """One more data connection on which a peer pulls a file from here, counted into its Push."""
-        with self.lock:
-            p = self.pushes.get(key)
-            if p is None:
-                p = self.pushes[key] = Push()
-            p.streams += 1
-            return p
-
-    def leave_push(self, key: tuple, p: Push):
-        """A connection counted by join_push is done."""
-        with self.lock:
-            p.streams -= 1
-            if not p.streams and not p.stopped and self.pushes.get(key) is p:
-                del self.pushes[key]
-
     def coming(self, pt: Partial) -> bool:
         """Is this file here, or some fetch still filling it? Read without the lock, because the
         caller holds the Partial's, which is only ever taken inside it. Asked of the table and not of
         the fetch the pull began with, because another source may have taken the file over since."""
-        f = self.fetches.get(pt.sha)
+        f = self.table.get(pt.sha)
         return pt.finalized or (f is not None and f.partial is pt and f.over is None)

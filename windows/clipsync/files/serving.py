@@ -10,9 +10,11 @@ import time
 
 from clipsync.config.settings import CHUNK
 from clipsync.files.cache import FileCache
+from clipsync.files.fetches import Fetches
 from clipsync.files.partial import Partial, expand, nchunks
-from clipsync.files.transfer import Push, Transfers, close_quietly
-from clipsync.network.channel import T_ABORT, T_CHUNK, T_END, T_PING, T_PONG, T_PULL, SecureChannel
+from clipsync.files.pushes import Push, Pushes
+from clipsync.network.channel import (T_ABORT, T_CHUNK, T_END, T_PING, T_PONG, T_PULL, SecureChannel,
+                                      close_quietly)
 
 log = logging.getLogger('clipsync')
 
@@ -23,12 +25,13 @@ class Serving:
     """
     Answers the data connections peers open. Mirrors Serving.kt.
 
-    What moves over them is counted in the tables of Transfers, which has their lock. RelayServing says
-    whether a peer waits here for a file that is still arriving, which is then served as it comes in.
+    What moves over them is counted in the tables of Fetches and Pushes, which have the locks.
+    RelayServing says whether a peer waits here for a file that is still arriving, which is then served
+    as it comes in.
     """
 
-    def __init__(self, cache: FileCache, transfers: Transfers, relay_serving):
-        self.cache, self.transfers, self.relay_serving = cache, transfers, relay_serving
+    def __init__(self, cache: FileCache, fetches: Fetches, pushes: Pushes, relay_serving):
+        self.cache, self.fetches, self.pushes, self.relay_serving = cache, fetches, pushes, relay_serving
 
     def serve_data(self, ch: SecureChannel, sha: str):
         """
@@ -65,9 +68,9 @@ class Serving:
                     clean = True                     # our END went out; the peer closing after it is normal
                 elif typ == T_CHUNK:
                     if f is None:
-                        f = self.transfers.count_in(sha, ch)
+                        f = self.fetches.count_in(sha, ch)
                         fh = f.partial.open_writer()
-                    self.transfers.take_chunk(f, fh, payload)
+                    self.fetches.take_chunk(f, fh, payload)
                 elif typ == T_END:
                     clean = True
                     break
@@ -83,7 +86,7 @@ class Serving:
         finally:
             close_quietly(fh)                        # before `left`, which may finish the file
             if f is not None:
-                self.transfers.left(f, ch)
+                self.fetches.left(f, ch)
             elif not was_pull:
                 self._stream_gone(sha, ch)
             close_quietly(ch.sock)
@@ -94,7 +97,7 @@ class Serving:
         Counting a push stream at its first CHUNK rather than at open is right, because until a frame
         arrives, a pusher and a relay waiter's puller are indistinguishable. But it leaves a hole: a
         connection that opens *to push* and dies before its first byte is counted by nobody, so
-        Transfers.left never runs and the one thing that restarts a stalled transfer, the debounced
+        Fetches.left never runs and the one thing that restarts a stalled transfer, the debounced
         WANT, is never armed. With all eight streams failing before their first byte (a peer whose
         storage read fails, a link that drops the moment it is used) the transfer would wait for the
         peer's next OFFER, which may be a reconnect or a catch-up away.
@@ -109,23 +112,23 @@ class Serving:
         to resolve it, because a stray WANT to a peer that drives the transfer costs one log line
         and nothing else, while not asking costs the transfer.
         """
-        f = self.transfers.stalled(sha)
+        f = self.fetches.stalled(sha)
         if f is None:
             return
         log.info('%s opened a data connection for %s and closed it before the first chunk; re-asking',
                  ch.name, sha[:12])
-        self.transfers.schedule_reask(f)
+        self.fetches.schedule_reask(f)
 
     def _serve_pull(self, sha: str, ranges, ch: SecureChannel):
         """Stream the chunks a peer asked for, then END."""
         key = (sha, ch.device)
-        p = self.transfers.join_push(key)
+        p = self.pushes.join(key)
         try:
             # A file somebody here waits for is served chunk by chunk as it arrives rather than once
             # it is complete. Only possible because chunks are addressed by index: they may arrive
             # here over eight connections in any order, be forwarded in that order, and still be
             # written positionally at the far end.
-            f = self.transfers.fetching(sha) if self.relay_serving.relaying(sha) else None
+            f = self.fetches.fetching(sha) if self.relay_serving.relaying(sha) else None
             path = self.cache.get(sha) if f is None else None
             if f is not None:
                 self._serve_arriving(p, f.partial, ranges, ch)
@@ -134,7 +137,7 @@ class Serving:
             else:
                 ch.send_json(T_ABORT, {'sha256': sha, 'reason': 'not available any more'})
         finally:
-            self.transfers.leave_push(key, p)
+            self.pushes.leave(key, p)
 
     @staticmethod
     def _serve_held(p: Push, sha: str, path: str, ranges, ch: SecureChannel):
@@ -164,7 +167,7 @@ class Serving:
             why = None
             with pt.cond:
                 while True:
-                    if p.stopped or not self.transfers.coming(pt):
+                    if p.stopped or not self.fetches.coming(pt):
                         why = 'aborted'            # called off, by this waiter or as a whole
                         break
                     if idx in pt.have:

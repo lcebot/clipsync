@@ -36,6 +36,19 @@ def expand(ranges, count: int) -> list:
     return [i for a, b in (ranges or [[0, count]]) for i in range(max(0, int(a)), min(count, int(b)))]
 
 
+# Parallel data connections this end opens for one file, matching Android's `threads` default. Not
+# a configuration key here on purpose: there is no settings window field for it and the number that
+# matters is the one the *opener* picks, which on a link between a PC and a phone is usually the phone.
+_DATA_STREAMS = 8
+
+
+def stripes(idxs: list) -> list:
+    """Deal chunk indexes round-robin into at most _DATA_STREAMS stripes, as Android's Transfer
+    does."""
+    n = max(1, min(_DATA_STREAMS, len(idxs)))
+    return [idxs[k::n] for k in range(n)]
+
+
 class Partial:
     """
     An inbound file being assembled from CHUNK frames that may arrive on several data

@@ -8,10 +8,10 @@ from typing import NamedTuple
 from clipsync.clipboard.clip import Item
 from clipsync.config.checks import Amount
 from clipsync.config.settings import Cfg
+from clipsync.files.fetches import FAILED
 from clipsync.files.offer import Offer
-from clipsync.files.transfer import FAILED, same_peer
 from clipsync.network.channel import T_OFFER, T_RELAY_NO, T_RELAY_OK
-from clipsync.network.link import LinkConnection
+from clipsync.network.link import LinkConnection, same_peer
 from clipsync.network.links import Links
 from clipsync.security.identity import device
 from clipsync.sync.relay_waits import RelayWaits
@@ -97,7 +97,7 @@ class RelayServing:
         if self.files.cache.get(sha) is not None:
             self.offer_to_waiters(sha)
             return
-        f = self.files.transfers.fetching(sha)
+        f = self.files.fetches.fetching(sha)
         if f is not None and f.partial.have:
             self.early_offer_to_waiters(sha, f, [origin])
 
@@ -125,7 +125,7 @@ class RelayServing:
         """The file is not coming from here, so tell every waiter that asked us to relay it. A waiter
         that has our OFFER keeps its wait open until the file is here, and without this it would wait
         on us until our link dropped. What `how` means to the waiter is written beside FAILED and
-        ABORTED in clipsync.files.transfer."""
+        ABORTED in clipsync.files.fetches."""
         with self.lock:
             waiters = self.accepted.pop(sha, None) or ()
             self.waived.discard(sha)
@@ -170,7 +170,7 @@ class RelayServing:
     def early_offer_to_waiters(self, sha: str, f, waiters=None):
         """Offer the file of the fetch `f` on the first chunk, so that its waiters can start pulling
         while we are still receiving, or later to the `waiters` named, who asked after that.  Does NOT
-        remove from `accepted`; that stays so Transfers knows to use the streaming path.
+        remove from `accepted`; that stays so Pushes and Serving know to use the streaming path.
 
         This is what makes the relay a relay rather than a store-and-forward hop, and it is worth
         the extra state: waiting for the whole file first doubles the end-to-end time for every

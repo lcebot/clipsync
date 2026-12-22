@@ -77,7 +77,7 @@ def _serve(ch: LinkConnection, state: SyncState):
             state.files.on_offer(json.loads(payload.decode('utf-8')), ch)
         elif typ == T_WANT:
             m = json.loads(payload.decode('utf-8'))
-            state.files.transfers.wanted(str(m.get('sha256', '')), m.get('ranges'), ch)
+            state.files.pushes.wanted(str(m.get('sha256', '')), m.get('ranges'), ch)
         elif typ == T_HAVE:
             sha = str(json.loads(payload.decode('utf-8')).get('sha256', ''))
             ch.unanswered.discard(sha)

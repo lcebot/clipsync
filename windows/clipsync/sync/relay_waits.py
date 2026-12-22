@@ -9,9 +9,9 @@ import time
 
 from clipsync.config.settings import Cfg
 from clipsync.files.offer import Offer
-from clipsync.files.transfer import ABORTED, same_peer
+from clipsync.files.fetches import ABORTED
 from clipsync.network.channel import T_ABORT, T_RELAY_ASK
-from clipsync.network.link import LinkConnection
+from clipsync.network.link import LinkConnection, same_peer
 from clipsync.network.links import Links
 from clipsync.security.identity import device, short_id
 
@@ -94,7 +94,7 @@ class RelayWaits:
         self.waits: dict[str, RelayWait] = {}        # by sha
 
     def waiting(self, sha: str) -> RelayWait | None:
-        """The wait in force for this file, or None. Takes no lock, because Transfers asks it while
+        """The wait in force for this file, or None. Takes no lock, because Fetches asks it while
         holding its own."""
         return self.waits.get(sha)
 
@@ -328,7 +328,7 @@ class RelayWaits:
             # fetched over this very link: one carried by the link that won the race is still
             # running, and asking again would displace it.
             for rw in self.live():
-                f = self.files.transfers.fetching(rw.sha)
+                f = self.files.fetches.fetching(rw.sha)
                 if ch.device == self.current_for(rw) and rw.fetching \
                         and f is not None and f.origin is ch:
                     self.ask(rw)

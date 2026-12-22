@@ -545,3 +545,12 @@ class SecureChannel:
             self.sock.close()
         except OSError:
             pass
+
+
+def close_quietly(what):
+    """Close a file or a socket that may not have been opened, and may be closed already."""
+    if what is not None:
+        try:
+            what.close()
+        except OSError:
+            pass

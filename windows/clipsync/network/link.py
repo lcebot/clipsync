@@ -5,13 +5,16 @@ wait to go out on it.
 import collections
 import json
 import logging
+import socket
 import threading
 import time
 
 from clipsync.config.checks import Amount
 from clipsync.config.schedule import now_ms
 from clipsync.config.settings import Cfg
-from clipsync.network.channel import T_BYE, T_PING, SecureChannel
+from clipsync.network.channel import (HANDSHAKE_READ_TIMEOUT, PROTOCOL_VERSION, READ_TIMEOUT, T_BYE, T_HELLO, T_PING,
+                                      SecureChannel, close_quietly)
+from clipsync.security.identity import device, identity, node_name
 
 log = logging.getLogger('clipsync')
 
@@ -243,3 +246,40 @@ class LinkConnection:
     def wait_closed(self, timeout: float):
         """Wait for a goodbye to be out, or given up."""
         self._outbox.over.wait(timeout)
+
+
+def same_peer(a, b) -> bool:
+    """Whether two links reach one device. By `device` as well as by object, because a link
+    displaced by a newer one to the same peer still names the transfers it started."""
+    return a is b or (a is not None and b is not None and a.device == b.device)
+
+
+def data_connection(control: LinkConnection, sha: str, cfg: Cfg, psk: bytes) -> SecureChannel:
+    """One outbound data connection to the peer behind `control`, already past HELLO.
+
+    Aimed at the peer's **declared listening port**, not at the control socket's remote port:
+    on a connection we accepted that is the peer's ephemeral source port and reaches nothing.
+    The rest of the address is copied from the control socket verbatim, flow info and scope id
+    included, because a link-local IPv6 peer is unreachable without its scope.
+    """
+    peer = control.sock.getpeername()
+    addr = (peer[0], control.peer_port) + tuple(peer[2:])
+    sock = socket.socket(control.sock.family, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(10)
+        sock.connect(addr)
+        sock.settimeout(HANDSHAKE_READ_TIMEOUT)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        ch = SecureChannel(sock, identity(), cfg.max_frame, initiator=True, psk=psk)
+        # The handshake is through. The first frame on a data connection waits for the peer to
+        # read the file, so the short handshake leash ends here.
+        sock.settimeout(READ_TIMEOUT)
+        # A data connection's HELLO is deliberately short: it enrols nothing, so it carries only
+        # what the accepter needs to route it: who we are, which is also whose link it belongs to,
+        # and which file this stream is for.
+        ch.send_json(T_HELLO, {'v': PROTOCOL_VERSION, 'device': device(), 'name': node_name(),
+                               'role': 'data', 'sha256': sha})
+    except Exception:
+        close_quietly(sock)
+        raise
+    return ch

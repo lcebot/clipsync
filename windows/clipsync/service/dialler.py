@@ -8,9 +8,9 @@ import threading
 import time
 
 from clipsync.config.settings import Cfg
-from clipsync.files.transfer import close_quietly
 from clipsync.network.addresses import ADDRESS_SCAN, local_addresses
-from clipsync.network.channel import BYE_IDLE, HANDSHAKE_READ_TIMEOUT, READ_TIMEOUT, T_HELLO, SecureChannel
+from clipsync.network.channel import (BYE_IDLE, HANDSHAKE_READ_TIMEOUT, READ_TIMEOUT, T_HELLO, SecureChannel,
+                                      close_quietly)
 from clipsync.network.link import LinkConnection
 from clipsync.security.identity import device, identity, short_id
 from clipsync.service.link_loop import run_link
