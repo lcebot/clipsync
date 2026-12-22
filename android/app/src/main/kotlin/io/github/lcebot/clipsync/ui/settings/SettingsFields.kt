@@ -52,6 +52,7 @@ import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.config.ConfigProblem
 import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
 import io.github.lcebot.clipsync.ui.common.ContentRow
+import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
 import io.github.lcebot.clipsync.ui.common.DICE_ICON
 import io.github.lcebot.clipsync.ui.common.HIDE_ICON
 import io.github.lcebot.clipsync.ui.common.NoLineBreaks
