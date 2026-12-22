@@ -269,9 +269,7 @@ internal class Link private constructor(
      * PONG can be turned into a clock offset; see [clockOffset].
      */
     internal fun ping() {
-        val j = org.json.JSONObject()
-        j.put("t1", Clock.timeOfDay())
-        conn.sendJson(Wire.T_PING, j)
+        conn.sendJson(Wire.T_PING) { org.json.JSONObject().put("t1", Clock.timeOfDay()) }
     }
 
     /** PONGs received, which is how [answers] sees the peer reply to its PING. */

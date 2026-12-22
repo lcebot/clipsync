@@ -116,8 +116,8 @@ internal class Heartbeat(
                 Logger.i(c.peer + ": nothing got through for " + c.stuckFor() / 1000 + " s, closing the link")
                 l.close()
             } else {
-                // Frames on their way out keep the link alive as well as a PING does, and one queued
-                // behind them would measure the wait and not the clocks.
+                // Frames on their way out keep the link alive as well as a PING does, and one right behind
+                // them would arrive as late as they do, which would count as a difference of the clocks.
                 if (!c.sendsIdle()) return
                 try {
                     l.ping()

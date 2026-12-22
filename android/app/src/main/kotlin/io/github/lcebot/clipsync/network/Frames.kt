@@ -72,11 +72,9 @@ internal object Frames {
      */
     internal fun pong(c: LinkConnection, ping: JSONObject) {
         val t2 = Clock.timeOfDay()
-        val pong = JSONObject()
-        pong.put("t1", ping.optLong("t1", 0L))
-        pong.put("t2", t2)
-        pong.put("t3", Clock.timeOfDay())
-        c.sendJson(Wire.T_PONG, pong)
+        c.sendJson(Wire.T_PONG) {
+            JSONObject().put("t1", ping.optLong("t1", 0L)).put("t2", t2).put("t3", Clock.timeOfDay())
+        }
     }
 
     /**

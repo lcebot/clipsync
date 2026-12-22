@@ -115,7 +115,19 @@ object Mdns {
         internal var failed = false
             private set
 
+        private val answered = CountDownLatch(1)
+
+        /**
+         * Has the system refused it, as far as it says so within [ms]? For a caller to whom an
+         * advertisement that is not there is an error to report, rather than one to try again.
+         */
+        internal fun refusedWithin(ms: Long): Boolean {
+            val _ = answered.await(ms, TimeUnit.MILLISECONDS)
+            return failed
+        }
+
         override fun onServiceRegistered(si: NsdServiceInfo?) {
+            answered.countDown()
             // The name, as registered: mDNS may have suffixed it to resolve a collision.
             Logger.i("advertising as \"" + si?.serviceName + "\" " + type)
         }
@@ -123,6 +135,7 @@ object Mdns {
         override fun onRegistrationFailed(si: NsdServiceInfo?, err: Int) {
             Logger.w("mdns advertise failed ($err): this device can dial out but will not be discovered")
             failed = true
+            answered.countDown()
         }
 
         override fun onServiceUnregistered(si: NsdServiceInfo?) {}

@@ -8,6 +8,7 @@ import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.security.Node
 import org.json.JSONObject
 import java.io.Closeable
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -32,8 +33,8 @@ import java.net.SocketTimeoutException
  * **The port is asked for, not chosen.** `ServerSocket(0)` cannot collide, cannot fail
  * and needs no search, and the joiner never has to guess it because it is in the SRV record it just
  * discovered. There is no firewall on the device to pre-authorise, so a predictable number would buy
- * nothing at all. (The PC would want one, if it ever acted as provider: there a firewall rule has to
- * name a port in advance, which is why that side searches upwards from `port + 1` instead.)
+ * nothing at all. (The PC does want one: a firewall rule there has to name a port in advance, which is
+ * why that side searches upwards from `port + 1` instead.)
  *
  * **Nothing is parsed before the channel is authenticated.** A caller with the wrong code gets
  * as far as the third handshake message and no further: it fails to authenticate, which is the same
@@ -158,6 +159,8 @@ class PairProvider(ctx: Context, currentKey: () -> String, port: Int, listener: 
                 ),
             )
             synchronized(advertLock) { advert = a }
+            // Nobody could find a window that is not advertised, and the countdown would run for nothing.
+            if (a == null || a.refusedWithin(ADVERTISE_MS)) throw IOException("the system refused to announce this device")
         } catch (e: Throwable) {
             withdrawAdvert()
             try {
@@ -352,6 +355,12 @@ class PairProvider(ctx: Context, currentKey: () -> String, port: Int, listener: 
          * waste a worker, it is in front of the person actually trying to pair.
          */
         private const val HANDSHAKE_MS = 10_000
+
+        /**
+         * How long the system may take to say whether the window is advertised. It usually says so within
+         * a second. One that says nothing by then is taken to be.
+         */
+        private const val ADVERTISE_MS = 5_000L
 
         /**
          * How long [Listener.onAskUser] may take before the answer is read as "no".

@@ -42,6 +42,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.hintText
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
@@ -116,14 +118,14 @@ internal fun NumberRow(
                     .width(valueWidth + NUMBER_FIELD_SIDE * 2)
                     .heightIn(min = NUMBER_FIELD_HEIGHT)
                     .semantics {
-                        contentDescription = name
+                        hintText = name
                         // Spoken with the field: the line that shows it belongs to the row.
                         if (problem != null) this.error(problem)
                     },
             )
         },
     ) {
-        Text(name)
+        FieldName(name)
     }
 }
 
@@ -141,10 +143,19 @@ internal fun FieldBlock(
     val name = stringResource(title)
     ContentRow(shape = shape, modifier = modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(CONTROL_GAP), modifier = Modifier.fillMaxWidth()) {
-            Text(name)
+            FieldName(name)
             field(name)
         }
     }
+}
+
+/**
+ * The visible name of a field that stands outside it. The field carries the name itself, as its hint and
+ * not as a content description, which a screen reader would read in place of the value.
+ */
+@Composable
+private fun FieldName(name: String) {
+    Text(name, Modifier.semantics { hideFromAccessibility() })
 }
 
 @Composable
@@ -168,7 +179,7 @@ internal fun PathField(state: TextFieldState, name: String, problem: String?) {
         modifier = Modifier
             .fillMaxWidth()
             .semantics {
-                contentDescription = name
+                hintText = name
                 // The error a field sets by itself says only that the value is not valid.
                 if (problem != null) error(problem)
             },
@@ -225,7 +236,7 @@ internal fun PskField(state: TextFieldState, name: String, error: ConfigProblem?
             modifier = Modifier
                 .fillMaxWidth()
                 .semantics {
-                    contentDescription = name
+                    hintText = name
                     // The error stands outside the field, which a screen reader reads by itself.
                     if (problem != null) this.error(problem)
                 },

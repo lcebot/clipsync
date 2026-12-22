@@ -113,9 +113,10 @@ internal class Serving internal constructor(
     /** Stream the chunks a peer asked for, then END: the far side of Transfer's pull worker. */
     private fun servePull(c: SecureChannel, to: PeerInfo, sha: String, msg: JSONObject) {
         // Streaming relay: while the file is still arriving, serve chunks as they become available
-        // rather than waiting for the complete file.
+        // rather than waiting for the complete file. One whose last chunk is in counts as arriving too:
+        // until it is verified and filed, the lookup below does not know it.
         val arriving = fetches[sha]?.partial
-        if (arriving != null && !arriving.complete() && relay.relaying(sha)) {
+        if (arriving != null && relay.relaying(sha)) {
             serveRelayPull(c, to, sha, msg, arriving)
             return
         }

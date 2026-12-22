@@ -89,6 +89,14 @@ class LinkConnection internal constructor(
         send(type, o.toString().toByteArray(StandardCharsets.UTF_8))
     }
 
+    /**
+     * [sendJson] with an object that is built when the frame's turn has come, for a time in it that has
+     * to be the one it leaves at: what it waits behind in the queue is no part of the way it takes.
+     */
+    internal fun sendJson(type: Int, build: () -> JSONObject) {
+        outbox.post { channel.send(type, build().toString().toByteArray(StandardCharsets.UTF_8), outbox::progressed) }
+    }
+
     /** Run `work` once every frame sent so far on this link is written. An error in it closes the link. */
     internal fun afterSends(work: () -> Unit) {
         outbox.post(work)

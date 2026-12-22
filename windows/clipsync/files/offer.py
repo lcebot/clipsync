@@ -75,8 +75,16 @@ def unique_path(folder: str, name: str, ignore_part: str = None) -> str:
     `ignore_part` is the transfer's *own* part file. Without it finalize() would ask whether
     the partial file of `clip.png` exists, find the very file it is about to rename, decide the name is taken and
     save as `clip (1).png`, for every received file.
+
+    A name Windows takes for something else is changed here and not in _safe_name, whose result is the same
+    on both platforms. Dots and spaces at the end are dropped by Windows itself, which would leave the file
+    under another name than the one the cache knows. `CON` and its like, with any extension, name devices,
+    and a file of that name can neither be opened nor deleted in Explorer.
     """
     os.makedirs(folder, exist_ok=True)
+    name = name.rstrip('. ') or 'clip'
+    if os.path.isreserved(name):
+        name = '_' + name
     base, ext = os.path.splitext(name)
     p = os.path.join(folder, name)
     i = 1

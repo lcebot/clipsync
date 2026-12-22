@@ -213,7 +213,7 @@ class SyncService : Service() {
         listener.start()
         heartbeat.start()
         discovery.startBrowsing()
-        status.set(Status.State.CONNECTING)
+        status.refresh()
         // root: whitelist + app-ops + standby bucket, so vendor battery managers leave us alone
         val ka = Thread({ Logger.i(Root.keepAlive(packageName)) }, "clipsync-root")
         ka.isDaemon = true

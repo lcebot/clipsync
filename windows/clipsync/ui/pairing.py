@@ -3,7 +3,6 @@ ClipSync - pairing from the settings window.
 """
 import os
 import re
-import socket
 import threading
 import time
 import tkinter as tk
@@ -65,9 +64,7 @@ class Pairing:
                            t('pair_cancel')):
                 return
 
-        own_name = socket.gethostname().split('.')[0]
-        joined = self._join_dialog(found, pairing.CODE_DIGITS,
-                                   lambda addrs, salt, code: pairing.join(addrs, salt, code, own_name))
+        joined = self._join_dialog(found, pairing.CODE_DIGITS, pairing.join)
         if joined is None:
             return
         name, answer = joined
@@ -250,10 +247,11 @@ class Pairing:
         code_label = ttk.Label(win, text=t('pair_code_placeholder'), font=('Consolas', 28),
                                style='Placeholder.TLabel')
         code_label.grid(row=1, column=0, padx=PAD * 2, pady=(PAD * 2, 0))
-        status = ttk.Label(win, text=t('pair_opening'), style='Muted.TLabel')
+        status = ttk.Label(win, text=t('pair_opening'), style='Muted.TLabel',
+                           wraplength=text_width(win), justify='center')
         status.grid(row=2, column=0, padx=PAD * 2, pady=(0, PAD))
         # One line per device, kept while the window stays open for the next one.
-        given = ttk.Label(win, text='', style='Success.TLabel', justify='left')
+        given = ttk.Label(win, text='', style='Success.TLabel', wraplength=text_width(win), justify='left')
         given.grid(row=3, column=0, sticky='w', padx=PAD * 2)
 
         def finish(message):
@@ -346,13 +344,12 @@ class Pairing:
         # port typed here and not applied is one nothing serves and the firewall has not opened.
         saved = stored_port()
         base = saved if saved is not None and check_port(str(saved)) is None else DEFAULTS['port']
-        own_name = socket.gethostname().split('.')[0]
 
         def open_window():
             # Off tk's thread: the key derivation, the port search and the mDNS name probe take about
             # a second between them, which would hold the dialog frozen on its "opening" line.
             try:
-                p = pairing.Provider(stored_key, base, own_name, ask, paired, closed)
+                p = pairing.Provider(stored_key, base, ask, paired, closed)
             except Exception as e:                  # noqa: BLE001 - the message is the user's to read
                 _post(win, lambda err=e: failed(err))
                 return

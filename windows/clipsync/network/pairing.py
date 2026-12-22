@@ -30,7 +30,7 @@ from typing import NamedTuple
 from clipsync.network.addresses import exclusive_bind, local_addresses, open_zeroconf
 from clipsync.network.channel import (PROTOCOL_VERSION, T_HELLO, T_PAIR_ASK, T_PAIR_KEY, AuthError, SecureChannel,
                                       VersionMismatch)
-from clipsync.security.identity import identity
+from clipsync.security.identity import identity, node_name
 
 
 # Must match Pairing.kt exactly, because both ends derive the same key from the same code or nothing
@@ -274,7 +274,7 @@ def find(timeout: float = 4.0) -> list[_Found]:
     return sorted(found.values(), key=lambda f: f.other_version)
 
 
-def join(addrs, salt: bytes, code: str, name: str) -> dict:
+def join(addrs, salt: bytes, code: str) -> dict:
     """
     Ask one provider for the key.
 
@@ -331,7 +331,7 @@ def join(addrs, salt: bytes, code: str, name: str) -> dict:
             # role=pair, and nothing a configured node would claim: no device, no cursor, no
             # capability flags.  A device without a key has no business enrolling itself into the
             # machinery those fields drive, and its `device` is in the handshake already.
-            ch.send_json(T_HELLO, {'v': PROTOCOL_VERSION, 'role': 'pair', 'name': name, 'type': 'pc'})
+            ch.send_json(T_HELLO, {'v': PROTOCOL_VERSION, 'role': 'pair', 'name': node_name(), 'type': 'pc'})
             ch.send(T_PAIR_ASK)
             # The wait for PAIR_KEY is a person, not a network. The provider shows its user who
             # is asking before it sends the key, so five seconds, fine for a handshake, would
@@ -372,7 +372,7 @@ class Provider:
     connection is what makes a flood cost nothing but a queue.
     """
 
-    def __init__(self, current_key, base_port: int, name: str, on_ask, on_paired, on_closed,
+    def __init__(self, current_key, base_port: int, on_ask, on_paired, on_closed,
                  on_attempt=None):
         """
         Opens the window.  Blocking, because reading the identity key, binding and advertising
@@ -402,7 +402,6 @@ class Provider:
 
         self._current_key = current_key
         self._port = base_port          # the SERVICE port, handed over with the key
-        self._name = name
         self._on_ask = on_ask
         self._on_paired = on_paired
         self._on_closed = on_closed
@@ -432,6 +431,7 @@ class Provider:
         try:
             self._sock.settimeout(1.0)      # so the accept loop can notice close() promptly
             self._zc = open_zeroconf()
+            name = node_name()
             info = ServiceInfo(
                 _SERVICE_TYPE, '%s.%s' % (name, _SERVICE_TYPE),
                 addresses=local_addresses(), port=self.port,
@@ -576,7 +576,7 @@ class Provider:
             if not psk:
                 return _ATTEMPT_PROTOCOL, 'no key to give'
             ch.send_json(T_PAIR_KEY, {'psk': psk, 'port': self._port,
-                                      'name': self._name, 'type': 'pc'})
+                                      'name': node_name(), 'type': 'pc'})
             self._on_paired(ch.name, ch.node_type)
             return _ATTEMPT_OK, ''
         except OSError as e:
