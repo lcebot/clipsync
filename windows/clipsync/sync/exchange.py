@@ -331,7 +331,7 @@ class FileExchange:
         self.relay_serving.tell_waiters(offer.sha, FAILED)
 
     def _adopt_file(self, path: str, offer: Offer, origin: LinkConnection):
-        item = Item.from_path(path, offer.mime, offer.sha)
+        item = Item.from_path(path, offer.mime, offer.sha, name=offer.name)
         item.limit_waived = offer.limit_waived
         self._show(Clip(item, offer.ts, offer.author), origin, forwarded=offer.forwarded, to=offer.to, seq=offer.seq)
 
@@ -403,7 +403,8 @@ class FileExchange:
         """Every member of a group is here: put them all on the clipboard, and forward the group
         where a single file would go."""
         try:
-            members = [Item.from_path(g.paths[i], g.members[i].mime, g.members[i].sha) for i in range(g.count)]
+            members = [Item.from_path(g.paths[i], g.members[i].mime, g.members[i].sha, name=g.members[i].name)
+                       for i in range(g.count)]
         except OSError as e:
             log.warning('group %s: a file of it is gone, given up: %s', g.id[:12], e)
             return

@@ -317,8 +317,7 @@ class Fetches:
         if path is not None:
             # Before the fetch leaves the table, so that a peer asking for the file finds it in one
             # place or the other.
-            self.cache.put(f.sha, path, origin='remote')
-            self.cache.names[f.sha] = f.offer.name
+            self.cache.put(f.sha, path, origin='remote', name=f.offer.name)
             log.info('saved %s', path)
         with self.lock:
             f.over = FAILED if path is None else _DONE

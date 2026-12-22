@@ -133,11 +133,12 @@ class SettingsWindow:
         self.status = ttk.Label(inner, text='')
         self.unapplied = ttk.Frame(inner)
         ttk.Label(self.unapplied, text=t('settings_unapplied')).pack(side='left')
+        # Made from left to right, which is the order Tab takes, and packed from the right.
+        revert = ttk.Button(self.unapplied, text=t('action_revert'), command=self.load)
         self.apply_button = ttk.Button(self.unapplied, text=t('action_apply'), style='Accent.TButton',
                                        command=self.apply)
         self.apply_button.pack(side='right')
-        ttk.Button(self.unapplied, text=t('action_revert'), command=self.load
-                   ).pack(side='right', padx=(0, PAD))
+        revert.pack(side='right', padx=(0, PAD))
         self.status.pack(side='left', fill='x', padx=PAD * 2, pady=PAD * 2)
         # Shown at the end of the bar, where Apply was, while the window waits; see busy.
         self.progress = ttk.Progressbar(inner, mode='indeterminate')

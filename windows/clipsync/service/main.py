@@ -10,6 +10,7 @@ import itertools
 import logging
 import os
 import sys
+import tempfile
 import threading
 import time
 from signal import CTRL_BREAK_EVENT, CTRL_C_EVENT
@@ -99,8 +100,15 @@ class _RotatingLog(logging.FileHandler):
 
 
 def _set_up_logging():
-    os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)    # data/ does not exist before the first run
-    handlers = [_RotatingLog(LOG_PATH)]
+    problem = None
+    try:
+        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)    # data/ does not exist before the first run
+        handlers = [_RotatingLog(LOG_PATH)]
+    except OSError as e:
+        # A folder this account cannot write to costs the files, see clipsync.files.cache, but not the text,
+        # and the reason has to be written down somewhere.
+        problem = e
+        handlers = [_RotatingLog(os.path.join(tempfile.gettempdir(), os.path.basename(LOG_PATH)))]
     # The check is not defensive programming, it is the documented state this service normally runs in:
     # "Under some conditions stdin, stdout and stderr as well as the original values __stdin__,
     # __stdout__ and __stderr__ can be None. It is usually the case for Windows GUI apps that aren't
@@ -111,6 +119,8 @@ def _set_up_logging():
     if sys.stdout is not None:          # absent under pythonw.exe
         handlers.append(logging.StreamHandler(sys.stdout))
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s', handlers=handlers)
+    if problem is not None:
+        log.warning('the log is here because it cannot be written to %s: %s', LOG_PATH, problem)
 
 
 _HEARTBEAT_INTERVAL = 30    # seconds between PINGs, matching Android's PING_WIFI_MS
@@ -188,7 +198,7 @@ def _startup_report(cfg: Cfg, state: SyncState):
     Every one of these presents as "it just does not work, and there is nothing in the log": a key
     whose age is unknown so rotation never fires, a ring entry nothing can parse, a `data_out`
     nobody honours, two PCs on one LAN invisible to each other because this end advertises but does
-    not browse, a files_dir that grows for ever when nothing prunes it. Printing them costs a
+    not browse, a folder of files that grows for ever when nothing prunes it. Printing them costs a
     directory scan at start-up.
     """
     s = state.keys.schedule
@@ -200,18 +210,18 @@ def _startup_report(cfg: Cfg, state: SyncState):
     if drift:
         log.warning('hello audit: %s', drift)
     try:
-        files = [e for e in os.scandir(cfg.files_dir) if e.is_file()]
+        files = [e for e in os.scandir(state.cache.folder) if e.is_file()]
         used = sum(e.stat().st_size for e in files)
     except OSError:
         files, used = [], 0
     log.info('config: key %s age %dh%02dm (rotate %s, next %s), ring %d old key(s), '
-             'listening [::]:%d, data_out %s, discovery %s, files_dir %s (%.1f MB, %d files, '
+             'listening [::]:%d, data_out %s, discovery %s, files in %s (%.1f MB, %d files, '
              'keep %sh / %s MB)',
              short_key(s.psk), age // 60, age % 60, 'on' if state.keys.rotate else 'off',
              short_key(s.next) if s.next else 'none', ring, cfg.port,
              hello['data_out'],
              'advertise only (this end does not browse)' if cfg.discovery else 'off',
-             cfg.files_dir, used / (1024 * 1024), len(files),
+             state.cache.folder, used / (1024 * 1024), len(files),
              cfg.keep_hours or 'forever', cfg.keep_max_bytes // (1024 * 1024) or 'unlimited')
     if state.keys.rotate and s.psk and now - s.since < PRE_RETIRE_MS:
         log.info('rotation: nothing due for another %dh',
@@ -307,13 +317,6 @@ def main():
     leaving = threading.Event()
     advertiser = threading.Thread(target=mdns_thread, args=(cfg, leaving), daemon=True, name='clipsync-mdns')
 
-    def start_network():
-        threading.Thread(target=server_thread, args=(cfg, state), daemon=True).start()
-        if cfg.discovery:
-            advertiser.start()
-        if cfg.direct and cfg.peers:
-            start_dialling(cfg, state)
-
     # The callback does the one thing it must do quickly: note that something changed. The rest is
     # the worker's, see LocalClipboard.run.
     def wndproc(hwnd, msg, wparam, lparam):
@@ -337,7 +340,7 @@ def main():
         raise ctypes.WinError(ctypes.get_last_error())
     if not user32.AddClipboardFormatListener(hwnd):
         raise ctypes.WinError(ctypes.get_last_error())
-    log.info('clipboard listener ready, files go to %s', cfg.files_dir)
+    log.info('clipboard listener ready, files go to %s', cache.folder)
 
     # Only once the window exists, because a thread has no message queue to post to before that.
     message_thread = kernel32.GetCurrentThreadId()
@@ -362,19 +365,22 @@ def main():
     kernel32.SetConsoleCtrlHandler(on_console, True)
 
     # Only now: a device that connects can immediately be sent a clip, and answering one means
-    # writing this PC's clipboard, so the listener window has to exist first. The network side
-    # needs no delay of its own; the listening socket is a wildcard bind and serves interfaces
-    # that appear later anyway, and the mDNS advertiser waits for the address list to settle.
-    # start_delay remains for the one case that still wants it: a PC whose DDNS record is published
-    # by something else at boot, where dialling before the record exists costs a full back-off
-    # ladder of failures before the first success.
-    if cfg.start_delay > 0:
-        log.info('network start delayed by %ds', cfg.start_delay)
-        t = threading.Timer(cfg.start_delay, start_network)
-        t.daemon = True     # a pending delay is not a reason the service cannot be stopped
-        t.start()
-    else:
-        start_network()
+    # writing this PC's clipboard, so the listener window has to exist first. Being reached needs no
+    # delay; the listening socket is a wildcard bind and serves interfaces that appear later anyway,
+    # and the mDNS advertiser waits for the address list to settle.
+    threading.Thread(target=server_thread, args=(cfg, state), daemon=True).start()
+    if cfg.discovery:
+        advertiser.start()
+    # start_delay is for a PC whose DDNS record is published by something else at boot, where dialling
+    # before the record exists costs a full back-off ladder of failures before the first success.
+    if cfg.direct and cfg.peers:
+        if cfg.start_delay > 0:
+            log.info('dialling delayed by %ds', cfg.start_delay)
+            t = threading.Timer(cfg.start_delay, start_dialling, args=(cfg, state))
+            t.daemon = True     # a pending delay is not a reason the service cannot be stopped
+            t.start()
+        else:
+            start_dialling(cfg, state)
 
     try:
         msg = wt.MSG()

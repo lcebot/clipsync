@@ -95,14 +95,16 @@ class Field:
         self.help = help
         row = rows.next(1 if numeric else 2)
         self.label, self.note = rows.text(row, title, help, below=not numeric)
+        # Before the entry, because Tab goes by the order in which controls are made.
+        tools = extras(rows.frame) if extras is not None else None
         self.entry = ttk.Entry(rows.frame, textvariable=self.var, show='•' if secret else '',
                                width=12 if numeric else 20, justify='right' if numeric else 'left')
         if numeric:
             rows.control(row, self.entry)
         else:
             rows.wide(row + 1, self.entry)
-            if extras is not None:
-                rows.control(row, extras(rows.frame))
+            if tools is not None:
+                rows.control(row, tools)
         self.placeholder = None
         if placeholder:
             # Inside the entry, at its end, and only while it is empty. A click on the greyed text

@@ -74,14 +74,18 @@ def _load_seed(path: str) -> bytes:
     if found:
         return found
     seed = os.urandom(_SEED_LEN)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         # The settings window and the service can both get here on a first start, and the two must not
         # end up holding different seeds: with `replace` off the first one in wins and the other takes
         # its seed. Only a file that holds none is written over.
         problem = write_private(path, seed.hex() + '\n', replace=found is not None)
     except FileExistsError:
         return _read_seed(path) or seed
+    except OSError as e:
+        # In a folder this account cannot write to. A `device` for this run costs less than no sync at all.
+        log.warning('identity: cannot keep a seed in %s, so this PC looks new on each start: %s', path, e)
+        return seed
     if problem:
         log.warning('identity: could not restrict who can read %s: %s', path, problem)
     return seed

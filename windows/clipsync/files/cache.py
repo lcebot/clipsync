@@ -1,16 +1,20 @@
 """
 ClipSync - the files this PC has, by digest.
 """
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import pathlib
+import re
+import secrets
 import tempfile
 import threading
 import time
 
-from clipsync.config.settings import Cfg
+from clipsync.config import paths
+from clipsync.config.settings import DEFAULTS, Cfg
 from clipsync.files.offer import PART_SUFFIX, Offer, sha256_file
 from clipsync.files.partial import Partial
 
@@ -24,6 +28,47 @@ _SAVE_DELAY_S = 2.0         # how long a change waits for others to be written w
 def _key(path: str) -> str:
     """A file's name as the index knows it: in one case, since a program may hand over another."""
     return os.path.normcase(os.path.basename(path))
+
+
+def _check_folder(folder: str):
+    """Make `folder` if need be. Raises OSError unless files can be made, listed and deleted in it."""
+    os.makedirs(folder, exist_ok=True)
+    # Tried, because what an account may do in a folder is more than its attributes and access rights say.
+    # Windows deletes the file as it is closed, also when this process ends halfway.
+    os.close(os.open(os.path.join(folder, secrets.token_hex(8) + PART_SUFFIX),
+                     os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_TEMPORARY))
+    os.scandir(folder).close()
+
+
+def _choose_folder(wanted: str) -> str:
+    """
+    Where this run keeps files: `wanted`, the folder of the settings, unless it cannot be used, as when its
+    drive is away. Then the default folder, and if that one is closed to this account, one beside it under
+    a name that is nobody else's. Such a folder is used again by later starts, or each would leave one.
+
+    With no place at all it is `wanted` again: every file is then refused until that folder can be used,
+    and text goes on.
+    """
+    default = os.path.join(paths.ROOT, DEFAULTS['files_dir'])
+    root, name = os.path.split(default)
+    made_before = []
+    with contextlib.suppress(OSError):
+        made_before = sorted(os.path.join(root, n) for n in os.listdir(root)
+                             if re.fullmatch(re.escape(name) + '-[0-9a-f]{8}', n))
+    new = f'{default}-{secrets.token_hex(4)}'
+    for folder in dict.fromkeys((wanted, default, *made_before, new)):
+        try:
+            _check_folder(folder)
+        except OSError as e:
+            log.warning('cannot keep files in %s: %s', folder, e)
+            continue
+        if folder != wanted:
+            log.warning('files go to %s until the next start', folder)
+        return folder
+    with contextlib.suppress(OSError):
+        os.rmdir(new)
+    log.error('there is no folder to keep files in, so only text is received until %s can be used', wanted)
+    return wanted
 
 
 class FileCache:
@@ -52,15 +97,15 @@ class FileCache:
         # maps a sha to (path, size, mtime_ns). The last two are how `get` knows that the file still
         # holds what was digested: a file the user copied is theirs, and they may have edited it since.
         self.by_sha = {}
-        os.makedirs(cfg.files_dir, exist_ok=True)
-        # The real path of files_dir, and the one spelling of every path built here. The setting may
+        # The real path of the folder in use, and the one spelling of every path built here. The setting may
         # name the folder in another case, or by way of a junction or a subst drive.
-        self.folder = os.path.realpath(cfg.files_dir)
+        self.folder = os.path.realpath(_choose_folder(cfg.files_dir))
         # maps a sha to the partial file of an interrupted transfer that nothing is feeding. Only the
         # path, so that the one Partial of a file is the one its Fetch holds.
         self.parked = {}
-        # The name each received file arrived with. The copy on disk may carry the " (1)" that kept it
-        # apart from an older file, and a relay offers it on under the original.
+        # maps the sha of a received file to the name it arrived with, where the copy on disk has another,
+        # such as one with the " (1)" that keeps it apart from an older file. A relay offers it on under the
+        # original. Kept in the index, and only for the files in there.
         self.names = {}
         self.index_path = self._index_path()
         # maps a name, as _key spells it, to [sha, size, mtime_ns, origin]. `origin` is "remote" for a file this service
@@ -84,6 +129,7 @@ class FileCache:
         try:
             doc = json.loads(self.index_path.read_text(encoding='utf-8'))
             if doc.get('v') == self.INDEX_VERSION and doc.get('dir') == self.folder:
+                self.names = dict(doc.get('names', {}))
                 return {os.path.normcase(k): list(v) for k, v in doc.get('files', {}).items()}
         except (OSError, ValueError, TypeError):
             pass
@@ -110,7 +156,10 @@ class FileCache:
                     self._saver = None
                 elif only_pending:
                     return
-                text = json.dumps({'v': self.INDEX_VERSION, 'dir': self.folder, 'files': self.index})
+                here = {entry[0] for entry in self.index.values()}
+                self.names = {sha: name for sha, name in self.names.items() if sha in here}
+                text = json.dumps({'v': self.INDEX_VERSION, 'dir': self.folder, 'files': self.index,
+                                   'names': self.names})
             try:
                 tmp = self.index_path.with_suffix('.tmp')
                 tmp.write_text(text, encoding='utf-8')
@@ -222,7 +271,7 @@ class FileCache:
             log.info('cannot finish %s: %s', pt.name, e)
             self.park(pt)
             return
-        self.put(sha, path, origin='remote')
+        self.put(sha, path, origin='remote', name=pt.name)
         log.info('saved %s', path)
 
     def _inside(self, path: str) -> bool:
@@ -237,10 +286,11 @@ class FileCache:
         except OSError:
             return False
 
-    def put(self, sha: str, path: str, origin: str = 'local', stamp: tuple = None):
-        """Record content we hold. `origin` says whether we received it, which is what prune asks. `stamp` is
-        the (size, mtime_ns) the file had before it was digested: a file that was written to meanwhile is
-        not recorded, or the digest of its old content would pass for that of the new."""
+    def put(self, sha: str, path: str, origin: str = 'local', stamp: tuple = None, name: str = None):
+        """Record content we hold. `origin` says whether we received it, which is what prune asks, and `name`
+        is the one it arrived with. `stamp` is the (size, mtime_ns) the file had before it was digested: a
+        file that was written to meanwhile is not recorded, or the digest of its old content would pass for
+        that of the new."""
         try:
             st = os.stat(path)
         except OSError:
@@ -254,6 +304,10 @@ class FileCache:
             if inside:
                 # The digest is known already, so the next start does not recompute it.
                 self.index[_key(path)] = [sha, st.st_size, st.st_mtime_ns, origin]
+                if name and name != os.path.basename(path):
+                    self.names[sha] = name
+                else:
+                    self.names.pop(sha, None)
                 self._save_soon_locked()
 
     def get(self, sha: str):

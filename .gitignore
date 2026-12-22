@@ -38,6 +38,7 @@ windows/*.exe
 # windows/received/ by default, and they are clipboard history in the clear.
 windows/data/
 windows/received/
+windows/received-*/
 
 # Working notes and plans, kept locally and never committed.
 docs/

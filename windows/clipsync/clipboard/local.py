@@ -34,6 +34,9 @@ class LocalClipboard:
     does not wait for a copy the worker is busy announcing, and is left to the worker in two cases:
     when that finds the clipboard taken, because a link's thread has other frames to read, and when a
     copy made here has not become the current clip yet, because the write would destroy it.
+
+    A picture is converted first, on a thread of its own, because that can take seconds and the link's has
+    other frames to read, the PING that keeps the link among them.
     """
 
     def __init__(self, cfg: Cfg, cache: FileCache, host):
@@ -41,6 +44,7 @@ class LocalClipboard:
         # Spans a write and the bookkeeping, because the update the write raises can reach the worker
         # before the setter has returned; it then waits rather than mistaking our write for a copy.
         self.lock = threading.Lock()
+        self.converting = threading.Lock()     # one picture at a time, because each can take half a gigabyte
         self.own_seq = 0
         self.unread = False            # the clipboard changed and has not been looked at
         self.reading = False           # it is being looked at, or found taken and to be tried again
@@ -55,14 +59,21 @@ class LocalClipboard:
 
     def put(self, item: Item):
         """Write one clip's content, provided that clip is still the current one."""
-        if not self.host.is_current(item):
-            return
-        try:
-            # Before the lock, because it can take seconds, and a copy made here meanwhile is not to wait.
-            pictures = win32.pictures(item)
-        except OSError as e:
-            log.warning('cannot read the files for the clipboard: %s', e)
-            return
+        if win32.is_picture(item):
+            threading.Thread(target=self._put_picture, args=(item,), daemon=True, name='clipsync-picture').start()
+        else:
+            self._write(item, [])
+
+    def _put_picture(self, item: Item):
+        with self.converting:
+            if not self.host.is_current(item):
+                return
+            try:
+                # Not under `lock`, because a copy made here meanwhile is not to wait.
+                pictures = win32.pictures(item)
+            except OSError as e:
+                log.warning('cannot read the file for the clipboard: %s', e)
+                return
         self._write(item, pictures)
 
     def _write(self, item: Item, pictures: list):

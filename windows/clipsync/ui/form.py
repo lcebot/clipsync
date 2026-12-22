@@ -57,7 +57,7 @@ def _from_unit(value: str, unit: int) -> str:
     s = str(value).strip()
     try:
         return str(int(round(float(s) * unit)))
-    except ValueError:
+    except (ValueError, OverflowError):         # the latter for an infinity, which float() reads too
         return s
 
 

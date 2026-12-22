@@ -131,7 +131,9 @@ class _JoinDialog:
         # All whitespace, not just U+0020: a code pasted from a chat message can carry a newline
         # or a non-breaking space.
         code = re.sub(r'\s+', '', self.code.get())
-        if not re.fullmatch(r'\d{%d}' % self.digits, code):
+        # An input method in its full-width mode types ４ for 4, which a person cannot tell apart.
+        code = ''.join(str(int(c)) if c.isdecimal() else c for c in code)
+        if not re.fullmatch(r'[0-9]{%d}' % self.digits, code):
             self.hint.configure(text=t('pair_code_length'), style='Error.TLabel')
             return
         name, addrs, salt, _ = self._chosen()

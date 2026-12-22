@@ -69,15 +69,16 @@ class Item:
         return Amount(self.size, len(self.files()))
 
     @staticmethod
-    def from_path(path: str, mime=None, sha=None, digest_of=None):
+    def from_path(path: str, mime=None, sha=None, digest_of=None, name=None):
         """The file at `path`. Its digest is `sha`, or what `digest_of(path, stamp)` knows, or is computed when
-        it is first asked for."""
+        it is first asked for. `name` is the one a received file arrived with, under which it goes on to
+        others, whatever its copy here had to be called."""
         st = os.stat(path)
         stamp = st.st_size, st.st_mtime_ns
         if sha is None and digest_of is not None:
             sha = digest_of(path, stamp)
-        return Item('file', name=whole_characters(os.path.basename(path)), mime=mime or guess_mime(path), path=path,
-                    size=st.st_size, sha256=sha, stamp=stamp)
+        return Item('file', name=name or whole_characters(os.path.basename(path)), mime=mime or guess_mime(path),
+                    path=path, size=st.st_size, sha256=sha, stamp=stamp)
 
     def __str__(self):
         # What the log shows, and so never a word of a text: it may be a password, marked or not.

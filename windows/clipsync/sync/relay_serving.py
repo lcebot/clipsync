@@ -162,8 +162,8 @@ class RelayServing:
                 # on when its start timeout has passed.
                 self._refuse(waiters, sha, FAILED)
                 return
-            item = Item.from_path(path, sha=sha)
-            offer = Offer(sha, self.files.cache.names.get(sha, item.name), item.mime, item.size,
+            item = Item.from_path(path, sha=sha, name=self.files.cache.names.get(sha))
+            offer = Offer(sha, item.name, item.mime, item.size,
                           seq=0, ts=0, author=device(), to=())
         self._offer_on(offer, waiters, waived, 'offered %s to waiter %s')
 

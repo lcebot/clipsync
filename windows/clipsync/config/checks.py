@@ -215,8 +215,8 @@ def _check_files_dir(s: str):
         return Problem(ProblemKind.REQUIRED)
     # Only the characters Windows refuses outright, and only after a drive letter's colon has been
     # accounted for. Whether the folder exists is not checked on purpose: it is created at start-up,
-    # and refusing to save a path on a drive that happens not to be mounted right now would be worse
-    # than useless.
+    # refusing to save a path on a drive that happens not to be mounted right now would be worse than
+    # useless, and another folder stands in for it meanwhile, see clipsync.files.cache.
     tail = s[2:] if re.match(r'^[A-Za-z]:', s) else s
     bad = set('<>"|?*') & set(tail)
     if ':' in tail:

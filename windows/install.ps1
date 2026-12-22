@@ -241,8 +241,9 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 # listener running as an administrator is a clipboard listener that can be asked to write anywhere.
 $principal = New-ScheduledTaskPrincipal -UserId $ForUser -LogonType Interactive -RunLevel Limited
 
-$existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-if ($existing -and $existing.State -eq 'Running') { Stop-ClipSyncService -TaskName $taskName }
+# Whatever started the one that runs, because the settings window starts it directly while there is no task,
+# and a service the task did not start is not started again by it either.
+Stop-ClipSyncService -TaskName $taskName
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings `
     -Principal $principal -Force | Out-Null
 $state.task = $taskName

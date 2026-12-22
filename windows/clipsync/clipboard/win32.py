@@ -324,16 +324,19 @@ def set_text(text: str, sensitive: bool = False) -> int:
     return _write((_CF_UNICODETEXT, wide(data)), *marks)
 
 
+def is_picture(item: Item) -> bool:
+    """Does `item` go on the clipboard as a picture too? A group does not, having no one picture to paste."""
+    return item.kind == 'file' and item.mime.startswith('image/')
+
+
 def pictures(item: Item) -> list:
     """
     What the clipboard gets for a received image beside the file itself, each (format, bytes), so that
-    image-aware apps paste the picture: a DIB, and a PNG where png_and_dib has one. Empty for everything
-    that is no single image; a group has no one picture to paste. Takes a second or two for a large photo.
+    image-aware apps paste the picture: a DIB, and a PNG where png_and_dib has one. Takes seconds for a
+    large one.
 
     :raises OSError: when the file cannot be read
     """
-    if item.kind != 'file' or not item.mime.startswith('image/'):
-        return []
     with open(item.path, 'rb') as f:
         data = f.read()
     is_png = item.mime == 'image/png'

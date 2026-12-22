@@ -52,9 +52,10 @@ max_file_bytes_local for clients on the LAN (the client says which in HELLO: it 
 or the peer address is on one of its own prefixes); and max_files, the number of files of one clip,
 for either.
 
-Received files are stored in `files_dir` (default: received/ next to config.json), which is also the
-transfer cache (a file still there is never transferred again), and put on the clipboard as a file
-(CF_HDROP: Ctrl+V in Explorer or any app that accepts dropped files); images additionally as "PNG"
+Received files are stored in `files_dir` (default: received/ in the program's folder, which also stands
+in for a folder that cannot be used, see clipsync.files.cache). It is also the transfer cache (a file
+still there is never transferred again). They are put on the clipboard as a file (CF_HDROP: Ctrl+V in
+Explorer or any app that accepts dropped files); images additionally as "PNG"
 and CF_DIB (converted through WIC, see clipsync.clipboard.image) so image editors and chat apps paste
 them as pictures. Locally, copied files (Explorer) or an image (screenshot, browser) are offered;
 text goes as CLIP. Several files copied together are one clip, a group: each member is offered with
@@ -68,6 +69,6 @@ taken to it.  `peers` is a list of host names or literal addresses that devices 
 directly, whether a dynamic DNS name, a static address, or a LAN address; all the same to the code.
 `discovery` advertises this PC on the LAN as _clipsync._tcp via mDNS (python-zeroconf), so a
 device can find it with nothing configured at all.
-A connection that leads back to this PC is told by the `device` its handshake proves.  The network side
-starts `start_delay` seconds after logon, which is 0 by default.
+A connection that leads back to this PC is told by the `device` its handshake proves.  Dialling starts
+`start_delay` seconds after logon, which is 0 by default, and being reached does not wait for it.
 """
