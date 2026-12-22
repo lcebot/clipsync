@@ -116,28 +116,6 @@ class SettingsForm:
                    ).pack(side='left')
         quick.control(row, buttons)
 
-        # --- Sync service
-        sync = self._section(body, t('section_sync_service'))
-        self.port = Field(sync, t('setting_port'), numeric=True)
-        self.psk_shown = tk.BooleanVar(value=False)
-
-        def key_tools(parent):
-            box = ttk.Frame(parent)
-            ttk.Checkbutton(box, text=t('psk_show'), variable=self.psk_shown, command=self._toggle_psk
-                            ).pack(side='left', padx=(0, PAD * 3))
-            ttk.Button(box, text=t('psk_generate'), command=self.new_psk).pack(side='left')
-            return box
-
-        self.psk = Field(sync, t('setting_key'), secret=True, extras=key_tools)
-        self.start_delay = Field(sync, t('start_delay'), help=t('start_delay_help'),
-                                 placeholder=t('start_delay_none'), numeric=True)
-        # A single switch is the whole of the rotation UI on both platforms, and it controls less
-        # than it looks like: rotation runs regardless once a successor exists, because a key set on
-        # one device can rotate while the other has this off. The flag only decides whether this
-        # device *initiates* a new cycle, never whether it finishes one a peer started.
-        self.psk_rotate = tk.BooleanVar(value=True)
-        self._switch(sync, t('psk_rotate'), self.psk_rotate, self._rotate_toggled)
-
         # --- Connecting devices: the two ways to find another device, and the one problem they share.
         conn = self._section(body, t('section_connect_devices'))
         # This PC advertises and does not browse, which is enough: only one of two nodes has to do
@@ -161,18 +139,12 @@ class SettingsForm:
         conn.row += 1
         self.paths_error.grid_remove()
 
-        # --- Limits per transfer, with declining relay requests, as on Android.
+        # --- Limits per transfer
         lim = self._section(body, t('section_limits'))
         self.max_bytes = Field(lim, t('setting_text_kb'), numeric=True)
         self.max_file = Field(lim, t('setting_file_mb'), numeric=True)
         self.max_file_local = Field(lim, t('setting_file_mb_local'), numeric=True)
         self.max_files = Field(lim, t('setting_files'), numeric=True)
-        # The power-saving control, and it matters on a PC too: "the LAN's relay" is whichever node
-        # the priority order puts first, and a PC on mains wins that every time. Declining makes the
-        # service declare `persistent: false` and refuse any request that arrives regardless.
-        self.relay_opt_out = tk.BooleanVar(value=False)
-        self._switch(lim, t('switch_relay_opt_out'), self.relay_opt_out, self.revalidate,
-                     help=t('relay_opt_out_help'))
 
         # --- Receiving files
         rec = self._section(body, t('section_files'))
@@ -182,12 +154,39 @@ class SettingsForm:
         self.keep_max_mb = Field(rec, t('setting_keep_mb'), help=t('setting_keep_mb_help'),
                                  placeholder=t('keep_mb_none'), numeric=True)
 
+        # --- Sync service: what is hardly ever touched once a device is paired, last, as on Android.
+        sync = self._section(body, t('section_sync_service'))
+        self.port = Field(sync, t('setting_port'), numeric=True)
+        self.psk_shown = tk.BooleanVar(value=False)
+
+        def key_tools(parent):
+            box = ttk.Frame(parent)
+            ttk.Checkbutton(box, text=t('psk_show'), variable=self.psk_shown, command=self._toggle_psk
+                            ).pack(side='left', padx=(0, PAD * 3))
+            ttk.Button(box, text=t('psk_generate'), command=self.new_psk).pack(side='left')
+            return box
+
+        self.psk = Field(sync, t('setting_key'), secret=True, extras=key_tools)
+        # A single switch is the whole of the rotation UI on both platforms, and it controls less
+        # than it looks like: rotation runs regardless once a successor exists, because a key set on
+        # one device can rotate while the other has this off. The flag only decides whether this
+        # device *initiates* a new cycle, never whether it finishes one a peer started.
+        self.psk_rotate = tk.BooleanVar(value=True)
+        self._switch(sync, t('psk_rotate'), self.psk_rotate, self._rotate_toggled)
+        # The power-saving control, and it matters on a PC too: "the LAN's relay" is whichever node
+        # the priority order puts first, and a PC on mains wins that every time. Declining makes the
+        # service declare `persistent: false` and refuse any request that arrives regardless.
+        self.relay_opt_out = tk.BooleanVar(value=False)
+        self._switch(sync, t('switch_relay_opt_out'), self.relay_opt_out, self.revalidate,
+                     help=t('relay_opt_out_help'))
+        self.start_delay = Field(sync, t('start_delay'), help=t('start_delay_help'),
+                                 placeholder=t('start_delay_none'), numeric=True)
+
         self.fields = {
-            'port': self.port, 'psk': self.psk,
             'max_bytes': self.max_bytes, 'max_file_bytes': self.max_file,
             'max_file_bytes_local': self.max_file_local, 'max_files': self.max_files, 'files_dir': self.files_dir,
             'keep_hours': self.keep_hours, 'keep_max_mb': self.keep_max_mb,
-            'start_delay': self.start_delay,
+            'port': self.port, 'psk': self.psk, 'start_delay': self.start_delay,
         }
         for field in self.fields.values():
             field.var.trace_add('write', self.revalidate)

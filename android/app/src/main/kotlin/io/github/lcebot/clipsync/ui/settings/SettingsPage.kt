@@ -69,9 +69,10 @@ import kotlinx.coroutines.flow.drop
 /**
  * The Settings page and the app's home: the service's switch, then every field of the config file,
  * validated on every keystroke. ClipSync is set up once and then runs in the background, so what
- * keeps it from syncing comes right under the switch, as notices with their fix, and the sections
- * follow in the order a setup goes: bringing devices in, how this device is reached and trusted, how
- * it finds the others, what it moves and where it keeps it.
+ * keeps it from syncing comes right under the switch, as notices with their fix. The sections go from
+ * what is changed most to what is hardly ever touched, and where that does not decide, in the order a
+ * setup goes: bringing devices in, how this device finds them, what it moves, where it keeps it, and
+ * last how the service itself runs.
  *
  * Everything that shows a problem is marked for [finder], so an action refused over one can lead there.
  */
@@ -149,41 +150,6 @@ internal fun SettingsPage(
             row { NavRow(R.drawable.ic_setup, SETUP_ICON, R.string.setup_button, R.string.setup_summary, it) { keyboardAway.putAway(onSetup) } }
         }
 
-        // The service's own settings, under the switch's name: how this device is reached and
-        // trusted, its port, then the key and how it changes.
-        Section(title = stringResource(R.string.section_sync_service)) {
-            row { NumberRow(it, R.string.setting_port, settings.port, validation.port ?: problem.on("port"), finder) }
-            row {
-                val error = validation.psk ?: problem.on("psk")
-                FieldBlock(it, R.string.setting_key, Modifier.problemSpot(finder, present = error != null)) { name ->
-                    PskField(
-                        state = settings.psk,
-                        name = name,
-                        error = error,
-                        onGenerate = {
-                            // Replacing a usable key cuts off every other device at once; a mis-tap
-                            // that costs re-pairing the household is asked about first.
-                            if (ConfigChecks.checkPsk(settings.psk.text.toString()) != null) settings.newPsk()
-                            else keyboardAway.putAway { confirmReplace = true }
-                        },
-                    )
-                }
-            }
-            row {
-                SwitchRow(
-                    title = stringResource(R.string.psk_rotate),
-                    checked = settings.pskRotate,
-                    shape = it,
-                    onChange = { on ->
-                        settings.pskRotate = on
-                        // Said once, when it is turned on: how often, who is still let in, and the
-                        // one bad outcome.
-                        if (on) keyboardAway.putAway { explainRotation = true }
-                    },
-                )
-            }
-        }
-
         // The switches are named for HOW a peer is found, not for the route to it: a listed address
         // is very often a LAN address too.
         Section(title = stringResource(R.string.section_connect_devices)) {
@@ -249,26 +215,6 @@ internal fun SettingsPage(
                 )
             }
             row { NumberRow(it, R.string.setting_files, settings.files, validation.files ?: problem.on("max_files"), finder) }
-            row { shape ->
-                StepSlider(
-                    shape = shape,
-                    label = stringResource(R.string.threads_label),
-                    values = ConfigChecks.THREAD_STEPS.map { it.toString() },
-                    index = settings.threadsIndex,
-                    onIndex = { settings.threadsIndex = it },
-                    haptics = haptics,
-                )
-            }
-            // With the limits because relaying is bounded by the same sizes and costs the same data.
-            row {
-                SwitchRow(
-                    title = stringResource(R.string.switch_relay_opt_out),
-                    supporting = stringResource(R.string.relay_opt_out_help),
-                    checked = settings.relayOptOut,
-                    shape = it,
-                    onChange = { on -> settings.relayOptOut = on },
-                )
-            }
         }
 
         Section(title = stringResource(R.string.section_files)) {
@@ -290,6 +236,60 @@ internal fun SettingsPage(
                     it, R.string.setting_keep_mb, settings.keepMb,
                     validation.keepMb ?: problem.on("keep_max_mb"), finder,
                     supporting = R.string.setting_keep_mb_help, placeholder = R.string.keep_mb_none,
+                )
+            }
+        }
+
+        // How the service itself runs, under the switch's name and at the end: pairing sets the key,
+        // and the rest has a default that suits most devices.
+        Section(title = stringResource(R.string.section_sync_service)) {
+            row { NumberRow(it, R.string.setting_port, settings.port, validation.port ?: problem.on("port"), finder) }
+            row {
+                val error = validation.psk ?: problem.on("psk")
+                FieldBlock(it, R.string.setting_key, Modifier.problemSpot(finder, present = error != null)) { name ->
+                    PskField(
+                        state = settings.psk,
+                        name = name,
+                        error = error,
+                        onGenerate = {
+                            // Replacing a usable key cuts off every other device at once; a mis-tap
+                            // that costs re-pairing the household is asked about first.
+                            if (ConfigChecks.checkPsk(settings.psk.text.toString()) != null) settings.newPsk()
+                            else keyboardAway.putAway { confirmReplace = true }
+                        },
+                    )
+                }
+            }
+            row {
+                SwitchRow(
+                    title = stringResource(R.string.psk_rotate),
+                    checked = settings.pskRotate,
+                    shape = it,
+                    onChange = { on ->
+                        settings.pskRotate = on
+                        // Said once, when it is turned on: how often, who is still let in, and the
+                        // one bad outcome.
+                        if (on) keyboardAway.putAway { explainRotation = true }
+                    },
+                )
+            }
+            row { shape ->
+                StepSlider(
+                    shape = shape,
+                    label = stringResource(R.string.threads_label),
+                    values = ConfigChecks.THREAD_STEPS.map { it.toString() },
+                    index = settings.threadsIndex,
+                    onIndex = { settings.threadsIndex = it },
+                    haptics = haptics,
+                )
+            }
+            row {
+                SwitchRow(
+                    title = stringResource(R.string.switch_relay_opt_out),
+                    supporting = stringResource(R.string.relay_opt_out_help),
+                    checked = settings.relayOptOut,
+                    shape = it,
+                    onChange = { on -> settings.relayOptOut = on },
                 )
             }
         }
