@@ -14,7 +14,7 @@ import io.github.lcebot.clipsync.config.Config
  * instance, so "is this session still alive" is a property of the object itself rather than an identity
  * comparison against some shared field. That also lets a device hold more than one connection at once.
  *
- * The owner (`SyncService`) supplies everything shared through [Owner]. The split is
+ * The owner (`Sessions`) supplies everything shared through [Owner]. The split is
  * the point: what a Link may decide for itself is what it holds, and what belongs to the device is
  * what it has to ask for. Three things stay with the device rather than the link:
  *

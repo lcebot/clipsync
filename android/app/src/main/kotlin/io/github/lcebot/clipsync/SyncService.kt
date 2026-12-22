@@ -505,7 +505,10 @@ class SyncService : Service() {
     // Each declared after those it is handed, because properties initialise in the order they are
     // written and an object handed over before its own initialiser has run is null.
 
-    private val peers = PeerRegistry({ cfg }, { pid -> sessions.peerGone(pid) })
+    private val peers = PeerRegistry({ cfg }, { pid -> peerGone(pid) })
+
+    /** A function, because an initialiser may not name a property that is declared after it. */
+    private fun peerGone(pid: String) { sessions.peerGone(pid) }
 
     /** The facts about the device that every part reads, implemented once. */
     private val device = object : DeviceState {

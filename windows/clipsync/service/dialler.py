@@ -55,24 +55,26 @@ def _on_lan(sock: socket.socket) -> bool:
     return ip.is_private or ip.is_link_local or ip.is_loopback
 
 
-def _network_changes(within: float) -> bool:
+def _network_changes(last: list, within: float) -> bool:
     """
     Wait `within` seconds, or until this PC is on a network it was not on before: True then, because what
-    could not be reached until now has a real new chance.
+    could not be reached until now has a real new chance. `last` is the addresses from before the attempt
+    that failed, so a network that came while it ran out its timeout on the old one counts too.
 
     Every dialler that waits looks for itself. The look is local and cheap, there are only as many as
     listed peers, and one that is connected has no need to know. A network that goes counts as a change
     only once another is there, or the same one again.
     """
     until = time.monotonic() + within
-    last = local_addresses()
-    while (left := until - time.monotonic()) > 0:
-        time.sleep(min(ADDRESS_SCAN, left))
+    while True:
         now = local_addresses()
         if now and now != last:
             return True
         last = now
-    return False
+        left = until - time.monotonic()
+        if left <= 0:
+            return False
+        time.sleep(min(ADDRESS_SCAN, left))
 
 
 def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
@@ -100,6 +102,7 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
         sock = channel = ch = None
         defer = None
         asleep = False
+        here = local_addresses()
         try:
             sock = socket.create_connection((peer, cfg.port), timeout=10)
             sock.settimeout(HANDSHAKE_READ_TIMEOUT)
@@ -194,7 +197,7 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
             continue
         if asleep:
             time.sleep(backoff)            # another network of this PC's does not wake it
-        elif _network_changes(within=backoff):
+        elif _network_changes(here, within=backoff):
             backoff = _DIAL_RETRY_MIN
             continue
         backoff = min(backoff * 2, _DIAL_RETRY_MAX)
