@@ -68,7 +68,9 @@ internal fun StepSlider(
     // position scaled back to the table.
     val last = (positions - 1).toFloat()
     val state = remember(positions) { SliderState(value = index / last, steps = positions - 2) }
-    // A reload from the file moves the thumb; a drag already has it there.
+    // A reload from the file or a revert moves the thumb; a drag already has it there. It jumps there
+    // deliberately, as it does from detent to detent under the finger: a glide would be a motion this
+    // slider has nowhere else.
     LaunchedEffect(index) {
         if ((state.value * last).roundToInt() != index) state.value = index / last
     }

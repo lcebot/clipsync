@@ -1,8 +1,8 @@
 package io.github.lcebot.clipsync.ui.status
 
 import android.content.Context
-import android.os.PowerManager
 import io.github.lcebot.clipsync.network.LocalNetwork
+import io.github.lcebot.clipsync.security.Node
 import io.github.lcebot.clipsync.service.Status
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -37,7 +37,6 @@ import kotlinx.coroutines.flow.merge
  */
 class StatusRepository(context: Context) {
     private val app = context.applicationContext
-    private val power = app.getSystemService(PowerManager::class.java)
 
     /** [changes] are the rewrites of the status file, from the caller's watch on its directory. */
     @OptIn(FlowPreview::class)
@@ -49,8 +48,7 @@ class StatusRepository(context: Context) {
     /** One read and one mapping, for callers that need an answer now rather than a stream. */
     fun read(): StatusUi {
         val snapshot = Status.read(app)
-        val exempt = power?.isIgnoringBatteryOptimizations(app.packageName) == true
-        return StatusRules.toUi(snapshot, snapshot.alive(), exempt, LocalNetwork.granted(app))
+        return StatusRules.toUi(snapshot, snapshot.alive(), Node.exempt(app), LocalNetwork.granted(app))
     }
 
     private fun ticks(): Flow<Unit> = flow {

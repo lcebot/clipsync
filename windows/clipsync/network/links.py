@@ -35,7 +35,7 @@ class Links:
         # only moment that becomes knowable is when a second handshake proves a device already held.
         self.by_peer: dict[str, LinkConnection] = {}
         # What each direct peer told us about *its* direct peers, so this node knows the two-hop
-        # neighbourhood and can build an OFFER `to` list naming devices it has no connection to.
+        # neighbourhood, which a relay election and the choice of a relay for a file need.
         # A full snapshot, replaced entirely on each T_PEERS; dropped when the sender disconnects.
         self.indirect: dict[str, list[dict]] = {}
         # Peers that said BYE {reason: idle}, by `device`, and that is the whole reason this is a

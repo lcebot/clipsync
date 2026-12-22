@@ -135,6 +135,8 @@ object PairJoiner {
             }
             val c: SecureChannel = try {
                 Connections.pairTo(ctx, s, key, net)
+            } catch (e: Pairing.NoScrypt) {
+                throw e         // no code would do any better on this device, so the code is not to blame
             } catch (e: Exception) {
                 throw PairFailure.WrongCode(e)
             }

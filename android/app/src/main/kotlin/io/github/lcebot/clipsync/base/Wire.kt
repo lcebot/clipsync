@@ -78,14 +78,16 @@ object Wire {
      * The waiter sends `RELAY_ASK` to the relay, "I am waiting for this sha; offer it to me
      * when you have it." The relay sends `RELAY_OK` back to the waiter, "accepted." The relay
      * sends `RELAY_NO` back to the waiter, "declined", with a reason: `busy` (retryable)
-     * or `refused` (final: opted out, over the size limit, or battery too low).
+     * or `refused` (final: opted out, over the size limit, or battery too low). It sends one after
+     * `RELAY_OK` too when its own fetch ends without the file: `failed` moves the waiter on to its
+     * next source, and `aborted`, the source having called the file off, ends the wait.
      */
     const val T_RELAY_ASK = 17
     const val T_RELAY_OK = 18
     const val T_RELAY_NO = 19
 
     // Peer roster exchange: a node tells each direct peer about its other direct peers, so every
-    // node knows the 2-hop neighbourhood and can build a complete OFFER `to`.
+    // node knows the 2-hop neighbourhood, which the relay election needs.
     const val T_PEERS = 20
 
     /**

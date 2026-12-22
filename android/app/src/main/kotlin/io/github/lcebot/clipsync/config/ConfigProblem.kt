@@ -72,7 +72,7 @@ sealed interface ConfigProblem {
 
     /**
      * The LAN limit is below the internet one. A device on the LAN is never the one a copy is too
-     * large for while a device over the internet takes it, and the share sheet's "Copy on LAN"
+     * large for while a device over the internet takes it, and the share sheet's "Skip devices over the limit"
      * relies on that.
      */
     data class BelowFileLimit(val mb: Long) : ConfigProblem {

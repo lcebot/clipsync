@@ -235,7 +235,8 @@ object Node {
         return bm != null && bm.isCharging
     }
 
-    private fun exempt(ctx: Context): Boolean {
+    /** Is ClipSync exempt from battery optimisation? */
+    internal fun exempt(ctx: Context): Boolean {
         val pm: PowerManager? = ctx.getSystemService(PowerManager::class.java)
         return pm != null && pm.isIgnoringBatteryOptimizations(ctx.packageName)
     }

@@ -5,8 +5,6 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.network.LocalNetwork
@@ -27,32 +25,22 @@ class LocalNetworkAccess(private val activity: ComponentActivity, private val on
     /** The system would have asked the user to reconsider, so the dialog it shows is really shown. */
     private var askable = false
 
-    /** The last answer was no. */
-    private var refused = false
+    /** Every yes comes by this way, whether the dialog or a page in system settings gave it. */
+    private val watch = GrantWatch(activity, "local_network", { LocalNetwork.granted(activity) }) {
+        tellService()
+        onAnswer(true)
+    }
 
     private val launcher = activity.registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        refused = !granted
         if (granted) {
-            tellService()
-        } else if (orSettings && !askable && !mayAsk()) {
+            watch.look()
+        } else {
             // After a second refusal the system answers without showing its dialog, and only the app's
             // own page in system settings can grant the permission. That it showed none is told by the
             // rationale, which there is neither before nor after; the second refusal itself has one before.
-            openAppDetails()
+            if (orSettings && !askable && !mayAsk()) openAppDetails()
+            onAnswer(false)
         }
-        onAnswer(granted)
-    }
-
-    init {
-        activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) {
-                // Back from system settings, where it was granted after all.
-                if (!refused || !LocalNetwork.granted(activity)) return
-                refused = false
-                tellService()
-                onAnswer(true)
-            }
-        })
     }
 
     private fun mayAsk(): Boolean = activity.shouldShowRequestPermissionRationale(LocalNetwork.PERMISSION)

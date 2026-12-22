@@ -20,6 +20,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.security.Node
+import io.github.lcebot.clipsync.ui.common.GrantWatch
 import io.github.lcebot.clipsync.ui.common.LocalNetworkAccess
 import io.github.lcebot.clipsync.ui.pair.PairEvent
 import io.github.lcebot.clipsync.ui.pair.PairGoal
@@ -64,9 +66,18 @@ class MainActivity : ComponentActivity() {
 
     /** Asked for to pair, and on its own from the settings page's notice. */
     private val localNetwork = LocalNetworkAccess(this) { granted ->
+        if (granted) vm.refreshStatus()
         val turnedOn = granted && pairing.wanted != null && vm.prepareToPair()
         pairing.begin(granted, notice = if (turnedOn) R.string.pair_turned_discovery_on else null)
     }
+
+    /**
+     * The notice about battery optimisation goes as soon as the user is back from allowing it. The
+     * service is not told: all that depends on it is how the relay election rates this device, which
+     * waits for the next reload as a change in charge does (see [Node.freeze]), while a reload now would
+     * cut the transfers short.
+     */
+    private val battery = GrantWatch(this, "battery", { Node.exempt(this) }) { vm.refreshStatus() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

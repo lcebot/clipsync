@@ -10,7 +10,7 @@ import time
 from clipsync.config.settings import Cfg
 from clipsync.files.offer import Offer
 from clipsync.files.transfer import ABORTED, same_peer
-from clipsync.network.channel import T_RELAY_ASK
+from clipsync.network.channel import T_ABORT, T_RELAY_ASK
 from clipsync.network.link import LinkConnection
 from clipsync.network.links import Links
 from clipsync.security.identity import device, short_id
@@ -221,6 +221,10 @@ class RelayWaits:
                         and time.monotonic() - rw.ask_time >= rw.timeout)
             if late and self._advance(rw, cid):
                 log.info('relay: %s timed out for %s', short_id(cid), rw.sha[:12])
+                # It may have accepted, and would keep this PC as a waiter for as long as the link is up.
+                relay = self.links.by_peer.get(cid)
+                if relay is not None:
+                    relay.send_json(T_ABORT, {'sha256': rw.sha, 'reason': 'it did not start in time'})
                 self.ask(rw)
 
         t = threading.Timer(seconds + 0.5, _timeout)

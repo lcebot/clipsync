@@ -103,8 +103,6 @@ internal class FileExchange internal constructor(
 
         override fun rememberOffered(sha: String, f: FileRef) = this@FileExchange.rememberOffered(sha, f)
 
-        override fun cached(sha: String): Boolean = cache.intact(sha) != null
-
         override fun whenKnown(l: Link, sha: String, then: () -> Unit) {
             this@FileExchange.whenKnown(l.connection(), { setOf(sha) }, then = then)
         }

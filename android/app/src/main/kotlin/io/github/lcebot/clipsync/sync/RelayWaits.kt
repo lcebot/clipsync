@@ -216,13 +216,18 @@ internal class RelayWaits internal constructor(
             val pid = synchronized(rw) {
                 if (waits.remove(rw.sha256, rw)) currentRelayFor(rw) else null
             } ?: continue
-            val l = peers.linkTo(pid) ?: continue
-            try {
-                l.connection().sendJson(Wire.T_ABORT, Frames.shaMsg(rw.sha256).put("reason", reason))
-                Logger.i("relay: told " + Node.shortId(pid) + " to stop " + Frames.shortSha(rw.sha256) + ": " + reason)
-            } catch (e: Exception) {
-                Logger.i("relay: telling " + Node.shortId(pid) + " to stop failed: " + e)
-            }
+            tellToStop(pid, rw.sha256, reason)
+        }
+    }
+
+    /** Tell the relay `pid` that this device waits for `sha` from it no more. */
+    private fun tellToStop(pid: String, sha: String, reason: String) {
+        val l = peers.linkTo(pid) ?: return
+        try {
+            l.connection().sendJson(Wire.T_ABORT, Frames.shaMsg(sha).put("reason", reason))
+            Logger.i("relay: told " + Node.shortId(pid) + " to stop " + Frames.shortSha(sha) + ": " + reason)
+        } catch (e: Exception) {
+            Logger.i("relay: telling " + Node.shortId(pid) + " to stop failed: " + e)
         }
     }
 
@@ -340,7 +345,10 @@ internal class RelayWaits internal constructor(
                 }
                 late
             }
-            if (timedOut) askRelay(rw)
+            if (!timedOut) return@schedule
+            // It may have accepted, and would keep this device as a waiter for as long as the link is up.
+            tellToStop(cid, rw.sha256, "it did not start in time")
+            askRelay(rw)
         }
     }
 

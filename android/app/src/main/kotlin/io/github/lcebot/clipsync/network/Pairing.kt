@@ -164,8 +164,8 @@ object Pairing {
      * on `developer.android.com/reference/javax/crypto/SecretKeyFactory`, whose list stops at
      * the `PBKDF2withHmac*` family. That is a real risk and it is accepted with open eyes,
      * because the failure is loud rather than silent: `getInstance` throws
-     * [java.security.NoSuchAlgorithmException] and [channelKey] turns it into an
-     * [IllegalStateException]. A build that cannot pair is obvious on the first attempt.
+     * [java.security.NoSuchAlgorithmException] and [channelKey] turns it into
+     * [NoScrypt]. A build that cannot pair is obvious on the first attempt.
      *
      * ### Where N, r and p come from
      *
@@ -387,6 +387,9 @@ object Pairing {
         return out.toString()
     }
 
+    /** This device cannot derive a channel key at all, whatever the code: see [channelKey]. */
+    internal class NoScrypt(cause: Throwable) : IllegalStateException("scrypt unavailable", cause)
+
     /** A fresh salt for one pairing window, published in the advertisement. */
     internal fun newSalt(): ByteArray {
         val s = ByteArray(SALT_BYTES)
@@ -431,7 +434,7 @@ object Pairing {
             // user: the platform has no SCRYPT (below API 35, or a Conscrypt that dropped it), or
             // ScryptSpec's getters got renamed or misspelled and the reflective read failed with
             // InvalidKeySpecException. Either way this build cannot pair at all; see ScryptSpec.
-            throw IllegalStateException("scrypt unavailable", e)
+            throw NoScrypt(e)
         } finally {
             // The code, out of the heap as soon as it has been used. ScryptSpec holds this exact
             // array rather than a copy, so zeroing it here is enough, and a nine-digit code is the

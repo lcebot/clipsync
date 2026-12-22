@@ -52,7 +52,6 @@ import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.config.ConfigProblem
 import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
 import io.github.lcebot.clipsync.ui.common.ContentRow
-import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
 import io.github.lcebot.clipsync.ui.common.DICE_ICON
 import io.github.lcebot.clipsync.ui.common.HIDE_ICON
 import io.github.lcebot.clipsync.ui.common.NoLineBreaks
@@ -93,7 +92,9 @@ internal fun NumberRow(
         modifier = Modifier.problemSpot(finder, present = error != null),
         // The slot stays even when empty, so the row is always laid out as one with a supporting line,
         // and the line folds in and out within the row rather than the row jumping to make room for it.
-        supportingContent = { Reveal(note) { (text, color) -> Text(text, color = color) } },
+        supportingContent = {
+            Reveal(note) { shown -> NoteExchange(shown) { (text, color) -> Text(text, color = color) } }
+        },
         trailingContent = {
             OutlinedTextField(
                 state = state,
@@ -149,16 +150,7 @@ internal fun PathField(state: TextFieldState, name: String, problem: String?) {
         isError = problem != null,
         // The rule stands under the field until a value breaks it, and the complaint takes its place.
         supportingText = {
-            CrossfadeLabel(
-                targetState = problem,
-                // At the pace of the other fields' errors, which fold open and closed as a Reveal.
-                resize = MaterialTheme.motionScheme.defaultSpatialSpec(),
-                alignment = Alignment.TopStart,
-                label = "path-supporting",
-                // The field asks for this slot's height at its full width before it measures it.
-                // Filling that width keeps the two the same size, so neither starts the resize over.
-                modifier = Modifier.fillMaxWidth(),
-            ) { shown ->
+            NoteExchange(problem) { shown ->
                 // Each in its own colour, since the slot's changes at once and for both of them.
                 if (shown != null) Text(shown, color = MaterialTheme.colorScheme.error)
                 else Text(stringResource(R.string.helper_path), color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -310,7 +310,7 @@ class PairController(
                 ServiceControl(app).startOrReload()
                 finish(offering = false, message = app.getString(R.string.pair_join_done, r.name))
             } catch (e: Exception) {
-                Logger.i("pairing: $e")
+                Logger.i("pairing: $e" + (e.cause?.let { ", caused by $it" } ?: ""))
                 set(PairUi.EnteringCode(device, failureText(e)))
             }
         }

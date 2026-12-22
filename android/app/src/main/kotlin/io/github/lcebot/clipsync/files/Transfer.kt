@@ -14,12 +14,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * One file moving between phone and PC over N parallel data connections.
+ * One file moving between this device and a peer over N parallel data connections, which this device opens.
  *
- * Upload, from the phone to the PC: the PC's WANT names the missing chunk ranges; they are
- * striped across N workers, each opening its own data connection (HELLO role=data) and pushing
- * CHUNK frames. Download, from the PC to the phone: each worker sends PULL for its stripe and writes the CHUNKs it gets
- * into the shared [Partial].  [abort] stops every worker at the next chunk;
+ * Upload: the peer's WANT names the missing chunk ranges; they are striped across N workers, each
+ * opening its own data connection (HELLO role=data) and pushing CHUNK frames. Download: each worker
+ * sends PULL for its stripe and writes the CHUNKs it gets into the shared [Partial].  [abort] stops every worker at the next chunk;
  * whatever was written stays on disk for a later resume.
  */
 class Transfer private constructor(

@@ -1,15 +1,21 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package io.github.lcebot.clipsync.ui.settings
 
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.config.ConfigProblem
+import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
 import io.github.lcebot.clipsync.ui.common.Reveal
 
 /**
@@ -20,13 +26,34 @@ import io.github.lcebot.clipsync.ui.common.Reveal
 @Composable
 internal fun FieldError(problem: String?) {
     Reveal(problem) { shown ->
-        Text(
-            shown,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.padding(SUPPORTING_PADDING),
-        )
+        NoteExchange(shown) { text ->
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(SUPPORTING_PADDING),
+            )
+        }
     }
+}
+
+/**
+ * The line under a field or beside one, in which one [note] takes the place of another: they fade over
+ * each other while the line takes the new one's height, at the pace of the [Reveal] that folds it open
+ * and closed.
+ */
+@Composable
+internal fun <T> NoteExchange(note: T, content: @Composable (T) -> Unit) {
+    CrossfadeLabel(
+        targetState = note,
+        resize = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        alignment = Alignment.TopStart,
+        label = "note",
+        // A field and a list item ask for this slot's height at its full width before they measure it.
+        // Filling that width keeps the two the same size, so neither starts the resize over.
+        modifier = Modifier.fillMaxWidth(),
+        content = content,
+    )
 }
 
 /** The insets of a Material text field's supporting text. */

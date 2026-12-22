@@ -22,7 +22,9 @@ import org.json.JSONObject
  * @param from      the `device` the file is offered from, or for a forward, the
  *                  originator's. It is where a relay fetches the file.
  * @param to        the devices that have the clip or are sent it: the sender's direct peers, and for a
- *                  forward also those the received OFFER named
+ *                  forward also those the received OFFER named. A direct peer that the file is over the
+ *                  limit of is among them although it is sent nothing, so that nobody passes on to it
+ *                  what the sender left it out of
  * @param forwarded false when the sender is passing on a clip of its own, true for a file it
  *                  received. The flag caps forwarding at one hop, exactly as the CLIP frame's does:
  *                  without it a file in a network that is not a tree comes back to a device that has

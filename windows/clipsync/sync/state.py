@@ -53,8 +53,8 @@ class SyncState:
         """The thread of a link has ended, whether or not it still was the link of its peer."""
         held = self.links.unregister(ch)
         if held:
-            # The remaining peers need to know this one is gone, or their own `to` lists go on
-            # naming a device they cannot reach through us.
+            # The remaining peers need to know this one is gone, or they go on showing it as reached
+            # through us, and electing us as the relay for its files.
             self.links.broadcast_rosters()
         self.files.link_gone(ch, held)
 

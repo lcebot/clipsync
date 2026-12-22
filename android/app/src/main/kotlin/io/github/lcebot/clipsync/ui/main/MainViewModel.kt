@@ -134,6 +134,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         repository.updates(changes.filter { it == Status.FILE }.map { }).collect { publish(it) }
     }
 
+    /** Reads the status now, for a change the user has just made that the next poll would show too late. */
+    fun refreshStatus() {
+        viewModelScope.launch { publish(withContext(Dispatchers.IO) { repository.read() }) }
+    }
+
     private fun publish(s: StatusUi) {
         _status.value = s
         _actions.update { it.onStatus(s.running, now()) }

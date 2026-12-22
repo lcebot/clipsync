@@ -45,7 +45,7 @@ class FileGroup internal constructor(val members: List<FileRef>, val limitWaived
          * The identity of a group: SHA-256 over the members' own SHA-256 hex digests, in order, joined
          * by newlines. Content only, never names, because a receiver may save a member under another
          * name and must still recognise the group when it reads its own clipboard back. The PC's
-         * `group_id` computes exactly the same.
+         * `_group_id` in clipboard/clip.py computes exactly the same.
          */
         fun idOf(shas: List<String>): String {
             val md = MessageDigest.getInstance("SHA-256")

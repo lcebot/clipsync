@@ -42,10 +42,10 @@ class Entry : XposedModule() {
         try {
             if (t != null) {
                 Log.println(level, Common.TAG, msg + "\n" + Log.getStackTraceString(t))
-                log(Log.INFO, Common.TAG, msg, t)
+                log(level, Common.TAG, msg, t)
             } else {
                 Log.println(level, Common.TAG, msg)
-                log(Log.INFO, Common.TAG, msg)
+                log(level, Common.TAG, msg)
             }
         } catch (ignored: Throwable) {
         }
@@ -125,6 +125,7 @@ class Entry : XposedModule() {
                 val clipAt = Common.clipArg(setter)
                 val sourceAt = Common.sourceArg(setter)
                 val uidAt = Common.uidArg(setter, 0)
+                val owner = Common.clipOwner(setter)
                 val granter = Common.uriGranter(svc)
                 if (granter == null) {
                     both(Log.WARN, "no way to grant URI reads on this ROM; images and files copied in other apps will not sync", null)
@@ -135,7 +136,7 @@ class Entry : XposedModule() {
                         try {
                             val args = arrayOfNulls<Any>(argc)
                             for (k in 0 until argc) args[k] = chain.getArg(k)
-                            Common.onClipSet(chain.getThisObject(), args, clipAt, sourceAt, uidAt, granter)
+                            Common.onClipSet(chain.getThisObject(), args, clipAt, sourceAt, uidAt, owner, granter)
                         } catch (ignored: Throwable) {
                         }
                         r
@@ -145,7 +146,7 @@ class Entry : XposedModule() {
                 // as a clipboard that quietly echoes or images that quietly never arrive.
                 hooked.add(
                     setter.name + " hooked to push (clip " + clipAt + ", src " + sourceAt + ", uid " + uidAt +
-                        ", grant " + (granter?.path ?: "none") + ")",
+                        ", user from " + owner.from + ", grant " + (granter?.path ?: "none") + ")",
                 )
             }
         } catch (t: Throwable) {
