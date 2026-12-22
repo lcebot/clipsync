@@ -22,13 +22,16 @@ data class ActionState(
     val waitingForStop: Boolean = false,
     val waitingSince: Long = 0L,
 ) {
-    /** A fresh status read. Clears the wait the service has now satisfied, then applies the timeout. */
+    /**
+     * A fresh status read. Clears the wait the service has now satisfied, then applies the timeout. By where
+     * the service stands and not by its having moved, because it can get there before the wait begins.
+     */
     fun onStatus(running: Boolean, now: Long): ActionState {
-        var next = this
-        if (running != this.running) {
-            next = if (running) copy(running = true, waitingForStart = false)
-            else copy(running = false, waitingForStop = false)
-        }
+        var next = copy(
+            running = running,
+            waitingForStart = waitingForStart && !running,
+            waitingForStop = waitingForStop && running,
+        )
         if ((next.waitingForStart || next.waitingForStop) && now - next.waitingSince > WAIT_TIMEOUT_MS) {
             next = next.copy(waitingForStart = false, waitingForStop = false)
         }

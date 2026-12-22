@@ -144,7 +144,7 @@ class FileCache:
                         os.remove(p)
                 elif e.is_file():
                     st = e.stat()
-                    if st.st_size > self.cfg.max_file_any:
+                    if st.st_size > self.cfg.file_limit(lan=True).size:
                         continue
                     known = self.index.get(_key(n))
                     if known:
@@ -235,12 +235,6 @@ class FileCache:
             return os.path.samefile(folder, self.folder)
         except OSError:
             return False
-
-    def _among(self, name: str, paths) -> bool:
-        """Is the file `name` of files_dir one of `paths`? The names are compared first, because
-        resolving a folder can mean asking a network drive."""
-        name = os.path.normcase(name)
-        return any(os.path.normcase(os.path.basename(p)) == name and self._inside(p) for p in paths)
 
     def put(self, sha: str, path: str, origin: str = 'local', stamp: tuple = None):
         """Record content we hold. `origin` says whether we received it, which is what prune asks. `stamp` is
@@ -349,6 +343,11 @@ class FileCache:
         cfg = self.cfg
         if not (cfg.keep_hours or cfg.keep_max_bytes):
             return                                          # nothing to look for
+        # By name, because resolving a folder can mean asking a network drive, and only a path of the same
+        # name can be the same file.
+        kept = {}
+        for p in keep:
+            kept.setdefault(_key(p), []).append(p)
         try:
             # scandir, not listdir + stat: the directory entry already carries size and mtime on
             # Windows, so this is one syscall for the whole folder instead of one per file.
@@ -364,7 +363,7 @@ class FileCache:
                 counted += st.st_size                       # the budget sees the whole folder
                 known = self.index.get(_key(n))
                 removable = n.endswith(PART_SUFFIX) or (known is not None and known[3] == 'remote')
-                if removable and not self._among(n, keep):
+                if removable and not any(self._inside(k) for k in kept.get(_key(n), ())):
                     entries.append((st.st_mtime, st.st_size, p))
             entries.sort()                                  # oldest first
             now = time.time()

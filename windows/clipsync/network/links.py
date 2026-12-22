@@ -5,6 +5,7 @@ import logging
 import threading
 import time
 
+from clipsync.config.checks import Amount
 from clipsync.network.channel import BYE_IDLE, T_PEERS
 from clipsync.network.link import LinkConnection
 from clipsync.security.identity import device, short_id
@@ -15,6 +16,11 @@ log = logging.getLogger('clipsync')
 # place, matching Android's PROBE_MS. Several round trips on a slow mobile link, and short enough
 # that a peer coming back from another network is not kept waiting.
 _PROBE_TIMEOUT_S = 2
+
+
+def _limit_in(entry: dict) -> Amount:
+    """The limit of the link that an entry of a roster is about."""
+    return Amount(int(entry.get('limit', 0)), int(entry.get('limit_files', 0)))
 
 
 class Links:
@@ -239,7 +245,7 @@ class Links:
                     entries.append({
                         'device': c.device, 'name': c.name,
                         'type': c.node_type, 'persistent': c.persistent,
-                        'battery': c.battery, 'lan': c.lan, 'limit': c.limit,
+                        'battery': c.battery, 'lan': c.lan, 'limit': c.limit.size, 'limit_files': c.limit.count,
                     })
         names = ', '.join(e.get('name', '?') for e in entries) if entries else '(empty)'
         log.info('roster for %s: %d peer(s) [%s]', ch.name, len(entries), names)
@@ -279,12 +285,12 @@ class Links:
             entries = list(self.indirect.get(via, ()))
         for e in entries:
             if isinstance(e, dict) and e.get('device') == to:
-                return int(e.get('limit', 0))
+                return _limit_in(e)
         return None
 
-    def relay_route(self, ch: LinkConnection, size: int):
+    def relay_route(self, ch: LinkConnection, amount: Amount):
         """
-        A LAN peer of `ch` that could fetch a file of `size` from this node and pass it on: one of
+        A LAN peer of `ch` that could fetch a clip of `amount` from this node and pass it on: one of
         our own peers, on `ch`'s LAN by `ch`'s roster, whose link to us and to `ch` both take it.
         None when there is none, and "" when `ch` has not reported its roster yet: the caller cannot
         tell, so it offers anyway and leaves the decision to the receiver, whose SKIP says if it was
@@ -302,6 +308,6 @@ class Links:
             r = peers.get(str(e.get('device', '')))
             if r is None or r is ch:
                 continue
-            if size <= min(r.limit, int(e.get('limit', 0))):
+            if amount.within(r.limit.both(_limit_in(e))):
                 return r.device
         return None

@@ -1,7 +1,6 @@
 package io.github.lcebot.clipsync.ui.main
 
 import android.app.Application
-import android.os.SystemClock
 import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -9,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.Config
 import io.github.lcebot.clipsync.config.ConfigChecks
@@ -262,7 +262,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val _ = messageChannel.trySend(message)
     }
 
-    private fun now() = SystemClock.elapsedRealtime()
+    private fun now() = Clock.sinceBoot()
 
     private companion object {
         const val SHARE_GRACE_MS = 5_000L

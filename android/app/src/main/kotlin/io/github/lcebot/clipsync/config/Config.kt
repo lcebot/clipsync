@@ -1,6 +1,7 @@
 package io.github.lcebot.clipsync.config
 
 import android.content.Context
+import io.github.lcebot.clipsync.base.Amount
 import io.github.lcebot.clipsync.base.Hex
 import io.github.lcebot.clipsync.base.Wire
 
@@ -29,6 +30,7 @@ class Config private constructor(p: Properties) {
     val maxBytes: Int          // text limit
     val maxFileBytes: Long     // image / file limit for a peer reached over the internet
     val maxFileBytesLocal: Long// ... and for one on the LAN (mDNS, or on-link address)
+    val maxFiles: Int          // how many files one clip may hold, for either
     val keepHours: Int         // received files unused for this long are deleted (0 = never)
     val keepMaxBytes: Long     // and LRU-first above this total (0 = unlimited)
     val mdnsTimeoutMs: Int     // how long one browse may take
@@ -68,6 +70,7 @@ class Config private constructor(p: Properties) {
         maxBytes = Setting.MAX_BYTES.of(p)
         maxFileBytes = Setting.MAX_FILE_BYTES.of(p)
         maxFileBytesLocal = Setting.MAX_FILE_BYTES_LOCAL.of(p)
+        maxFiles = Setting.MAX_FILES.of(p)
         keepHours = Setting.KEEP_HOURS.of(p)
         keepMaxBytes = Setting.KEEP_MAX_MB.of(p).toLong() * 1024 * 1024
         mdnsTimeoutMs = Setting.MDNS_TIMEOUT_MS.of(p)
@@ -76,9 +79,11 @@ class Config private constructor(p: Properties) {
         relativePath = ConfigChecks.relativePathOf(filesDir)
     }
 
-    fun maxFileAny(): Long {
-        return Math.max(maxFileBytes, maxFileBytesLocal)
-    }
+    /**
+     * What this device takes and sends at once over a link of either kind. The one for the LAN is the
+     * larger, see [ConfigProblem.BelowFileLimit], so a clip over it goes nowhere.
+     */
+    fun fileLimit(lan: Boolean): Amount = Amount(if (lan) maxFileBytesLocal else maxFileBytes, maxFiles)
 
     /** The largest frame this device accepts. */
     fun maxFrame(): Int {
@@ -122,11 +127,12 @@ class Config private constructor(p: Properties) {
             check(Setting.MDNS_TIMEOUT_MS, p) { ConfigChecks.checkRange(it, 500, 60000, "ms") }
             check(Setting.THREADS, p) { ConfigChecks.checkRange(it, 1, 32, "") }
             check(Setting.MAX_BYTES, p) { ConfigChecks.checkRange(it, 1024, 65536L * 1024, "bytes") }
-            check(Setting.MAX_FILE_BYTES, p) { ConfigChecks.checkRange(it, 1024L * 1024, 4096L * 1024 * 1024, "bytes") }
+            check(Setting.MAX_FILE_BYTES, p) { ConfigChecks.checkRange(it, 1024L * 1024, Amount.MOST.bytes, "bytes") }
             check(Setting.MAX_FILE_BYTES_LOCAL, p) {
-                ConfigChecks.checkRange(it, 1024L * 1024, 4096L * 1024 * 1024, "bytes") ?:
+                ConfigChecks.checkRange(it, 1024L * 1024, Amount.MOST.bytes, "bytes") ?:
                         ConfigChecks.checkLanLimit(Setting.MAX_FILE_BYTES_LOCAL.of(p), Setting.MAX_FILE_BYTES.of(p))
             }
+            check(Setting.MAX_FILES, p) { ConfigChecks.checkRange(it, 1, Amount.MOST.files.toLong(), "") }
             check(Setting.FILES_DIR, p) { ConfigChecks.checkPath(it) }
             check(Setting.KEEP_HOURS, p) { ConfigChecks.checkRange(it, 0, 8760, "h") }
             check(Setting.KEEP_MAX_MB, p) { ConfigChecks.checkRange(it, 0, 1024L * 1024, "MB") }

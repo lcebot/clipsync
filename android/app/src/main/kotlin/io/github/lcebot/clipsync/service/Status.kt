@@ -1,7 +1,9 @@
 package io.github.lcebot.clipsync.service
 
 import android.content.Context
+import io.github.lcebot.clipsync.base.Amount
 import io.github.lcebot.clipsync.base.AtomicFile
+import io.github.lcebot.clipsync.base.Clock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -26,7 +28,7 @@ object Status {
     /**
      * A live link, as the UI needs to show it. [device] is who is there, as its handshake proved it.
      *
-     * @param limit      the file limit on the link, the smaller of the two ends' own
+     * @param limit      the limit of a clip of files on the link, the smaller of the two ends' own
      * @param persistent its relay priority, with [type], as its HELLO declared it
      * @param links      the links it reported in its roster: who it reaches, on its LAN or not, and how large
      */
@@ -36,27 +38,26 @@ object Status {
         val type: String?,
         val addr: String?,
         val lan: Boolean,
-        val limit: Long,
+        val limit: Amount,
         val persistent: Boolean,
         val links: List<Leg>,
     ) {
-        fun toJson(): JSONObject = JSONObject().put("device", device).put("name", name).put("type", type)
-            .put("addr", addr).put("lan", lan).put("limit", limit).put("persistent", persistent)
-            .put("links", array(links, Leg::toJson))
+        fun toJson(): JSONObject = limit.put(JSONObject().put("device", device).put("name", name).put("type", type)
+            .put("addr", addr).put("lan", lan).put("persistent", persistent).put("links", array(links, Leg::toJson)))
 
         companion object {
             fun of(o: JSONObject) = Peer(device = text(o, "device"), name = text(o, "name"), type = text(o, "type"),
-                addr = text(o, "addr"), lan = o.optBoolean("lan"), limit = o.optLong("limit"),
+                addr = text(o, "addr"), lan = o.optBoolean("lan"), limit = Amount.of(o),
                 persistent = o.optBoolean("persistent"), links = list(o, "links") { Leg.of(it) })
         }
     }
 
     /** One link a peer reported, by the device at its far end. */
-    class Leg(val device: String, val lan: Boolean, val limit: Long) {
-        fun toJson(): JSONObject = JSONObject().put("device", device).put("lan", lan).put("limit", limit)
+    class Leg(val device: String, val lan: Boolean, val limit: Amount) {
+        fun toJson(): JSONObject = limit.put(JSONObject().put("device", device).put("lan", lan))
 
         companion object {
-            fun of(o: JSONObject) = Leg(device = o.optString("device"), lan = o.optBoolean("lan"), limit = o.optLong("limit"))
+            fun of(o: JSONObject) = Leg(device = o.optString("device"), lan = o.optBoolean("lan"), limit = Amount.of(o))
         }
     }
 
@@ -182,7 +183,7 @@ object Status {
     ) {
         /** The service process wrote recently and is not stopped. */
         fun alive(): Boolean {
-            return state != State.STOPPED && System.currentTimeMillis() - ts < 120_000
+            return state != State.STOPPED && Clock.timeOfDay() - ts < 120_000
         }
 
         /**

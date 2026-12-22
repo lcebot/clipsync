@@ -1,7 +1,7 @@
 package io.github.lcebot.clipsync.sync
 
 import android.content.Context
-import android.os.SystemClock
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.files.FileTimer
@@ -59,7 +59,7 @@ internal class RelayWaits internal constructor(
         fun want(l: Link, offer: Offer)
 
         /** Refuse a file over this link's limit that no relay could take either. */
-        fun skipOverLimit(l: Link, sha: String, name: String, size: Long)
+        fun skipOverLimit(l: Link, o: Offer)
 
         /** The file's source called it off, so this device's own fetch of it ends too. */
         fun sourceAborted(sha: String)
@@ -84,48 +84,50 @@ internal class RelayWaits internal constructor(
         private const val RELAY_START_TIMEOUT_MS = 15_000L
 
         /**
-         * A RELAY_ASK: the hash, and how big the thing is.
+         * A RELAY_ASK: the hash, and what the limits are checked against, a group's total and number of
+         * files for one of its files.
          *
-         * The size is what lets a candidate say no *now*. Without it a relay that could never
+         * These are what lets a candidate say no *now*. Without it a relay that could never
          * accept the file, because it is over its own limit, has nothing to answer until it has
          * seen the file, so the asker waits out [RELAY_ASK_TIMEOUT_MS] at every candidate, all of
-         * it avoidable by sending a number that is already in the OFFER header.
+         * it avoidable by sending what is already in the OFFER header.
          */
         private fun relayAsk(rw: RelayWait): JSONObject {
             // `from` is the originator the relay has to fetch from, so it can check its own link to
             // it; the waiver, when the originator lifted the limits, lifts them for the relay too.
-            val m = Frames.shaMsg(rw.sha256).put("size", rw.size).put("from", rw.offer.from)
-            if (rw.offer.waived) m.put("limit_waived", true)
+            val o = rw.offer
+            val m = Frames.shaMsg(rw.sha256).put("size", o.amount.bytes).put("files", o.amount.files).put("from", o.from)
+            if (o.waived) m.put("limit_waived", true)
             return m
         }
     }
 
     /**
-     * The devices that can bring a file of `size` here from `offerFrom`, best first, see [RelayElection].
+     * The devices that can bring the file `o` offers here over [origin]'s link, or another way, best first,
+     * see [RelayElection].
      *
      * A LAN peer counts only with a link to the origin, as its roster reports it: one that names none
      * cannot fetch from it. This device is rated by the frozen values every HELLO of its own declares,
      * because that is how every peer rates it (see [Node.election]).
      */
-    internal fun buildCandidateList(offerFrom: String, originConn: LinkConnection, recipients: Set<String>,
-                                    size: Long, waived: Boolean): List<String> {
+    internal fun candidates(o: Offer, origin: LinkConnection): List<String> {
         val cfg = device.config()
         val me = Node.election(ctx)
         val ways = ArrayList<RelayElection.Way>()
         for (peer in peers.links()) {
             val pid = peer.peerDevice()
-            if (!peer.isOpen() || pid == offerFrom) continue
+            if (!peer.isOpen() || pid == o.from) continue
             val pc = peer.connection()
-            if (!pc.peerInfo.lan || !recipients.contains(pid)) continue
-            val leg = peers.leg(pid, offerFrom) ?: continue
+            if (!pc.peerInfo.lan || !o.to.contains(pid)) continue
+            val leg = peers.leg(pid, o.from) ?: continue
             ways.add(RelayElection.Way(RelayCandidate(pid, pc.peerInfo.persistent, pc.peerInfo.type),
-                    Math.min(pc.fileLimit(cfg), leg)))
+                    pc.fileLimit(cfg).and(leg)))
         }
         return RelayElection.order(
             fetcher = RelayCandidate(Node.device(), me.persistent, me.type),
-            origin = RelayCandidate(offerFrom, originConn.peerInfo.persistent, originConn.peerInfo.type),
-            sameLan = originConn.peerInfo.lan, direct = originConn.fileLimit(cfg),
-            ways = ways, size = size, waived = waived,
+            origin = RelayCandidate(o.from, origin.peerInfo.persistent, origin.peerInfo.type),
+            sameLan = origin.peerInfo.lan, direct = origin.fileLimit(cfg),
+            ways = ways, amount = o.amount, waived = o.waived,
         ).map { it.device }
     }
 
@@ -141,17 +143,15 @@ internal class RelayWaits internal constructor(
      * @param offer  the originator's OFFER, for the version the file is judged at once it is here and
      *               for a later WANT to the origin. The newest when the file was offered again.
      * @param origin the link to the device whose OFFER started the wait
-     * @param size   what the candidates were checked against: a group's total for one of its files
      */
     private class RelayWait(
         @Volatile var offer: Offer,
         @Volatile var origin: Link,
         val candidates: List<String>,       // their devices, best first (walk order)
-        val size: Long,
     ) {
         val sha256: String = offer.sha
         var nextIdx = 0                     // current position in the fallback walk
-        var askTime = 0L                    // SystemClock.elapsedRealtime the current step started
+        var askTime = 0L                    // Clock.sinceBoot the current step started
         var timeout = 0L                    // how long that step may take
         var over: Link? = null              // the current relay offered it over this link, and it is on its way
         val failed: MutableSet<String> = HashSet()
@@ -260,7 +260,7 @@ internal class RelayWaits internal constructor(
     /**
      * Decide where an offered file comes from: the origin, the relay the election names (a
      * RELAY_ASK goes out, or is already out), or nowhere, when it is over every link that could
-     * carry it. `size` is what the limits are checked against, a group's total for one of its files.
+     * carry it.
      *
      * A file offered again while a relay is at work on it stays with that relay. The wait takes the
      * newer version over: the user copied the same file again, possibly after something else.
@@ -268,16 +268,16 @@ internal class RelayWaits internal constructor(
      * Every way a relay can fail (declining, timing out, its link dropping) moves the walk on, so a
      * stale view of who reaches whom costs time, never the file.
      */
-    internal fun route(l: Link, offer: Offer, size: Long): Route {
+    internal fun route(l: Link, offer: Offer): Route {
         val sha = offer.sha
         val waiting = waits[sha]
         if (waiting != null && renew(waiting, l, offer)) return Route.RELAY
-        val candidateIds = buildCandidateList(offer.from, l.connection(), offer.to, size, offer.waived)
+        val candidateIds = candidates(offer, l.connection())
         if (candidateIds.isEmpty()) return Route.SKIP
         val best = candidateIds[0]
         if (best == Node.device() || best == offer.from) return Route.DIRECT
         // A higher-priority LAN peer should relay; ask it.
-        val wait = RelayWait(offer, l, candidateIds, size)
+        val wait = RelayWait(offer, l, candidateIds)
         waits[sha] = wait
         askRelay(wait)
         return Route.RELAY
@@ -332,14 +332,14 @@ internal class RelayWaits internal constructor(
      */
     private fun armTimeout(rw: RelayWait, cid: String, ms: Long) {
         synchronized(rw) {
-            rw.askTime = SystemClock.elapsedRealtime()
+            rw.askTime = Clock.sinceBoot()
             rw.timeout = ms
         }
         timer.schedule(ms + 500) {
             val timedOut = synchronized(rw) {
                 val late = waits[rw.sha256] === rw && rw.over == null && rw.askTime > 0 &&
                     rw.nextIdx < rw.candidates.size && rw.candidates[rw.nextIdx] == cid &&
-                    SystemClock.elapsedRealtime() - rw.askTime >= rw.timeout
+                    Clock.sinceBoot() - rw.askTime >= rw.timeout
                 if (late) {
                     Logger.i("relay: " + Node.shortId(cid) + " timed out for " + Frames.shortSha(rw.sha256))
                     rw.failed.add(cid)
@@ -395,9 +395,9 @@ internal class RelayWaits internal constructor(
         }
         if (!origin.isOpen()) return
         try {
-            if (!offer.waived && rw.size > origin.connection().fileLimit(device.config())) {
+            if (!offer.amount.fits(origin.connection().fileLimit(device.config()), offer.waived)) {
                 // Over our own link's limit: no relay took it, and we may not fetch it ourselves.
-                host.skipOverLimit(origin, rw.sha256, offer.name, rw.size)
+                host.skipOverLimit(origin, offer)
                 return
             }
             host.want(origin, offer)

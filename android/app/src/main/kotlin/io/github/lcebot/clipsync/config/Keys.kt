@@ -1,5 +1,7 @@
 package io.github.lcebot.clipsync.config
 
+import io.github.lcebot.clipsync.base.Clock
+
 import java.util.ArrayList
 import java.util.Collections
 import java.util.Properties
@@ -156,8 +158,11 @@ object Keys {
             if (now - since < PRE_RETIRE_MS) return Phase.ACTIVE
             if (next.isEmpty()) return Phase.PRE_RETIRED        // caller generates one
             if (retireAt == 0L || now < retireAt) return Phase.PRE_RETIRED
-            return if (agreedAt > since) Phase.DUE else Phase.STRANDED
+            return if (isAgreed) Phase.DUE else Phase.STRANDED
         }
+
+        /** Has a peer agreed to the successor of this key? An agreement older than the key was to another one. */
+        private val isAgreed: Boolean get() = agreedAt > since
 
         /** Enter pre-retirement with this successor, due [RETIRE_MS] after activation. */
         internal fun withNext(successor: String): Schedule {
@@ -175,7 +180,7 @@ object Keys {
          * Recording a second agreement says nothing the first did not.
          */
         internal fun agreed(now: Long): Schedule {
-            if (agreedAt > since) return this
+            if (isAgreed) return this
             return Schedule(psk, next, old, since, retireAt, now)
         }
 
@@ -295,23 +300,23 @@ object Keys {
         }
 
         /**
-         * Equal when the **keys and deadlines** are, ignoring [agreedAt].
+         * Equal when nothing sets the two apart that is worth storing or announcing: the keys, the
+         * deadlines, and whether a peer has agreed.
          *
-         * Ignored because "a peer said yes again" is not a change worth persisting or announcing;
-         * see [agreed]. Note that the first agreement still is one, because it moves
-         * `agreedAt` from 0 and therefore moves [phase] from STRANDED to DUE; callers
-         * that must not miss it compare phases rather than relying on this.
+         * When a peer agreed is left out, because a second agreement says nothing the first did not. That
+         * one has is not: it is what lets the successor take over, and forgotten at a restart, the key
+         * would be extended instead.
          */
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is Schedule) return false
             val s = other
-            return since == s.since && retireAt == s.retireAt &&
+            return since == s.since && retireAt == s.retireAt && isAgreed == s.isAgreed &&
                 psk == s.psk && next == s.next && old == s.old
         }
 
         override fun hashCode(): Int {
-            return java.util.Objects.hash(psk, next, old, since, retireAt)
+            return java.util.Objects.hash(psk, next, old, since, retireAt, isAgreed)
         }
 
         companion object {
@@ -357,7 +362,7 @@ object Keys {
              */
             private fun unknownAge(): Long {
                 val stamp = ConfigFile.stamp
-                return if (stamp > 0) stamp else System.currentTimeMillis()
+                return if (stamp > 0) stamp else Clock.timeOfDay()
             }
         }
     }
@@ -374,7 +379,7 @@ object Keys {
      */
     fun freshKey(v: Properties, pskHex: String) {
         v.setProperty(Setting.PSK.key, pskHex)
-        v.setProperty(Setting.PSK_SINCE.key, System.currentTimeMillis().toString())
+        v.setProperty(Setting.PSK_SINCE.key, Clock.timeOfDay().toString())
         for (s in listOf(Setting.PSK_NEXT, Setting.PSK_OLD, Setting.PSK_RETIRE, Setting.PSK_AGREED))
             v.setProperty(s.key, s.default)
     }

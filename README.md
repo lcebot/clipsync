@@ -8,7 +8,7 @@ ClipSync gives Android devices and Windows PCs one shared clipboard: text, image
 
 - **Direct between devices:** Devices on the same network find each other and connect directly, with no server in between. On different networks, they can still connect directly through a public address or a DDNS name.
 - **File sync:** Several files can be copied to the clipboard at once and synced, with interrupted transfers resumed and nothing sent twice. Devices on one network download a file from the internet only once, then pass it to each other over the LAN.
-- **Add to the clipboard by sharing:** Files shared to ClipSync go onto the clipboard and are synced, any number of them at once. This also gets around the limit some ROMs put on how many files the clipboard can hold.
+- **Add to the clipboard by sharing:** Files shared to ClipSync go onto the clipboard and are synced. This also gets around the limit some ROMs put on how many files the clipboard can hold.
 - **Private:** Everything is encrypted, and the key rotates automatically.
 
 ## Install

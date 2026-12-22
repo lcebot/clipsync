@@ -1,5 +1,6 @@
 package io.github.lcebot.clipsync.network
 
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
 
@@ -52,6 +53,7 @@ import java.util.TreeSet
  *   maxFile     "max_file"     long     the file limit this node keeps for links over the internet
  *   maxFileLocal "max_file_local" long  ... and for links on the LAN; each end of a link takes the
  *                                       smaller of its own and the peer's for that kind of link
+ *   maxFiles    "max_files"    int      how many files this node takes in one clip; likewise
  * ```
  *
  * Immutable, and parsed with `opt*` throughout: a HELLO arrives from the network, so a
@@ -89,6 +91,8 @@ class Hello private constructor(
     /** The two file limits likewise: 0 when absent, which makes 0 the limit of the link. */
     @JvmField val maxFile: Long,
     @JvmField val maxFileLocal: Long,
+    /** Likewise 0 when absent. */
+    @JvmField val maxFiles: Int,
     present: Set<String>,
 ) {
     /**
@@ -106,7 +110,7 @@ class Hello private constructor(
      * The peer's clock minus this device's, in ms, taken as the HELLO is parsed; 0 when the peer sent
      * no clock. It is low by the time the frame was under way, which PING and PONG correct.
      */
-    @JvmField val clockOffset: Long = if (clock > 0) clock - System.currentTimeMillis() else 0
+    @JvmField val clockOffset: Long = if (clock > 0) clock - Clock.timeOfDay() else 0
 
     /** Did the peer send this key at all? See [present]. */
     fun has(key: String): Boolean {
@@ -141,6 +145,7 @@ class Hello private constructor(
         if (present.contains(K_MAX_TEXT)) o.put(K_MAX_TEXT, maxText)
         if (present.contains(K_MAX_FILE)) o.put(K_MAX_FILE, maxFile)
         if (present.contains(K_MAX_FILE_LOCAL)) o.put(K_MAX_FILE_LOCAL, maxFileLocal)
+        if (present.contains(K_MAX_FILES)) o.put(K_MAX_FILES, maxFiles)
         return o
     }
 
@@ -219,6 +224,7 @@ class Hello private constructor(
         internal const val K_MAX_TEXT = "max_text"
         internal const val K_MAX_FILE = "max_file"
         internal const val K_MAX_FILE_LOCAL = "max_file_local"
+        internal const val K_MAX_FILES = "max_files"
 
         /** The two connections that are not peer links, and say so. */
         const val ROLE_DATA = "data"
@@ -238,16 +244,17 @@ class Hello private constructor(
         fun control(
             device: String, name: String, type: String, persistent: Boolean,
             battery: String, clipTs: Long, clipSha: String?, lan: Boolean?, port: Int,
-            maxText: Long, maxFile: Long, maxFileLocal: Long,
+            maxText: Long, maxFile: Long, maxFileLocal: Long, maxFiles: Int,
         ): Hello {
             val keys: MutableSet<String> = LinkedHashSet()
             Collections.addAll(keys, K_V, K_DEVICE, K_NAME, K_TYPE, K_PERSISTENT, K_BATTERY, K_CLIP_TS)
             if (clipSha != null) keys.add(K_CLIP_SHA)
             if (lan != null) keys.add(K_LAN)
-            Collections.addAll(keys, K_PORT, K_DATA_OUT, K_CLOCK, K_MAX_TEXT, K_MAX_FILE, K_MAX_FILE_LOCAL)
+            Collections.addAll(keys, K_PORT, K_DATA_OUT, K_CLOCK, K_MAX_TEXT, K_MAX_FILE, K_MAX_FILE_LOCAL,
+                K_MAX_FILES)
             return Hello(Wire.PROTOCOL_VERSION, device, name, type, "", clipSha ?: "",
-                "", persistent, true, lan ?: false, battery, clipTs, System.currentTimeMillis(), port,
-                maxText, maxFile, maxFileLocal, keys)
+                "", persistent, true, lan ?: false, battery, clipTs, Clock.timeOfDay(), port,
+                maxText, maxFile, maxFileLocal, maxFiles, keys)
         }
 
         /**
@@ -262,7 +269,7 @@ class Hello private constructor(
             val keys: MutableSet<String> = LinkedHashSet()
             Collections.addAll(keys, K_V, K_DEVICE, K_NAME, K_ROLE, K_SHA256)
             return Hello(Wire.PROTOCOL_VERSION, device, name, "?", ROLE_DATA, "", sha256,
-                false, false, false, "medium", 0, 0, 0, 0, 0, 0, keys)
+                false, false, false, "medium", 0, 0, 0, 0, 0, 0, 0, keys)
         }
 
         /**
@@ -278,7 +285,7 @@ class Hello private constructor(
             val keys: MutableSet<String> = LinkedHashSet()
             Collections.addAll(keys, K_V, K_ROLE, K_NAME, K_TYPE)
             return Hello(Wire.PROTOCOL_VERSION, null, name, type, ROLE_PAIR, "", "",
-                false, false, false, "medium", 0, 0, 0, 0, 0, 0, keys)
+                false, false, false, "medium", 0, 0, 0, 0, 0, 0, 0, keys)
         }
 
         /** Parse what a peer sent. Never throws: every field is optional at this layer. */
@@ -304,6 +311,7 @@ class Hello private constructor(
                 o.optLong(K_MAX_TEXT, 0),
                 o.optLong(K_MAX_FILE, 0),
                 o.optLong(K_MAX_FILE_LOCAL, 0),
+                o.optInt(K_MAX_FILES, 0),
                 keys)
         }
 
@@ -313,12 +321,12 @@ class Hello private constructor(
          */
         internal val HELLO_SENT: Set<String> = java.util.Set.of(
             K_V, K_DEVICE, K_NAME, K_TYPE, K_PERSISTENT, K_BATTERY, K_CLIP_TS, K_CLIP_SHA,
-            K_LAN, K_PORT, K_DATA_OUT, K_CLOCK, K_MAX_TEXT, K_MAX_FILE, K_MAX_FILE_LOCAL)
+            K_LAN, K_PORT, K_DATA_OUT, K_CLOCK, K_MAX_TEXT, K_MAX_FILE, K_MAX_FILE_LOCAL, K_MAX_FILES)
 
         /** Fields this end actually consumes from a peer's HELLO. Keep in lockstep with [parse]. */
         internal val HELLO_READ: Set<String> = java.util.Set.of(
             K_V, K_DEVICE, K_NAME, K_TYPE, K_PERSISTENT, K_BATTERY, K_PORT, K_DATA_OUT, K_LAN,
-            K_ROLE, K_CLIP_TS, K_CLIP_SHA, K_CLOCK, K_MAX_TEXT, K_MAX_FILE, K_MAX_FILE_LOCAL)
+            K_ROLE, K_CLIP_TS, K_CLIP_SHA, K_CLOCK, K_MAX_TEXT, K_MAX_FILE, K_MAX_FILE_LOCAL, K_MAX_FILES)
 
         /**
          * The three that may legitimately be missing, so the audits do not cry wolf over them.

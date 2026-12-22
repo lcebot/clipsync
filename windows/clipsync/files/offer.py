@@ -7,6 +7,7 @@ import mimetypes
 import os
 import re
 
+from clipsync.config.checks import Amount
 from clipsync.network.link import LinkConnection
 
 
@@ -164,6 +165,12 @@ class Offer:
                              or not 0 <= offer.index < offer.count):
             raise ValueError('malformed group offer')
         return offer
+
+    @property
+    def amount(self) -> Amount:
+        """What the limits are checked against: the whole group for one of its files, which goes whole or
+        not at all."""
+        return Amount(self.total, self.count) if self.bundle else Amount(self.size, 1)
 
     def older_than(self, other: 'Offer') -> bool:
         """Is this an older clip than the one `other` offers? Both versions are in this node's clock."""

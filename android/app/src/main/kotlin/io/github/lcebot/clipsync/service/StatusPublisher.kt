@@ -2,6 +2,7 @@ package io.github.lcebot.clipsync.service
 
 import android.content.Context
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.PeerRegistry
 import io.github.lcebot.clipsync.security.Node
@@ -201,7 +202,7 @@ internal class StatusPublisher(
                 suspended = suspendedOnce, peers = peerList, indirectPeers = indirectPeers, targets = targets,
                 relayCount = host.relayingCount()).toJson()
         val said = status.toString()
-        val now = System.currentTimeMillis()
+        val now = Clock.timeOfDay()
         if (said == lastSaid && now - lastStatusAt in 0 until STATUS_MAX_QUIET_MS) return
         lastSaid = said
         lastStatusAt = now

@@ -236,7 +236,7 @@ object Pairing {
      * p=20 if it is faster still; the only ceiling is what a user will wait for.
      *
      * **How to measure:** wrap the [channelKey] call in `PairJoiner.dial` in a
-     * `SystemClock.elapsedRealtime()` pair and log the delta on the oldest and slowest device
+     * `Clock.sinceBoot()` pair and log the delta on the oldest and slowest device
      * the project cares about, with the screen on and the CPU not already warm from a build.
      *
      * If it turns out to be **slower** than the guess (a real measurement over ~1.2 s), drop

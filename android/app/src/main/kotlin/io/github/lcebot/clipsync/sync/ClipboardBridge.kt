@@ -3,11 +3,13 @@ package io.github.lcebot.clipsync.sync
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.os.PersistableBundle
-import android.os.SystemClock
+import io.github.lcebot.clipsync.base.Amount
 import io.github.lcebot.clipsync.base.Clip
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Content
 import io.github.lcebot.clipsync.base.FileGroup
 import io.github.lcebot.clipsync.base.FileRef
@@ -73,7 +75,7 @@ internal class ClipboardBridge internal constructor(
 
     /**
      * Files the share sheet has just put on the clipboard, already copied and hashed, and whether
-     * the user lifted the size limits for them.
+     * the user lifted the limits for them.
      *
      * @param clip the clip as the sheet built it, until the sheet reads back the one the clipboard
      *             holds, which carries the system's stamp
@@ -100,8 +102,8 @@ internal class ClipboardBridge internal constructor(
         /** Notify the dialler gate and hand the new clip to every live link. */
         fun wake()
 
-        /** May a clip of `size` go to the peer at `l`: within its link's limit, or through a relay. */
-        fun reaches(l: Link, size: Long, waived: Boolean): Boolean
+        /** May `content` go to the peer at `l`: within its link's limit, or through a relay. */
+        fun reaches(l: Link, content: Content): Boolean
 
         /** Another clip is the current one, so what the last one kept may go. Called outside the lock. */
         fun clipReplaced()
@@ -189,11 +191,11 @@ internal class ClipboardBridge internal constructor(
     /** Is there a clip recent enough to justify waking the radio for it? See [PENDING_WAKE_MS]. */
     internal fun worthWaking(): Boolean {
         val p = pending ?: return false
-        return SystemClock.elapsedRealtime() - p.since < PENDING_WAKE_MS
+        return Clock.sinceBoot() - p.since < PENDING_WAKE_MS
     }
 
     /**
-     * The size limits may be exactly what just changed, so a clip already reported as stuck
+     * The limits may be exactly what just changed, so a clip already reported as stuck
      * deserves to be judged again rather than stay silently written off. Called on reload.
      */
     internal fun forgetStaleReport() {
@@ -245,7 +247,7 @@ internal class ClipboardBridge internal constructor(
             val handled = synchronized(lock) {
                 val behind = lastClipStamp - stamp
                 stamp > 0 && (behind == 0L ||
-                        (behind in 1..LATE_DELIVERY_MS && System.currentTimeMillis() >= lastClipStamp))
+                        (behind in 1..LATE_DELIVERY_MS && Clock.timeOfDay() >= lastClipStamp))
             }
             // A clip can carry several items and each item text and/or a URI. Every item that is a
             // readable file goes (images copied from a gallery, files from a file manager, files
@@ -275,11 +277,11 @@ internal class ClipboardBridge internal constructor(
                     return
                 }
             }
-            // All or nothing: over the larger limit no peer could take the whole clip, and a part of
+            // All or nothing: over the larger limit, the one for the LAN, no peer could take the whole clip, and a part of
             // it is not what the user copied. Unless the user lifted the limits, which only the share
             // sheet asks about, and whose files are already copied and hashed.
             val waived = isShare && sh.waived
-            val refs: List<FileRef> = if (isShare) sh.refs else readFiles(uris, cfg.maxFileAny(), source) ?: return
+            val refs: List<FileRef> = if (isShare) sh.refs else readFiles(uris, cfg.fileLimit(lan = true), source) ?: return
             val content: Content? = if (refs.isEmpty()) readText(cd, cfg) else contentOf(refs, waived)
             if (content == null) {
                 Logger.i("clip ($source): nothing usable in it")
@@ -295,10 +297,10 @@ internal class ClipboardBridge internal constructor(
                 // share is asked for in so many words, so it goes out even then: a peer that still
                 // holds it answers HAVE.
                 if (!isShare && content.sha == current?.sha && !addsToCurrentLocked(content)) return
-                val now = System.currentTimeMillis()
+                val now = Clock.timeOfDay()
                 val c = Clip(content, now, Node.device())
                 current = c
-                pending = Pending(c, SystemClock.elapsedRealtime())
+                pending = Pending(c, Clock.sinceBoot())
                 if (isShare) sh.adopted = true
             }
             Logger.i("clip ($source): $content")
@@ -581,7 +583,7 @@ internal class ClipboardBridge internal constructor(
         synchronized(lock) {
             val c = current ?: return
             if (pending != null || c.content.files.none { it.sha256 == sha }) return
-            pending = released?.takeIf { it.clip.sameVersion(c) } ?: Pending(c, SystemClock.elapsedRealtime())
+            pending = released?.takeIf { it.clip.sameVersion(c) } ?: Pending(c, Clock.sinceBoot())
         }
     }
 
@@ -589,11 +591,19 @@ internal class ClipboardBridge internal constructor(
      * Describe and hash the readable files of a clip. Null when together they are over `limit`, which is
      * not the same as there being none: such a clip goes nowhere, and must not be taken for a text.
      *
-     * Sized from the provider before anything is read, so a copy too large to go anywhere costs a
-     * query rather than a full read; then sized again from the hashed bytes, which are the truth.
+     * Counted before a provider is asked anything, and sized from the providers before anything is read,
+     * so a copy too large to go anywhere costs a query rather than a full read; then sized again from the
+     * hashed bytes, which are the truth.
      */
-    private fun readFiles(uris: List<Uri>, limit: Long, source: String): List<FileRef>? {
+    private fun readFiles(uris: List<Uri>, most: Amount, source: String): List<FileRef>? {
         if (uris.isEmpty()) return emptyList()
+        // What is no file is left out further down, and is none too many here either.
+        val count = uris.count { it.scheme == ContentResolver.SCHEME_CONTENT }
+        if (count > most.files) {
+            Logger.i("clip ($source): $count files, over the limit of ${most.files}, skipped")
+            return null
+        }
+        val limit = most.bytes
         val guess = uris.sumOf { Math.max(0L, ProviderFiles.describe(ctx, it).second) }
         if (guess > limit) {
             Logger.i("clip ($source): " + uris.size + " file(s), " + guess + " bytes, over every limit, skipped")
@@ -615,10 +625,9 @@ internal class ClipboardBridge internal constructor(
      * progress over; each one is done when its receipt arrives.
      */
     private fun recipients(content: Content): Set<String> {
-        val size = content.files.sumOf { it.size }
         val out = HashSet<String>()
         for (l in peers.links()) {
-            if (l.isOpen() && host.reaches(l, size, content.limitWaived)) out.add(l.peerDevice())
+            if (l.isOpen() && host.reaches(l, content)) out.add(l.peerDevice())
         }
         return out
     }
@@ -732,7 +741,7 @@ internal class ClipboardBridge internal constructor(
     internal fun reportStalePending() {
         val p = pending ?: return
         val clip = p.clip
-        val age = SystemClock.elapsedRealtime() - p.since
+        val age = Clock.sinceBoot() - p.since
         if (age < PENDING_WAKE_MS) return
         if (clip.sameVersion(staleReported)) return
         staleReported = clip
@@ -744,7 +753,7 @@ internal class ClipboardBridge internal constructor(
         for (l in peers.links()) {
             if (!l.isOpen()) continue
             live++
-            limit = Math.min(limit, l.connection().fileLimit(device.config()))
+            limit = Math.min(limit, l.connection().fileLimit(device.config()).bytes)
             if (!l.hasDelivered(clip)) owing++
         }
         val head = clip.content.toString() + " has not been delivered in $mins min"

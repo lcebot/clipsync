@@ -1,6 +1,7 @@
 package io.github.lcebot.clipsync.network
 
 import android.net.Network
+import io.github.lcebot.clipsync.base.Amount
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.Config
 import io.github.lcebot.clipsync.security.Node
@@ -51,14 +52,11 @@ class LinkConnection internal constructor(
     internal val activity: ActivityClock? get() = channel.activity
 
     /**
-     * The file limit on this link: the smaller of what this device and the peer each keep for
-     * that kind of link. Both ends compute the same number, so a sender only offers what the
+     * The limit of a clip of files on this link: the smaller of what this device and the peer each
+     * keep for that kind of link. Both ends compute the same, so a sender only offers what the
      * receiver will take.
      */
-    fun fileLimit(cfg: Config): Long {
-        return if (peerInfo.lan) Math.min(cfg.maxFileBytesLocal, peerInfo.maxFileLocal)
-        else Math.min(cfg.maxFileBytes, peerInfo.maxFile)
-    }
+    fun fileLimit(cfg: Config): Amount = cfg.fileLimit(peerInfo.lan).and(peerInfo.fileLimit)
 
     /**
      * Does this end open the data connections for files on this link?

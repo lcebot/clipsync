@@ -1,5 +1,6 @@
 package io.github.lcebot.clipsync.network
 
+import io.github.lcebot.clipsync.base.Amount
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
@@ -43,13 +44,12 @@ internal class PeerRegistry(
         val persistent: Boolean,
         val battery: String,
         val lan: Boolean,
-        val limit: Long,
+        val limit: Amount,
     ) {
         /** The entry as T_PEERS carries it. The one place the frame's fields are written. */
         fun toJson(): JSONObject {
-            return JSONObject().put("device", device).put("name", name).put("type", type)
-                    .put("persistent", persistent).put("battery", battery)
-                    .put("lan", lan).put("limit", limit)
+            return limit.put(JSONObject().put("device", device).put("name", name).put("type", type)
+                    .put("persistent", persistent).put("battery", battery).put("lan", lan))
         }
 
         companion object {
@@ -58,7 +58,7 @@ internal class PeerRegistry(
                 return RosterEntry(o.optString("device", ""), o.optString("name", "?"),
                         o.optString("type", "?"), o.optBoolean("persistent", false),
                         o.optString("battery", "medium"), o.optBoolean("lan", false),
-                        o.optLong("limit", 0))
+                        Amount.of(o))
             }
         }
     }
@@ -178,25 +178,25 @@ internal class PeerRegistry(
         byPeer.values.filter { it.isOpen() }.mapTo(HashSet()) { it.peerDevice() }
 
     /** The limit of `via`'s link to `to`, from `via`'s roster, or null when it has no such link. */
-    fun leg(via: String, to: String): Long? {
+    fun leg(via: String, to: String): Amount? {
         val entries = rosters[via] ?: return null
         for (e in entries) if (e.device == to) return e.limit
         return null
     }
 
     /**
-     * A peer that could fetch a file of `size` from this device and pass it on to the peer at
+     * A peer that could fetch a clip of `amount` from this device and pass it on to the peer at
      * `l`, which its own link cannot carry: its `device`, null when there is none, or "" when `l`'s
      * peer has not said who it reaches yet and nobody can tell.
      */
-    fun relayRoute(l: Link, size: Long): String? {
+    fun relayRoute(l: Link, amount: Amount): String? {
         val entries = rosters[l.peerDevice()] ?: return ""
         for (e in entries) {
             if (!e.lan) continue
             val r = byPeer[e.device] ?: continue
             if (r === l || !r.isOpen()) continue
             val mine = r.connection().fileLimit(config())
-            if (size <= Math.min(mine, e.limit)) return r.peerDevice()
+            if (amount.within(mine.and(e.limit))) return r.peerDevice()
         }
         return null
     }

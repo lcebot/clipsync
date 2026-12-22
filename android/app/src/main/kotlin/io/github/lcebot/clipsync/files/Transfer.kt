@@ -1,7 +1,7 @@
 package io.github.lcebot.clipsync.files
 
 import android.content.Context
-import android.os.SystemClock
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.FileRef
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
@@ -54,7 +54,7 @@ class Transfer private constructor(
     private val aborted = AtomicBoolean(false)
     private val alive = AtomicInteger()
     private val conns = ArrayList<SecureChannel>()
-    private val t0 = SystemClock.elapsedRealtime()
+    private val t0 = Clock.sinceBoot()
     @Volatile
     private var failure: String? = null
 
@@ -212,7 +212,7 @@ class Transfer private constructor(
 
     private fun finish() {
         val complete = if (upload) !aborted.get() && failure == null else checkNotNull(partial).complete()
-        val ms = Math.max(1L, SystemClock.elapsedRealtime() - t0)
+        val ms = Math.max(1L, Clock.sinceBoot() - t0)
         if (complete) {
             val bytes = if (upload) checkNotNull(ref).size else checkNotNull(partial).size
             Logger.i((if (upload) "uploaded " else "downloaded ") + name() + " in " + ms / 1000.0 + " s (" +

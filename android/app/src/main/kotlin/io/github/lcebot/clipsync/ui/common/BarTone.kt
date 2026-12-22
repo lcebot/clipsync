@@ -3,7 +3,6 @@ package io.github.lcebot.clipsync.ui.common
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.os.SystemClock
 import android.view.View
 import android.view.Window
 import android.view.WindowManager
@@ -36,6 +35,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import io.github.lcebot.clipsync.base.Clock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
@@ -174,9 +174,9 @@ internal fun rememberDarkIcons(brightness: () -> Float): State<Boolean> {
             }
             if (wanted == dark.value) return@collectLatest
             // A newer level cancels the wait, and decides again against the same switch.
-            delay(switchedAt + ICON_HOLD_MS - SystemClock.uptimeMillis())
+            delay(switchedAt + ICON_HOLD_MS - Clock.awake())
             dark.value = wanted
-            switchedAt = SystemClock.uptimeMillis()
+            switchedAt = Clock.awake()
         }
     }
     return dark

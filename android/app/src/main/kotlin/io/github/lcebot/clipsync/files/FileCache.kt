@@ -2,8 +2,8 @@ package io.github.lcebot.clipsync.files
 
 import android.content.Context
 import android.net.Uri
-import android.os.SystemClock
 import io.github.lcebot.clipsync.base.AtomicFile
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.FileRef
 import io.github.lcebot.clipsync.base.Logger
 
@@ -25,11 +25,12 @@ import java.nio.charset.StandardCharsets
  * owns a folder rather than a set of MediaStore rows, so it cannot assume the folder only changes
  * through it.)
  */
-class FileCache(ctx: Context) {
+internal class FileCache(ctx: Context, private val timer: FileTimer) {
     companion object {
         private const val FILE = "cache.json"
-        /** Shortest gap between two disk writes made only to refresh a "last used" stamp. */
-        private const val FLUSH_MS = 10_000L
+
+        /** How long a change of the index waits for others to be written with it. */
+        private const val SAVE_MS = 2_000L
     }
 
     private class Entry {
@@ -49,7 +50,9 @@ class FileCache(ctx: Context) {
 
     /** Files that turned out to be gone or changed, or were pruned, as (digest, URI), see [outdated]. */
     private val dropped = HashSet<Pair<String, String>>()
-    private var lastStore = 0L
+
+    /** Is the index on its way to the disk, with every change made until then? Under the lock. */
+    private var saving = false
 
     init {
         load()
@@ -115,22 +118,30 @@ class FileCache(ctx: Context) {
                 )
             }
             AtomicFile.write(file) { out -> out.write(root.toString().toByteArray(StandardCharsets.UTF_8)) }
-            lastStore = SystemClock.elapsedRealtime()
         } catch (e: Exception) {
             Logger.w("cache: cannot save index: $e")
         }
     }
 
     /**
-     * For changes that are not worth a disk write of their own, currently only the "last used"
-     * stamp, which get() bumps on every OFFER we can answer from the cache. Rewriting the whole
-     * index each time would put a synchronous file write on the network path to save a timestamp
-     * whose only consumer is the ordering inside prune(). Losing the last few seconds of it to a
-     * kill costs nothing: entries are still there, just fractionally staler in the LRU order.
+     * Has the index written [SAVE_MS] from now, with whatever else changes until then. The files of a group
+     * arrive one right after the other, and each would rewrite all of it on the network's path. A process
+     * killed before that loses what the index says of the last files to arrive, which then stay in the
+     * folder until the user removes them.
      */
     @Synchronized
     private fun storeSoon() {
-        if (SystemClock.elapsedRealtime() - lastStore >= FLUSH_MS) store()
+        if (saving) return
+        saving = timer.schedule(SAVE_MS, ::save)
+        if (!saving) store()        // the service is stopping, and save() may have run already
+    }
+
+    /** Writes the index now if a change of it has yet to be written: when it is due, and as the service stops. */
+    @Synchronized
+    fun save() {
+        if (!saving) return
+        saving = false
+        store()
     }
 
     fun put(sha: String, uri: Uri, name: String, mime: String, size: Long) {
@@ -139,11 +150,11 @@ class FileCache(ctx: Context) {
         e.name = name
         e.mime = mime
         e.size = size
-        e.used = System.currentTimeMillis()
+        e.used = Clock.timeOfDay()
         e.mark = ProviderFiles.mark(ctx, uri)       // outside the lock, see get()
         synchronized(this) {
             entries[sha] = e
-            store()
+            storeSoon()
         }
     }
 
@@ -164,7 +175,7 @@ class FileCache(ctx: Context) {
                 drop(sha, e)
                 return null
             }
-            e.used = System.currentTimeMillis()
+            e.used = Clock.timeOfDay()
             storeSoon()
             return FileRef(Uri.parse(e.uri), e.name, e.mime, e.size, sha)
         }
@@ -175,7 +186,7 @@ class FileCache(ctx: Context) {
         if (entries[sha] !== e) return
         entries.remove(sha)
         dropped.add(Pair(sha, e.uri))
-        store()
+        storeSoon()
     }
 
     /** One file is hashed at a time, and the eight streams of a transfer that ask together hash it once. */
@@ -206,7 +217,7 @@ class FileCache(ctx: Context) {
             }
             synchronized(this) {
                 e.mark = mark
-                store()
+                storeSoon()
             }
             return f
         }
@@ -267,7 +278,7 @@ class FileCache(ctx: Context) {
             }
         }
         if (leaving.isNotEmpty()) {
-            store()
+            storeSoon()
             Logger.i("prune: removed " + leaving.size + " old file(s) from ClipSync folders")
         }
         prunePartials(keepHours, keep)
@@ -277,7 +288,7 @@ class FileCache(ctx: Context) {
     private fun takeExpired(keepHours: Int, keepMaxBytes: Long, keep: Set<String>): List<Entry> {
         val rows = entries.entries.map { Pair(it.key, it.value) }.sortedBy { it.second.used }      // LRU first
         var total = rows.sumOf { it.second.size }
-        val now = System.currentTimeMillis()
+        val now = Clock.timeOfDay()
         val out = ArrayList<Entry>()
         for ((sha, e) in rows) {
             if (sha in keep) continue
@@ -297,7 +308,7 @@ class FileCache(ctx: Context) {
         if (keepHours <= 0) return
         val dir = File(ctx.filesDir, "partial")
         val maps = dir.listFiles() ?: return
-        val cutoff = System.currentTimeMillis() - keepHours * 3600_000L
+        val cutoff = Clock.timeOfDay() - keepHours * 3600_000L
         for (m in maps) {
             if (m.lastModified() > cutoff) continue
             // The map is named for the hash it belongs to, which is the only handle this class has

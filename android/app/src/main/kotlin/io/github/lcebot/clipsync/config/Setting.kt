@@ -55,6 +55,7 @@ internal class Setting<T : Any> private constructor(
         val MAX_BYTES = Setting("max_bytes", "1048576", INT)
         val MAX_FILE_BYTES = Setting("max_file_bytes", "10485760", LONG)
         val MAX_FILE_BYTES_LOCAL = Setting("max_file_bytes_local", "104857600", LONG)
+        val MAX_FILES = Setting("max_files", "10", INT)
         val FILES_DIR = Setting("files_dir", "/storage/emulated/0/Download/ClipSync", TEXT)
         val KEEP_HOURS = Setting("keep_hours", "2", INT)
         val KEEP_MAX_MB = Setting("keep_max_mb", "256", INT)
@@ -62,7 +63,7 @@ internal class Setting<T : Any> private constructor(
         val ALL: List<Setting<*>> = listOf(
             PEERS, DIRECT, DISCOVERY, PORT, PSK, PSK_ROTATE, RELAY_OPT_OUT, PSK_SINCE, PSK_NEXT,
             PSK_RETIRE, PSK_AGREED, PSK_OLD, MDNS_TIMEOUT_MS, THREADS, MAX_BYTES, MAX_FILE_BYTES,
-            MAX_FILE_BYTES_LOCAL, FILES_DIR, KEEP_HOURS, KEEP_MAX_MB,
+            MAX_FILE_BYTES_LOCAL, MAX_FILES, FILES_DIR, KEEP_HOURS, KEEP_MAX_MB,
         )
     }
 }

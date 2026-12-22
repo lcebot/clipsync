@@ -2,7 +2,7 @@ package io.github.lcebot.clipsync.network
 
 import android.content.Context
 import android.net.Network
-import android.os.SystemClock
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.security.Crypto
 import io.github.lcebot.clipsync.security.Node
@@ -245,7 +245,7 @@ class SecureChannel : AutoCloseable {
         this.me = me
         this.inbound = keying !is Keying.Dial
         this.network = net
-        this.handshakeDeadline = SystemClock.elapsedRealtime() + HANDSHAKE_TIMEOUT_MS
+        this.handshakeDeadline = Clock.sinceBoot() + HANDSHAKE_TIMEOUT_MS
         socket = route.socket
         via = route.via
         remote = socket.remoteSocketAddress as InetSocketAddress
@@ -328,7 +328,7 @@ class SecureChannel : AutoCloseable {
     private fun readByDeadline(buf: ByteArray) {
         var off = 0
         while (off < buf.size) {
-            val left = handshakeDeadline - SystemClock.elapsedRealtime()
+            val left = handshakeDeadline - Clock.sinceBoot()
             if (left <= 0) throw SocketTimeoutException("handshake did not finish in " + HANDSHAKE_TIMEOUT_MS / 1000 + "s")
             socket.setSoTimeout(left.toInt())
             val n = `in`.read(buf, off, buf.size - off)

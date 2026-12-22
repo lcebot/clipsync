@@ -120,6 +120,7 @@ class SettingsState {
     val textKb = TextFieldState()
     val fileMb = TextFieldState()
     val fileMbLocal = TextFieldState()
+    val files = TextFieldState()
     val path = TextFieldState()
     val keepHours = TextFieldState()
     val keepMb = TextFieldState()
@@ -193,6 +194,7 @@ class SettingsState {
         textKb.setTextAndPlaceCursorAtEnd(v.textKb)
         fileMb.setTextAndPlaceCursorAtEnd(v.fileMb)
         fileMbLocal.setTextAndPlaceCursorAtEnd(v.fileMbLocal)
+        files.setTextAndPlaceCursorAtEnd(v.files)
         path.setTextAndPlaceCursorAtEnd(v.path)
         keepHours.setTextAndPlaceCursorAtEnd(v.keepHours)
         keepMb.setTextAndPlaceCursorAtEnd(v.keepMb)
@@ -225,6 +227,7 @@ class SettingsState {
         textKb = textKb.text.toString(),
         fileMb = fileMb.text.toString(),
         fileMbLocal = fileMbLocal.text.toString(),
+        files = files.text.toString(),
         path = path.text.toString(),
         keepHours = keepHours.text.toString(),
         keepMb = keepMb.text.toString(),

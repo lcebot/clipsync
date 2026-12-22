@@ -4,10 +4,10 @@ ClipSync - the current clip: what becomes it, and whom it is sent to.
 import dataclasses
 import json
 import logging
-import time
 
 from clipsync.clipboard.clip import Clip, Item
 from clipsync.clipboard.local import LocalClipboard
+from clipsync.config.schedule import now_ms
 from clipsync.config.settings import frame_limit
 from clipsync.files.offer import Offer, local_ts
 from clipsync.network.channel import FRAME_OVERHEAD, T_CLIP, T_OFFER
@@ -64,7 +64,7 @@ class CurrentClip:
         else:
             # Every member of a group at once, under one seq: the receiver fetches them in order
             # itself, so the offers only have to tell it what the group holds.
-            seq = seq or int(time.time() * 1000)
+            seq = seq or now_ms()
             author = clip.author if forwarded else device()
             offers = [Offer(m.sha256, m.name, m.mime, m.size, seq, clip.ts, author, covered, forwarded,
                             item.limit_waived) for m in item.files()]
@@ -85,11 +85,14 @@ class CurrentClip:
                 c.send(T_CLIP, frame)
                 if forwarded:
                     log.info('forwarded clip to %s', c.name)
-            elif item.size > c.limit and not item.limit_waived and self.links.relay_route(c, item.size) is None:
-                log.info('not offering %s to %s: %d bytes > %d (%s link), and no relay can take it',
-                         item.name, c.name, item.size, c.limit, 'lan' if c.lan else 'internet')
+            elif not item.amount.fits(c.limit, item.limit_waived) and (
+                    item.limit_waived or self.links.relay_route(c, item.amount) is None):
+                # With the limits lifted a relay takes no more than this link does.
+                log.info('not offering %s to %s: %s, over its limit of %s (%s link), and no relay can take it',
+                         item.name, c.name, item.amount, c.limit, 'lan' if c.lan else 'internet')
             else:
                 for o in offers:
+                    c.unanswered.add(o.sha)
                     c.send_json(T_OFFER, o.frame())
                 log.info('offered %s to %s%s', item if item.kind == 'files' else item.name, c.name,
                          ' (forwarded)' if forwarded else '')

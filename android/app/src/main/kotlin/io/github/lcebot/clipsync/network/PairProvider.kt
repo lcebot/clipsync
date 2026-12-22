@@ -1,7 +1,7 @@
 package io.github.lcebot.clipsync.network
 
 import android.content.Context
-import android.os.SystemClock
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Hex
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
@@ -113,7 +113,7 @@ class PairProvider(ctx: Context, currentKey: () -> String, port: Int, listener: 
     val code: String
 
     /**
-     * When the window will close, by [SystemClock.elapsedRealtime], which the countdown reads as well.
+     * When the window will close, by [Clock.sinceBoot], which the countdown reads as well.
      * That clock does not follow a change of the time of day, so the window lasts as long as it says.
      *
      * Published rather than recomputed by the UI, because the two would not agree: binding a socket
@@ -170,7 +170,7 @@ class PairProvider(ctx: Context, currentKey: () -> String, port: Int, listener: 
 
         // Stamped here, immediately before the accept loop starts counting: everything above this
         // line has already spent some of the window.
-        closesAt = SystemClock.elapsedRealtime() + Pairing.WINDOW_MS
+        closesAt = Clock.sinceBoot() + Pairing.WINDOW_MS
         val t = Thread({ run() }, "clipsync-pair-provider")
         t.isDaemon = true
         t.start()
@@ -191,7 +191,7 @@ class PairProvider(ctx: Context, currentKey: () -> String, port: Int, listener: 
                 // moment, so a probe just before the deadline would extend the window past what the
                 // countdown on screen shows. Recomputing here keeps the advertised lifetime the real
                 // one.
-                val left = closesAt - SystemClock.elapsedRealtime()
+                val left = closesAt - Clock.sinceBoot()
                 if (left <= 0) break
                 socket.soTimeout = Math.min(left, Int.MAX_VALUE.toLong()).toInt()
                 val s: Socket = try {
@@ -276,7 +276,7 @@ class PairProvider(ctx: Context, currentKey: () -> String, port: Int, listener: 
             }
             // The Answer row: a yes counts only while the window is still open, so the window's
             // deadline and close() are checked again after the person answered.
-            if (closed || SystemClock.elapsedRealtime() >= closesAt) {
+            if (closed || Clock.sinceBoot() >= closesAt) {
                 Logger.i("pairing: the window closed before the answer for " + caller.label)
                 return Outcome.DECLINED
             }

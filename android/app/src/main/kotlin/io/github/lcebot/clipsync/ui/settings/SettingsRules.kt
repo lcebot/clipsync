@@ -1,6 +1,7 @@
 package io.github.lcebot.clipsync.ui.settings
 
 import androidx.compose.runtime.Immutable
+import io.github.lcebot.clipsync.base.Amount
 import io.github.lcebot.clipsync.config.ConfigChecks
 import io.github.lcebot.clipsync.config.ConfigFile
 import io.github.lcebot.clipsync.config.ConfigProblem
@@ -24,6 +25,7 @@ data class SettingsValues(
     val textKb: String,
     val fileMb: String,
     val fileMbLocal: String,
+    val files: String,
     val path: String,
     val keepHours: String,
     val keepMb: String,
@@ -54,6 +56,7 @@ data class Validation(
     val textKb: ConfigProblem? = null,
     val fileMb: ConfigProblem? = null,
     val fileMbLocal: ConfigProblem? = null,
+    val files: ConfigProblem? = null,
     val path: ConfigProblem? = null,
     val keepHours: ConfigProblem? = null,
     val keepMb: ConfigProblem? = null,
@@ -66,7 +69,7 @@ data class Validation(
 ) {
     val ok: Boolean
         get() = !noPath && port == null && psk == null && textKb == null && fileMb == null &&
-            fileMbLocal == null && path == null && keepHours == null && keepMb == null &&
+            fileMbLocal == null && files == null && path == null && keepHours == null && keepMb == null &&
             peers.all { it == null }
 }
 
@@ -91,6 +94,7 @@ object SettingsRules {
             textKb = (Setting.MAX_BYTES.of(p) / 1024).toString(),
             fileMb = (Setting.MAX_FILE_BYTES.of(p) / MIB).toString(),
             fileMbLocal = (Setting.MAX_FILE_BYTES_LOCAL.of(p) / MIB).toString(),
+            files = Setting.MAX_FILES.text(p),
             path = Setting.FILES_DIR.text(p),
             keepHours = unlimitedAsBlank(Setting.KEEP_HOURS.of(p)),
             keepMb = unlimitedAsBlank(Setting.KEEP_MAX_MB.of(p)),
@@ -122,6 +126,7 @@ object SettingsRules {
         p.setProperty(Setting.MAX_BYTES.key, scaled(v.textKb, 1024))
         p.setProperty(Setting.MAX_FILE_BYTES.key, scaled(v.fileMb, MIB))
         p.setProperty(Setting.MAX_FILE_BYTES_LOCAL.key, scaled(v.fileMbLocal, MIB))
+        p.setProperty(Setting.MAX_FILES.key, v.files)
         p.setProperty(Setting.FILES_DIR.key, v.path)
         p.setProperty(Setting.KEEP_HOURS.key, blankAsUnlimited(v.keepHours))
         p.setProperty(Setting.KEEP_MAX_MB.key, blankAsUnlimited(v.keepMb))
@@ -136,8 +141,9 @@ object SettingsRules {
             port = ConfigChecks.checkPort(v.port),
             psk = ConfigChecks.checkPsk(v.psk),
             textKb = ConfigChecks.checkRange(v.textKb, 1, 65_536, "KB"),
-            fileMb = ConfigChecks.checkRange(v.fileMb, 1, 4096, "MB"),
-            fileMbLocal = ConfigChecks.checkRange(v.fileMbLocal, 1, 4096, "MB") ?: lanBelowInternet(v),
+            fileMb = ConfigChecks.checkRange(v.fileMb, 1, MOST_MB, "MB"),
+            fileMbLocal = ConfigChecks.checkRange(v.fileMbLocal, 1, MOST_MB, "MB") ?: lanBelowInternet(v),
+            files = ConfigChecks.checkRange(v.files, 1, Amount.MOST.files.toLong(), ""),
             path = ConfigChecks.checkPath(v.path),
             keepHours = checkOptionalLimit(v.keepHours, 8760, "h"),
             keepMb = checkOptionalLimit(v.keepMb, 1024L * 1024L, "MB"),
@@ -148,7 +154,7 @@ object SettingsRules {
 
     /** The LAN limit under the internet one, once both are numbers in range. */
     private fun lanBelowInternet(v: SettingsValues): ConfigProblem? {
-        if (ConfigChecks.checkRange(v.fileMb, 1, 4096, "MB") != null) return null
+        if (ConfigChecks.checkRange(v.fileMb, 1, MOST_MB, "MB") != null) return null
         val internet = v.fileMb.trim().toLong()
         val lan = v.fileMbLocal.trim().toLong()
         return ConfigChecks.checkLanLimit(lan * MIB, internet * MIB)
@@ -167,6 +173,7 @@ object SettingsRules {
     fun indexOf(steps: IntArray, value: Int): Int = steps.indexOf(value).coerceAtLeast(0)
 
     private const val MIB = 1024L * 1024L
+    private val MOST_MB = Amount.MOST.bytes / MIB
 
     /** A count of units in bytes; anything that is not a number is passed through for the check to name. */
     private fun scaled(s: String, unit: Long): String =

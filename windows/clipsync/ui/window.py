@@ -89,8 +89,13 @@ class SettingsWindow:
         # <MouseWheel> event with much smaller deltas, several times a second, and "-delta // 120"
         # floors most of those to zero. Reading only the sign and moving one unit per event scrolls
         # correctly for both, and the touchpad's own event rate is what makes it feel continuous.
-        canvas.bind_all('<MouseWheel>',
-                        lambda e: canvas.yview_scroll(-1 if e.delta > 0 else 1, 'units'))
+
+        def wheel(e):
+            # bind_all is for the whole program, and the page is not to move under an open dialog.
+            if isinstance(e.widget, tk.Misc) and e.widget.winfo_toplevel() is master:
+                canvas.yview_scroll(-1 if e.delta > 0 else 1, 'units')
+
+        canvas.bind_all('<MouseWheel>', wheel)
 
         # The bar shows the outcome of the last action until something changes, and from then on
         # what Android's bar shows: that there are unapplied changes, with Revert and Apply beside

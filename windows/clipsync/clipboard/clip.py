@@ -5,6 +5,7 @@ import dataclasses
 import hashlib
 import os
 
+from clipsync.config.checks import Amount
 from clipsync.files.offer import guess_mime, sha256_file
 
 
@@ -31,7 +32,7 @@ class Item:
     kind 'files': a group of two or more files copied together, in `members` (each a 'file'),
     with `size` their total and `name` the first one's, for the log.
 
-    `limit_waived` is the originator lifting the size limits for this one clip, which Android's
+    `limit_waived` is the originator lifting the limits for this one clip, which Android's
     share sheet can ask for. It travels with the clip, so a device that connects later, or one a
     clip is forwarded to, is treated the same way.
 
@@ -66,6 +67,11 @@ class Item:
     def files(self) -> list:
         """The files this clip consists of: the members of a group, or the file itself."""
         return self.members if self.kind == 'files' else [self] if self.kind == 'file' else []
+
+    @property
+    def amount(self) -> Amount:
+        """What the limits are checked against."""
+        return Amount(self.size, len(self.files()))
 
     @staticmethod
     def from_path(path: str, mime=None, sha=None, digest_of=None):

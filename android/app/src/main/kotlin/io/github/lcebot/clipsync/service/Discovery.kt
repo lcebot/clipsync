@@ -4,8 +4,8 @@ package io.github.lcebot.clipsync.service
 
 import android.content.Context
 import android.net.Network
-import android.os.SystemClock
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.ConfigChecks
 import io.github.lcebot.clipsync.network.DeviceState
@@ -245,12 +245,12 @@ internal class Discovery(
                 // A listed address that was this device on the last network may be another on this one.
                 if (!device.usesLocalNetwork(ctx)) syncDialers()
             }
-            val until = SystemClock.elapsedRealtime() + REBROWSE_MS
+            val until = Clock.sinceBoot() + REBROWSE_MS
             synchronized(browseLock) {
                 // Not entered at all when a browse was asked for while the last one ran: that one looked
                 // at the network as it was before.
                 while (browseAsked == asked) {
-                    val left = until - SystemClock.elapsedRealtime()
+                    val left = until - Clock.sinceBoot()
                     if (left <= 0) break
                     try { (browseLock as Object).wait(left) } catch (e: InterruptedException) { return }
                 }

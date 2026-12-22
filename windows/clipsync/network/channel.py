@@ -218,8 +218,9 @@ T_PAIR_ASK, T_PAIR_KEY = 15, 16
 # **Receivers coordinate; the sender does not.**  The sender states who it offered to, and each
 # receiver computes `(OFFER.to ∩ my LAN peers) ∪ {me} ∪ {origin, if on my LAN}` and takes the
 # highest-priority member: itself or the origin means WANT as usual, anyone else means RELAY_ASK
-# {sha256, size, from, limit_waived} to that one node and wait.  No topology protocol, no election messages: the
-# priority order is total, so every node derives the same answer from the same inputs.
+# {sha256, size, files, from, limit_waived} to that one node and wait, with the total and the number of files
+# of the whole group for one of its files.  No topology protocol, no election messages: the priority order is
+# total, so every node derives the same answer from the same inputs.
 #
 # RELAY_OK accepts; RELAY_NO declines with a reason that says whether to come back: `busy`
 # (retryable, because the relay is itself waiting for this file, which caps the depth at one hop by
@@ -245,7 +246,7 @@ T_PAIR_ASK, T_PAIR_KEY = 15, 16
 # waiter's walk on like any other failure, while `aborted` says the source called the file off,
 # and ends the wait with no fallback, because the origin would only serve a superseded file.
 T_RELAY_ASK, T_RELAY_OK, T_RELAY_NO = 17, 18, 19
-# Peer roster exchange: {peers: [{device, name, type, persistent, battery, lan, limit}]}, sent
+# Peer roster exchange: {peers: [{device, name, type, persistent, battery, lan, limit, limit_files}]}, sent
 # after HELLO and again whenever a direct peer connects, disconnects or changes a relay-relevant
 # property.
 #
@@ -307,10 +308,10 @@ _PAIR_PROLOGUE = b'clipsync pair'
 # class of bug at the moment it is introduced rather than the week a file will not transfer.
 _HELLO_SENT = frozenset({'v', 'device', 'name', 'type', 'persistent', 'battery',
                          'clip_ts', 'clip_sha', 'lan', 'port', 'data_out', 'clock', 'max_text', 'max_file',
-                         'max_file_local'})
+                         'max_file_local', 'max_files'})
 _HELLO_READ = frozenset({'v', 'device', 'name', 'type', 'persistent', 'battery',
                          'port', 'data_out', 'lan', 'role', 'clip_ts', 'clip_sha', 'sha256',
-                         'clock', 'max_text', 'max_file', 'max_file_local'})
+                         'clock', 'max_text', 'max_file', 'max_file_local', 'max_files'})
 # Genuinely optional: a field whose absence is a legitimate state rather than an omission.
 _HELLO_OPTIONAL = frozenset({'role', 'sha256', 'clip_sha', 'lan'})
 

@@ -151,7 +151,7 @@ class ShareActivity : ComponentActivity() {
 
 /** Nothing more will happen: the copy ended one way or another, or there is none. */
 internal fun ShareJob.Ui?.done(): Boolean = when (this) {
-    null, is ShareJob.Ui.Copied, is ShareJob.Ui.Local, is ShareJob.Ui.Unreadable -> true
+    null, is ShareJob.Ui.Copied, is ShareJob.Ui.Local, is ShareJob.Ui.Unreadable, is ShareJob.Ui.TooMuch -> true
     is ShareJob.Ui.Copying -> stopped
     is ShareJob.Ui.Reading, is ShareJob.Ui.OverLimit, is ShareJob.Ui.SomeOver -> false
 }

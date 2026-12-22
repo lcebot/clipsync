@@ -1,6 +1,7 @@
 package io.github.lcebot.clipsync.sync
 
 import android.content.Context
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.FileRef
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
@@ -157,7 +158,7 @@ internal class Serving internal constructor(
         for (r in Ranges.of(msg.optJSONArray("ranges"), n)) {
             for (i in r[0] until r[1]) {
                 // Wait for the chunk to become available (written by the origin's push threads).
-                val deadline = System.nanoTime() + RELAY_CHUNK_WAIT_MS * 1_000_000L
+                val deadline = Clock.sinceBoot() + RELAY_CHUNK_WAIT_MS
                 var timedOut = false
                 var calledOffHere = false
                 // Decided under the monitor, which also guards the received-chunk set: that set is
@@ -172,7 +173,7 @@ internal class Serving internal constructor(
                             break
                         }
                         if (p.complete()) break // all chunks in, switch to normal read
-                        val remain = (deadline - System.nanoTime()) / 1_000_000
+                        val remain = deadline - Clock.sinceBoot()
                         if (remain <= 0) {
                             timedOut = true
                             break

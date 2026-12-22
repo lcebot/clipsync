@@ -1,6 +1,6 @@
 package io.github.lcebot.clipsync.network
 
-import android.os.SystemClock
+import io.github.lcebot.clipsync.base.Clock
 
 /**
  * When something last moved between this device and its peers. One for the device, shared by all its
@@ -15,9 +15,9 @@ internal class ActivityClock {
     private var at = 0L
 
     fun touch() {
-        at = SystemClock.elapsedRealtime()
+        at = Clock.sinceBoot()
     }
 
     /** How long nothing has moved. */
-    fun quietFor(): Long = SystemClock.elapsedRealtime() - at
+    fun quietFor(): Long = Clock.sinceBoot() - at
 }

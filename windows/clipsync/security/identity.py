@@ -26,10 +26,10 @@ import logging
 import os
 import socket
 import threading
-import time
 
 from clipsync.config import paths
 from clipsync.config.private_file import write_private
+from clipsync.config.schedule import now_ms
 from clipsync.security.machine import machine_id
 from clipsync.security.noise import fingerprint, public_key
 
@@ -162,11 +162,12 @@ def declaration(cfg) -> dict:
         'battery': 'mains',
         'data_out': True,
         'port': cfg.port,
-        'clock': int(time.time() * 1000),
-        # The limits this node keeps. Each end of a link takes the smaller of the two file limits for
+        'clock': now_ms(),
+        # The limits this node keeps. Each end of a link takes the smaller of the two limits on files for
         # it, and a sender keeps a text to itself that is over the receiver's, so nothing is sent
         # that the receiver would only refuse.
         'max_file': cfg.max_file_bytes,
         'max_file_local': cfg.max_file_bytes_local,
+        'max_files': cfg.max_files,
         'max_text': cfg.max_bytes,
     }

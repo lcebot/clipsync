@@ -63,21 +63,15 @@ class RelayWait:
     off, and a walk under way on another thread stops at the next step once it has.
     """
     __slots__ = ('sha', 'offer', 'origin', 'source', 'candidates', 'next_idx',
-                 'ask_time', 'timeout', 'failed', 'retried', 'size', 'waived', 'direct', 'fetching')
+                 'ask_time', 'timeout', 'failed', 'retried', 'fetching')
 
-    def __init__(self, offer: Offer, origin, candidates: list, size: int, waived: bool, direct: bool):
+    def __init__(self, offer: Offer, origin, candidates: list):
         self.sha = offer.sha
         self.offer = offer             # the newest one, see RelayWaits.renew
         self.origin = origin           # LinkConnection of the originator
         self.source = offer.author     # whom a relay fetches from, which is what `candidates` is for
         self.candidates = candidates   # their devices, best first
-        # What the candidates were chosen for: the size the limits are checked against (a group's
-        # total for one of its files), whether the originator lifted the limits, and whether this
-        # node may fall back to fetching from the origin itself once the walk runs out.
-        self.size = size
-        self.waived = waived
         self.fetching = False          # the current relay has offered it and it is on its way
-        self.direct = direct
         self.next_idx = 0
         self.ask_time = 0.0            # monotonic time the current step of the walk started
         self.timeout = _RELAY_ASK_TIMEOUT_S   # how long that step may take
@@ -136,16 +130,16 @@ class RelayWaits:
                     rw.offer = offer
         return rw is not None
 
-    def candidates(self, offer_from: str, origin_ch: LinkConnection, recipients: set,
-                   size: int, waived: bool) -> list:
+    def candidates(self, offer: Offer, origin_ch: LinkConnection) -> list:
         """Compute the candidate list for relay election, sorted by priority (best first).
 
         Only nodes that can carry the file are in it: this node and the origin when our own link to
-        the origin takes `size`, and a LAN peer when its link to the origin, as its roster reports
+        the origin takes it, and a LAN peer when its link to the origin, as its roster reports
         it, and its link to us both do. A peer whose roster names no link to the origin cannot fetch
-        from it, so it is no candidate at all. With the limits lifted, every one of them can.
+        from it, so it is no candidate at all. With the limits lifted every one of them can, up to MOST.
         """
-        direct = waived or size <= origin_ch.limit
+        amount, waived = offer.amount, offer.limit_waived
+        direct = amount.fits(origin_ch.limit, waived)
         cands = []
         # Me. A PC is type pc, so it wins this order against anything else on the LAN,
         # which is the intended outcome: in a normal household the relay resolves to the PC every
@@ -160,16 +154,16 @@ class RelayWaits:
             cands.append((device(), _priority_key(not self.cfg.relay_opt_out, 'pc')))
         # Origin, if on LAN.
         if origin_ch.lan and direct:
-            cands.append((offer_from, _priority_key(origin_ch.persistent, origin_ch.node_type)))
+            cands.append((offer.author, _priority_key(origin_ch.persistent, origin_ch.node_type)))
         # LAN peers that are in the recipient list.
         with self.lock:
             peers = [(pid, ch) for pid, ch in self.links.by_peer.items()
-                     if pid != offer_from and ch.lan and pid in recipients]
+                     if pid != offer.author and ch.lan and pid in offer.to]
         for pid, ch in peers:
-            leg = self.links.leg(pid, offer_from)
+            leg = self.links.leg(pid, offer.author)
             if leg is None:
                 continue
-            if waived or size <= min(ch.limit, leg):
+            if amount.fits(ch.limit.both(leg), waived):
                 cands.append((pid, _priority_key(ch.persistent, ch.node_type)))
         cands.sort(key=lambda x: (x[1], x[0]))
         return [c[0] for c in cands]
@@ -204,11 +198,12 @@ class RelayWaits:
 
     @staticmethod
     def _relay_ask(rw: RelayWait) -> dict:
-        """A RELAY_ASK: the file, the size the limits are checked against, the originator the relay
-        has to fetch it from, and whether the originator lifted the limits, which the relay then
+        """A RELAY_ASK: the file, what the limits are checked against, the originator the relay has to
+        fetch it from, and whether the originator lifted the limits, which the relay then
         lifts for this file too."""
-        ask = {'sha256': rw.sha, 'size': rw.size, 'from': rw.source}
-        if rw.waived:
+        amount = rw.offer.amount
+        ask = {'sha256': rw.sha, 'size': amount.size, 'files': amount.count, 'from': rw.source}
+        if rw.offer.limit_waived:
             ask['limit_waived'] = True
         return ask
 
@@ -240,7 +235,7 @@ class RelayWaits:
         """Send RELAY_ASK to the current candidate, whose clock runs already. A link that dies before the
         question is out moves the walk on at once.
 
-        `size` lets the candidate refuse immediately when the file is over its own limit, rather than
+        `size` and `files` let the candidate refuse immediately when they are over its own limit, rather than
         leaving the walk to its timeout at every step."""
 
         def unasked():
@@ -279,9 +274,9 @@ class RelayWaits:
         if not self.links.is_live(rw.origin):
             return
         try:
-            if not rw.direct:
+            if not rw.offer.amount.fits(rw.origin.limit, rw.offer.limit_waived):
                 # Over our own link's limit: no relay took it, and we may not fetch it ourselves.
-                self.files.skip_over_limit(rw.origin, rw.offer, rw.size)
+                self.files.skip_over_limit(rw.origin, rw.offer)
                 return
             self.files.want(rw.offer, rw.origin)
             log.info('relay: fell back to origin for %s', rw.sha[:12])

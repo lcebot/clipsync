@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.FileRef
 import io.github.lcebot.clipsync.base.Hex
 import io.github.lcebot.clipsync.base.Logger
@@ -137,7 +138,7 @@ internal object SharedFiles {
     /** Start copying a share. Close it once [ClipboardBridge.shared] holds its files. */
     fun begin(ctx: Context): Import {
         synchronized(importing) {
-            var n = System.currentTimeMillis()
+            var n = Clock.timeOfDay()
             // Past every share there is, so the newest has the largest number even after the clock
             // was set back.
             for (d in root(ctx).list().orEmpty()) shareOf(d)?.let { n = Math.max(n, it + 1) }

@@ -7,7 +7,7 @@ import time
 
 from clipsync.config import paths
 from clipsync.config.checks import check_psk
-from clipsync.config.schedule import EXTEND_MS, Schedule, random_psk_hex, short_key
+from clipsync.config.schedule import EXTEND_MS, Schedule, now_ms, random_psk_hex, short_key
 from clipsync.config.settings import Cfg, KeyReplaced, save_schedule
 from clipsync.network.channel import T_KEYS
 from clipsync.network.link import LinkConnection
@@ -106,8 +106,7 @@ class KeyRotation:
             # to suppress a *repeat*, and a repeat is a frame identical to the last one. `since`
             # moves on its own when a schedule is adopted from a peer that started the key earlier
             # than we thought, and a peer that never hears the corrected value keeps a key age that
-            # is wrong in the direction that delays rotation. KeyRotation.announceKeys compares the
-            # whole schedule for the same reason.
+            # is wrong in the direction that delays rotation.
             what = (self.schedule.psk, self.schedule.since, self.schedule.next)
             if what == self.last_announced and now - self.last_announce < _ANNOUNCE_MIN_INTERVAL:
                 return
@@ -135,7 +134,7 @@ class KeyRotation:
             return
         with self.lock:
             before = self.schedule
-            now = int(time.time() * 1000)
+            now = now_ms()
             # Which key this connection authenticated with decides whether the peer may hand us a key
             # we have never seen. A peer on a retired ring key is one we still talk to, because it is
             # on that key's trust list; the ring is what lets a device that was switched off for most
@@ -146,15 +145,7 @@ class KeyRotation:
             if not trusted and before.would_adopt(their_psk):
                 log.warning('keys: %s authenticated with a retired key; not adopting its psk', ch.name)
             after = before.reconcile(their_psk, their_next, now, trusted)
-            # Compared field by field rather than with `!=`: Schedule equality deliberately ignores
-            # `agreed_at`, and the first agreement (0 to non-zero, which moves phase() from stranded to
-            # due) is a real change that must reach the file. Everything else about `agreed_at` is
-            # noise that must not be treated as a change, or the two ends would keep re-announcing to
-            # each other indefinitely.
-            changed = (after.psk != before.psk or after.next != before.next or after.old != before.old
-                       or after.since != before.since or after.retire_at != before.retire_at
-                       or (before.agreed_at == 0 and after.agreed_at != 0))
-            changed = changed and self.persist(after)
+            changed = after != before and self.persist(after)
         if changed:
             log.info('key schedule reconciled with %s: psk=%s%s', ch.name,
                      short_key(after.psk),
@@ -169,7 +160,7 @@ class KeyRotation:
             s = self.schedule
             if not s.psk:
                 return
-            now = int(time.time() * 1000)
+            now = now_ms()
             phase = s.phase(now)
             nxt = None
             if phase == 'pre_retired':

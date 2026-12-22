@@ -4,6 +4,7 @@ package io.github.lcebot.clipsync.ui.main
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.union
@@ -62,6 +64,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lcebot.clipsync.R
@@ -75,6 +78,7 @@ import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.rememberKeyboardAway
 import io.github.lcebot.clipsync.ui.common.showLatest
 import io.github.lcebot.clipsync.ui.log.LogPage
+import io.github.lcebot.clipsync.ui.log.TOOLBAR_CLEARANCE
 import io.github.lcebot.clipsync.ui.settings.ProblemFinder
 import io.github.lcebot.clipsync.ui.settings.SettingsPage
 import io.github.lcebot.clipsync.ui.status.StatusChip
@@ -263,8 +267,14 @@ fun MainScreen(
                         )
                     }
                 }
-                // Over the pages rather than the bar, so a message never covers Revert or Apply.
-                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+                // Over the pages rather than the bar, so a message never covers Revert or Apply, and above
+                // the Log's toolbar, to which it moves along when the page changes under it.
+                val raised by animateDpAsState(
+                    targetValue = if (tab == Tab.LOG) TOOLBAR_CLEARANCE else 0.dp,
+                    animationSpec = motion.defaultSpatialSpec(),
+                    label = "snackbar",
+                )
+                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -raised.roundToPx()) })
             }
             ApplyBar(
                 visible = tab == Tab.SETTINGS && dirty,

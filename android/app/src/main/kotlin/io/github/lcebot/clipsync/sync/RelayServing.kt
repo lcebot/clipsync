@@ -1,6 +1,7 @@
 package io.github.lcebot.clipsync.sync
 
 import android.content.Context
+import io.github.lcebot.clipsync.base.Amount
 import io.github.lcebot.clipsync.base.FileRef
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
@@ -96,7 +97,8 @@ internal class RelayServing internal constructor(
         val sha: String = msg.optString("sha256")
         val lifted = msg.optBoolean("limit_waived", false)
         val c = l.connection()
-        val no = refusal(l, sha, msg.optString("from", ""), msg.optLong("size", -1), lifted)
+        val amount = Amount(msg.optLong("size", -1), msg.optInt("files", 1))
+        val no = refusal(l, sha, msg.optString("from", ""), amount, lifted)
         if (no != null) {
             c.sendJson(Wire.T_RELAY_NO, Frames.shaMsg(sha).put("reason", no.reason))
             Logger.i("relay: declined " + Frames.shortSha(sha) + " from " + Node.shortId(l.peerDevice()) + " (" + no.why + ")")
@@ -126,22 +128,22 @@ internal class RelayServing internal constructor(
     }
 
     /**
-     * Why this device does not relay `sha`, which `size` bytes have to be fetched from the peer
-     * `origin` for the one at `l`, or null when it does. `lifted` is the originator lifting the size
-     * limits, which lifts them here too.
+     * Why this device does not relay `sha`, of a clip of `amount`, from the peer `origin` to the one at
+     * `l`, or null when it does. `lifted` is the originator lifting the limits, which lifts them here
+     * too.
      *
      * "refused" is final, and the asker's walk moves on at once: nothing about waiting and asking again
      * changes a switch or a size. "busy" is worth asking again, for a node that is itself waiting for the
      * file, which declines so that the depth is capped at one hop.
      */
-    private fun refusal(l: Link, sha: String, origin: String, size: Long, lifted: Boolean): Refusal? {
+    private fun refusal(l: Link, sha: String, origin: String, amount: Amount, lifted: Boolean): Refusal? {
         val cfg = device.config()
         if (cfg.relayOptOut) return Refusal("refused", "opted out")
         if ("low" == Node.battery(ctx)) return Refusal("refused", "low battery")
         val from = peers.linkTo(origin)
         if (from == null || !from.isOpen()) return Refusal("refused", "no link to its origin")
-        val cap = Math.min(l.connection().fileLimit(cfg), from.connection().fileLimit(cfg))
-        if (size > cap && !lifted) return Refusal("refused", "$size bytes is over $cap on the links it needs")
+        val cap = l.connection().fileLimit(cfg).and(from.connection().fileLimit(cfg))
+        if (!amount.fits(cap, lifted)) return Refusal("refused", "$amount is over $cap on the links it needs")
         if (waits.isWaiting(sha)) return Refusal("busy", "busy, also waiting")
         return null
     }
@@ -231,7 +233,10 @@ internal class RelayServing internal constructor(
         }
     }
 
-    /** [l] stopped waiting for [sha]: it gets no OFFER and no RELAY_NO from here. */
+    /**
+     * [l] stopped waiting for [sha]: it gets no OFFER and no RELAY_NO from here. The last waiter leaves and
+     * takes the set with it in one step, or a waiter that [onRelayAsk] adds meanwhile would go with them.
+     */
     internal fun dropWaiter(sha: String, l: Link) {
         accepted.computeIfPresent(sha) { _, w -> w.remove(l); if (w.isEmpty()) null else w }
         if (!accepted.containsKey(sha)) waivedShas.remove(sha)
@@ -245,10 +250,6 @@ internal class RelayServing internal constructor(
      * process, and a device whose screen goes off would keep its links up longer than it has to.
      */
     internal fun onLinkGone(l: Link) {
-        accepted.entries.removeIf { e ->
-            e.value.remove(l)
-            e.value.isEmpty()
-        }
-        waivedShas.retainAll(accepted.keys)
+        for (sha in accepted.keys) dropWaiter(sha, l)
     }
 }

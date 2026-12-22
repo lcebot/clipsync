@@ -35,10 +35,24 @@ import java.util.Properties
  * process.
  */
 object PairJoiner {
-    /** What was found on the LAN, and what the user picks between. */
+    /** What was found on the LAN, and what the user picks between, any [otherVersion] last. */
     fun find(ctx: Context, timeoutMs: Long): List<Mdns.Instance> {
-        return Mdns.discover(ctx, network(ctx), Pairing.SERVICE_TYPE, timeoutMs)
+        return Mdns.discover(ctx, network(ctx), Pairing.SERVICE_TYPE, timeoutMs).sortedBy { otherVersion(it) != null }
     }
+
+    /**
+     * The protocol version `provider` advertises when it is not this one's, else null: pairing with it
+     * cannot work.
+     *
+     * Asked before anyone picks the device, because the cost of getting this wrong is paid by a person.
+     * On an ordinary link a mismatch wastes one connection nobody is watching; here it wastes copying
+     * nine digits across the room, typing them, and waiting a second for the key to derive, only to be
+     * told "wrong code, or the window has closed" when the code was right. A missing `v` is no mismatch,
+     * since a flaky resolver can cut a record short; the handshake stays the authority either way.
+     * Mirrors clipsync.network.pairing.find().
+     */
+    fun otherVersion(provider: Mdns.Instance): String? =
+        provider.attrs[Pairing.TXT_VERSION]?.takeIf { it.isNotEmpty() && it != Wire.PROTOCOL_VERSION.toString() }
 
     private fun network(ctx: Context): Network? {
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
@@ -79,18 +93,7 @@ object PairJoiner {
      * @throws IOException if the advertisement is unusable, nothing answers, or the code is wrong
      */
     fun join(ctx: Context, provider: Mdns.Instance, code: String, checking: (() -> Unit)?): Result {
-        // Version first, because the cost of getting this wrong is paid by a person. On an ordinary
-        // link a mismatch wastes one connection nobody is watching; here it wastes copying nine
-        // digits across the room, typing them, and waiting a second for the key to derive, only to be
-        // told "wrong code, or the window has closed" when the code was right. A missing `v` is not
-        // a mismatch (an older provider may not send one) and is allowed through; the handshake
-        // stays the authority either way. Mirrors clipsync.network.pairing.find().
-        val theirV = provider.attrs[Pairing.TXT_VERSION]
-        if (theirV != null && !theirV.isEmpty() &&
-            theirV != Wire.PROTOCOL_VERSION.toString()
-        ) {
-            throw PairFailure.OtherVersion(theirV)
-        }
+        otherVersion(provider)?.let { throw PairFailure.OtherVersion(it) }
         val salt = Hex.decode(provider.attrs[Pairing.TXT_SALT])
             // Either not one of ours or a truncated record. Refusing beats guessing a salt: a wrong
             // one produces the same handshake failure as a wrong code and would be blamed on the user.

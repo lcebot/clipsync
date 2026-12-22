@@ -1,5 +1,7 @@
 package io.github.lcebot.clipsync.sync
 
+import io.github.lcebot.clipsync.base.Amount
+
 /**
  * One device that could fetch a file from its originator, for itself or for the LAN.
  *
@@ -28,22 +30,22 @@ internal object RelayElection {
      * A LAN peer of the fetching device that also has a link to the originator. [limit] is the smallest
      * file limit along the two.
      */
-    class Way(val by: RelayCandidate, val limit: Long)
+    class Way(val by: RelayCandidate, val limit: Amount)
 
     /**
-     * Every device that can carry a file of `size` to `fetcher`, best first; empty when it is over every
-     * link that could.
+     * Every device that can carry a file of a clip of `amount` to `fetcher`, best first; empty when it is
+     * over every link that could.
      *
      * The fetching device is in it when its own link to the originator takes the file, and so is the
      * originator when the two are on one LAN, where nothing is saved by a relay. With the limits lifted
-     * every link takes it.
+     * every link takes it, up to [Amount.MOST].
      *
      * @param direct the file limit of the link between `fetcher` and `origin`
      */
-    fun order(fetcher: RelayCandidate, origin: RelayCandidate, sameLan: Boolean, direct: Long, ways: List<Way>,
-              size: Long, waived: Boolean): List<RelayCandidate> {
-        val able = ways.filter { waived || size <= it.limit }.mapTo(ArrayList()) { it.by }
-        if (waived || size <= direct) {
+    fun order(fetcher: RelayCandidate, origin: RelayCandidate, sameLan: Boolean, direct: Amount, ways: List<Way>,
+              amount: Amount, waived: Boolean): List<RelayCandidate> {
+        val able = ways.filter { amount.fits(it.limit, waived) }.mapTo(ArrayList()) { it.by }
+        if (amount.fits(direct, waived)) {
             able.add(fetcher)
             if (sameLan) able.add(origin)
         }

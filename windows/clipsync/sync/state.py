@@ -6,6 +6,7 @@ import time
 
 from clipsync.clipboard.clip import Clip, Item
 from clipsync.clipboard.local import LocalClipboard
+from clipsync.config.schedule import now_ms
 from clipsync.config.settings import Cfg
 from clipsync.files.cache import FileCache
 from clipsync.network.channel import PROTOCOL_VERSION
@@ -78,7 +79,7 @@ class SyncState:
                 return
         sha = item.sha256                    # before the lock, because a large file takes its time
         now = time.monotonic()
-        clip = Clip(item, int(time.time() * 1000), device())
+        clip = Clip(item, now_ms(), device())
         with self.links.lock:
             previous = self.current.clip
             if previous is not None and sha == previous.sha and now - self.last_copy_at < REPEAT_COPY_WINDOW_S:

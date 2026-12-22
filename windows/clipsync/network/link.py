@@ -8,6 +8,8 @@ import logging
 import threading
 import time
 
+from clipsync.config.checks import Amount
+from clipsync.config.schedule import now_ms
 from clipsync.config.settings import Cfg
 from clipsync.network.channel import T_BYE, T_PING, SecureChannel
 
@@ -19,12 +21,12 @@ log = logging.getLogger('clipsync')
 _LEAVE_TIMEOUT_S = 2.0
 
 
-def _link_limit(cfg: Cfg, ch: 'LinkConnection') -> int:
-    """The file limit on one link: the smaller of what this node and the peer each keep for that kind
-    of link. Both ends compute the same number, so a sender only offers what the receiver will take."""
-    if ch.lan:
-        return min(cfg.max_file_bytes_local, ch.peer_max_file_local)
-    return min(cfg.max_file_bytes, ch.peer_max_file)
+def _link_limit(cfg: Cfg, hello: dict, lan: bool) -> Amount:
+    """The limit of a clip of files on one link: the smaller of what this node and the peer each keep for
+    that kind of link. Both ends compute the same, so a sender only offers what the receiver will take."""
+    size = hello.get('max_file_local' if lan else 'max_file', 0)
+    theirs = Amount(int(size or 0), int(hello.get('max_files', 0) or 0))
+    return cfg.file_limit(lan).both(theirs)
 
 
 class _Outbox:
@@ -144,11 +146,8 @@ class LinkConnection:
         # drives_transfer().
         self.peer_port = int(hello.get('port', 0) or 0)
         self.peer_data_out = bool(hello.get('data_out', False))
-        # The limits the peer keeps for itself, from its HELLO, in bytes.
-        self.peer_max_file = int(hello.get('max_file', 0) or 0)
-        self.peer_max_file_local = int(hello.get('max_file_local', 0) or 0)
-        self.peer_max_text = int(hello.get('max_text', 0) or 0)
-        self.limit = _link_limit(cfg, self)     # file size limit on this link
+        self.peer_max_text = int(hello.get('max_text', 0) or 0)     # the largest text the peer takes, in bytes
+        self.limit = _link_limit(cfg, hello, lan)
         # Set when this link lost a duplicate tiebreak and was closed from another thread. The owning
         # thread sees only a closed socket, which is indistinguishable from the peer going away,
         # and a dialler that cannot tell those apart redials into the link it just lost.
@@ -164,7 +163,10 @@ class LinkConnection:
         #
         # The peer's HELLO gives the first value, low by the time that frame was under way, because
         # versions are compared as soon as the handshake is done, before any PING has been answered.
-        self.clock_offset = int(hello['clock']) - int(time.time() * 1000) if hello.get('clock') else 0
+        self.clock_offset = int(hello['clock']) - now_ms() if hello.get('clock') else 0
+        # The digests of the files offered over this link that the peer has neither taken in full nor
+        # refused, which are the ones worth calling off once a newer clip is here.
+        self.unanswered = set()
         # PONGs received, which is how Links._answers sees the peer reply to its PING.
         self.pongs = 0
         self._ping_waits = False       # a PING is queued and its turn has not come, see ping()
@@ -210,7 +212,7 @@ class LinkConnection:
 
         def now():
             self._ping_waits = False
-            return {'t1': int(time.time() * 1000)}
+            return {'t1': now_ms()}
 
         self.send_json(T_PING, now)
 

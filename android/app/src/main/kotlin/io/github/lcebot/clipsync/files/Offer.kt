@@ -1,5 +1,6 @@
 package io.github.lcebot.clipsync.files
 
+import io.github.lcebot.clipsync.base.Amount
 import io.github.lcebot.clipsync.base.Clip
 import io.github.lcebot.clipsync.base.Hex
 import io.github.lcebot.clipsync.network.Link
@@ -35,7 +36,7 @@ import org.json.JSONObject
  *                  is not news of a clip, which that device had from the originator, so its [seq], [ts]
  *                  and [from] say nothing, and without an ask still waiting for it, it is ignored. See
  *                  `FileExchange.onOffer`.
- * @param waived    the originator lifted the size limits for this clip
+ * @param waived    the originator lifted the limits for this clip
  * @param place     where in a group of files this one belongs, or null for a single file
  */
 internal data class Offer(
@@ -65,6 +66,9 @@ internal data class Offer(
     val wellFormed: Boolean
         get() = Hex.isDigest(sha) && (place == null || Hex.isDigest(place.group) && place.total >= 0 &&
                 place.index in 0 until place.count)
+
+    /** What the limits are checked against: the whole group for one of its files, which goes whole or not at all. */
+    val amount: Amount get() = if (place == null) Amount(size, 1) else Amount(place.total, place.count)
 
     /** Is this an older clip than the one [other] offers? Both versions are in this device's clock. */
     fun olderThan(other: Offer): Boolean = Clip.compareVersion(ts, from, other.ts, other.from) < 0

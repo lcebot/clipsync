@@ -1,6 +1,7 @@
 package io.github.lcebot.clipsync.network
 
 import android.content.Context
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
@@ -87,9 +88,9 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
     @Volatile
     private var lastAnnounceMs: Long = 0
 
-    /** The schedule the last announcement carried, so a repeat of it can be recognised. */
+    /** What the last announcement said, as [sendKeys] puts it, so a repeat of it can be recognised. */
     @Volatile
-    private var lastAnnounced: Keys.Schedule? = null
+    private var lastAnnounced: Triple<String, Long, String>? = null
 
     /**
      * Write down when the key started, if the file does not say.
@@ -166,9 +167,10 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
      */
     private fun announceKeys() {
         val s = device.config().keys
-        val now = System.currentTimeMillis()
-        if (s == lastAnnounced && now - lastAnnounceMs < ANNOUNCE_MIN_GAP_MS) return
-        lastAnnounced = s
+        val said = Triple(s.psk, s.since, s.next)
+        val now = Clock.sinceBoot()
+        if (said == lastAnnounced && now - lastAnnounceMs < ANNOUNCE_MIN_GAP_MS) return
+        lastAnnounced = said
         lastAnnounceMs = now
         for (l in host.links()) {
             if (l.isOpen()) sendKeys(l.connection())
@@ -219,24 +221,8 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
                 Logger.w("keys: " + l.connection().peerInfo.label + " authenticated with a retired key" +
                         " and asked us onto " + Node.shortKey(theirPsk) + "; not adopting it")
             }
-            val after = before.reconcile(theirPsk, theirNext, System.currentTimeMillis(), trusted)
-            // Spelled out rather than left to identity or to equals(). Identity would call every frame a
-            // change, because `agreed()` returns a new object each time; equals() ignores `agreedAt`,
-            // which is right for the storm and wrong for the FIRST agreement, because that one moves the
-            // phase from STRANDED to DUE and absolutely must be written down, or the promotion it unlocks
-            // is forgotten at the next restart. Both facts are stated here so neither can be lost to a
-            // later edit of either operator.
-            // `old` and `since` are in the list although a change to either today implies a changed psk:
-            // adopt() and promoted() rewrite all three together. They are here so that a future schedule
-            // transition which touches only the ring cannot be silently dropped, and so that this reads
-            // the same as the Windows side's check rather than being a shorter list someone has to
-            // diff by eye.
-            val changed = after.psk != before.psk ||
-                    after.next != before.next ||
-                    after.retireAt != before.retireAt ||
-                    after.since != before.since ||
-                    after.old != before.old ||
-                    (before.agreedAt == 0L && after.agreedAt != 0L)
+            val after = before.reconcile(theirPsk, theirNext, Clock.timeOfDay(), trusted)
+            val changed = after != before
             if (changed) {
                 Logger.i("key schedule reconciled with " + l.connection().peerInfo.label +
                         ": psk=" + Node.shortKey(after.psk) +
@@ -295,7 +281,7 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
             if (!cfg.rotate) return false
             val s = cfg.keys
             if (s.psk.isEmpty()) return false
-            val now = System.currentTimeMillis()
+            val now = Clock.timeOfDay()
             val phase = s.phase(now)
             var next: Keys.Schedule? = null
             when (phase) {

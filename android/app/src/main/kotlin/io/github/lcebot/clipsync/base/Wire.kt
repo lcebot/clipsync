@@ -78,7 +78,7 @@ object Wire {
      * The waiter sends `RELAY_ASK` to the relay, "I am waiting for this sha; offer it to me
      * when you have it." The relay sends `RELAY_OK` back to the waiter, "accepted." The relay
      * sends `RELAY_NO` back to the waiter, "declined", with a reason: `busy` (retryable)
-     * or `refused` (final: opted out, over the size limit, battery too low, or no
+     * or `refused` (final: opted out, over a limit, battery too low, or no
      * link to the file's origin). It sends one after
      * `RELAY_OK` too when its own fetch ends without the file: `failed` moves the waiter on to its
      * next source, and `aborted`, the source having called the file off, ends the wait.

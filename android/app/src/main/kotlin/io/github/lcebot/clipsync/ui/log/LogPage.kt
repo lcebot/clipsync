@@ -213,5 +213,5 @@ private val ENTRY_GAP = 9.dp
  */
 private val LOG_GUTTER = 12.dp
 
-/** The toolbar's height and its distance from the page's bottom, which the last line scrolls clear of. */
-private val TOOLBAR_CLEARANCE = FloatingToolbarDefaults.ContainerSize + FloatingToolbarDefaults.ScreenOffset
+/** The toolbar's height and its distance from the page's bottom, which the last line scrolls clear of, and a snackbar stays above. */
+internal val TOOLBAR_CLEARANCE = FloatingToolbarDefaults.ContainerSize + FloatingToolbarDefaults.ScreenOffset

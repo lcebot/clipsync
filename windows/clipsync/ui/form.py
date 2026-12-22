@@ -2,13 +2,13 @@
 ClipSync - the page of settings.
 """
 import os
-import time
 import tkinter as tk
 from tkinter import ttk
 
 from clipsync.config.checks import (Problem, ProblemKind, as_bool, as_list, check_addresses, check_all, check_psk,
                                     check_range)
 from clipsync.config.paths import CONFIG_PATH
+from clipsync.config.schedule import now_ms
 from clipsync.config.settings import DEFAULTS, key_text, read_config
 from clipsync.ui.dialogs import confirm, notice
 from clipsync.ui.problems import problem_text
@@ -161,11 +161,12 @@ class SettingsForm:
         conn.row += 1
         self.paths_error.grid_remove()
 
-        # --- Transfer limits, with declining relay requests, as on Android.
+        # --- Limits per transfer, with declining relay requests, as on Android.
         lim = self._section(body, t('section_limits'))
         self.max_bytes = Field(lim, t('setting_text_kb'), numeric=True)
         self.max_file = Field(lim, t('setting_file_mb'), numeric=True)
         self.max_file_local = Field(lim, t('setting_file_mb_local'), numeric=True)
+        self.max_files = Field(lim, t('setting_files'), numeric=True)
         # The power-saving control, and it matters on a PC too: "the LAN's relay" is whichever node
         # the priority order puts first, and a PC on mains wins that every time. Declining makes the
         # service declare `persistent: false` and refuse any request that arrives regardless.
@@ -184,7 +185,7 @@ class SettingsForm:
         self.fields = {
             'port': self.port, 'psk': self.psk,
             'max_bytes': self.max_bytes, 'max_file_bytes': self.max_file,
-            'max_file_bytes_local': self.max_file_local, 'files_dir': self.files_dir,
+            'max_file_bytes_local': self.max_file_local, 'max_files': self.max_files, 'files_dir': self.files_dir,
             'keep_hours': self.keep_hours, 'keep_max_mb': self.keep_max_mb,
             'start_delay': self.start_delay,
         }
@@ -212,9 +213,11 @@ class SettingsForm:
         try:
             raw = read_config()
         except (ValueError, OSError) as e:
+            # A write replaces a file it can make no sense of, and fails on one it may not read.
+            body = t('read_failed_body' if isinstance(e, ValueError) else 'read_denied_body',
+                     os.path.basename(CONFIG_PATH), e)
             # Not here and now: the form is first filled before the window is shown, and a dialog stays
             # hidden along with the window it belongs to.
-            body = t('read_failed_body', os.path.basename(CONFIG_PATH), e)
             self.root.after(0, lambda: notice(self.root, t('read_failed_title'), body))
             raw = dict(DEFAULTS)
 
@@ -226,6 +229,7 @@ class SettingsForm:
         self.direct.set(as_bool(raw['direct']))
         for key, unit in _UNITS.items():
             self.fields[key].set(_to_unit(raw[key], unit))
+        self.max_files.set(raw['max_files'])
         self.files_dir.set(raw['files_dir'])
         for key in _BLANK_IS_ZERO:
             self.fields[key].set('' if str(raw[key]).strip() == '0' else raw[key])
@@ -257,6 +261,7 @@ class SettingsForm:
             'port': _int(self.port.get()),
             'psk': self.psk.get().lower(),
             'psk_rotate': bool(self.psk_rotate.get()),
+            'max_files': _int(self.max_files.get()),
             'files_dir': self.files_dir.get(),
             'discovery': bool(self.discovery.get()),
             'direct': bool(self.direct.get()),
@@ -289,7 +294,7 @@ class SettingsForm:
             current = ''
         if psk == current:
             return {'psk': psk}
-        return {'psk': psk, 'psk_since': int(time.time() * 1000), 'psk_next': '', 'psk_old': [],
+        return {'psk': psk, 'psk_since': now_ms(), 'psk_next': '', 'psk_old': [],
                 'psk_retire': 0, 'psk_agreed': 0}
 
     def reload_key(self):

@@ -14,7 +14,7 @@ class GroupFetch:
     """A group of files being received: what its OFFERs said, and which members are here."""
 
     def __init__(self, offer: Offer, origin: LinkConnection):
-        self.id, self.count, self.total = offer.bundle, offer.count, offer.total
+        self.id, self.count = offer.bundle, offer.count
         self.origin = origin
         self.offer = offer     # the newest version it was offered at
         self.members = {}      # index: the member's Offer
@@ -95,7 +95,7 @@ class Groups:
         if complete:
             self.files.apply_group(g)
         else:
-            self.files.fetch(offer, origin, g.total, g.offer.limit_waived)
+            self.files.fetch(offer, origin)
 
     def _look_again(self, g: GroupFetch):
         """

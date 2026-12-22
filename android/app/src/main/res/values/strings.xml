@@ -81,10 +81,11 @@
     <string name="paths_none">Turn on at least one to reach other devices</string>
 
     <!-- transfer limits -->
-    <string name="section_limits">Transfer limits</string>
+    <string name="section_limits">Limits per transfer</string>
     <string name="setting_text_kb">Text (KB)</string>
     <string name="setting_file_mb">File (MB)</string>
     <string name="setting_file_mb_local">File on LAN (MB)</string>
+    <string name="setting_files">Number of files</string>
     <string name="threads_label">Concurrent connections</string>
 
     <!-- receiving files -->
@@ -357,11 +358,26 @@
     <string name="share_background">Copy in background</string>
     <string name="share_cancel">Cancel</string>
     <string name="share_close">Close</string>
-    <string name="share_over_title">Over the file size limit</string>
-    <string name="share_over_body">%1$s in total, and the limit in Settings is %2$s. You can lift the limit for this copy.</string>
+    <string name="share_over_size">Files too large</string>
+    <string name="share_over_files">Too many files</string>
+    <string name="share_over_both">Too many &amp; too large files</string>
+    <!-- Both numbers are a number of files, a size, or the two in share_both. -->
+    <string name="share_over_body">%1$s in total. The limit per transfer in Settings is %2$s. You can lift the limit for this transfer.</string>
+    <!-- For a limit that cannot be lifted. -->
+    <string name="share_most_body">%1$s in total. A transfer takes up to %2$s.</string>
+    <!-- A number of files, then a size. -->
+    <string name="share_both">%1$s, %2$s</string>
+    <plurals name="share_total_files">
+        <item quantity="one">%d file</item>
+        <item quantity="other">%d files</item>
+    </plurals>
+    <!-- As a limit. -->
+    <plurals name="share_limit_files">
+        <item quantity="one">%d file</item>
+        <item quantity="other">%d files</item>
+    </plurals>
     <string name="share_anyway">Copy anyway</string>
-    <string name="share_some_title">Some devices are over the file size limit</string>
-    <string name="share_total">%1$s in total</string>
+    <string name="share_some_title">Over the transfer limit of some devices</string>
     <string name="share_lan">LAN</string>
     <string name="share_internet">Internet</string>
     <string name="share_limit">Limit %1$s</string>

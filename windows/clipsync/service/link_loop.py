@@ -3,9 +3,9 @@ ClipSync - the life of a control link once its handshake is over, whichever end 
 """
 import json
 import logging
-import time
 
 from clipsync.clipboard.clip import Item
+from clipsync.config.schedule import now_ms
 from clipsync.config.settings import Cfg
 from clipsync.network.channel import *   # noqa: F403
 from clipsync.network.link import LinkConnection
@@ -57,10 +57,10 @@ def _serve(ch: LinkConnection, state: SyncState):
         if typ == T_PING:
             ping = json.loads(payload.decode('utf-8')) if payload else {}
             t1 = ping.get('t1', 0)
-            t2 = int(time.time() * 1000)
+            t2 = now_ms()
             # t3 is taken as the PONG leaves, because what it waits behind in the queue is no part of
             # the way it takes.
-            ch.send_json(T_PONG, lambda t1=t1, t2=t2: {'t1': t1, 't2': t2, 't3': int(time.time() * 1000)})
+            ch.send_json(T_PONG, lambda t1=t1, t2=t2: {'t1': t1, 't2': t2, 't3': now_ms()})
             # Answering is the whole of this end's part. The offset is computed from the PONG to
             # *our own* PING below, where all four timestamps are known; a one-way estimate taken
             # from someone else's PING is not merely coarser, it is an estimate that includes the
@@ -78,10 +78,14 @@ def _serve(ch: LinkConnection, state: SyncState):
             m = json.loads(payload.decode('utf-8'))
             state.files.transfers.wanted(str(m.get('sha256', '')), m.get('ranges'), ch)
         elif typ == T_HAVE:
-            log.info('%s already has %s', ch.name, json.loads(payload.decode('utf-8')).get('sha256', '')[:12])
+            sha = str(json.loads(payload.decode('utf-8')).get('sha256', ''))
+            ch.unanswered.discard(sha)
+            log.info('%s has %s', ch.name, sha[:12])
         elif typ == T_SKIP:
             m = json.loads(payload.decode('utf-8'))
-            log.info('%s skipped %s: %s', ch.name, m.get('sha256', '')[:12], m.get('reason', ''))
+            sha = str(m.get('sha256', ''))
+            ch.unanswered.discard(sha)
+            log.info('%s skipped %s: %s', ch.name, sha[:12], m.get('reason', ''))
         elif typ == T_ABORT:
             m = json.loads(payload.decode('utf-8'))
             state.files.on_abort(str(m.get('sha256', '')), str(m.get('reason', '')), ch)
@@ -95,7 +99,7 @@ def _serve(ch: LinkConnection, state: SyncState):
             state.links.on_roster(ch, json.loads(payload.decode('utf-8')))
         elif typ == T_PONG:
             ch.pongs += 1
-            t4 = int(time.time() * 1000)
+            t4 = now_ms()
             pong = json.loads(payload.decode('utf-8')) if payload else {}
             t1, t2, t3 = pong.get('t1', 0), pong.get('t2', 0), pong.get('t3', 0)
             if t1 > 0 and t2 > 0 and t3 > 0:

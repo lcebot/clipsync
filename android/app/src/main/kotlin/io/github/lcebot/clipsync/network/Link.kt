@@ -2,8 +2,8 @@ package io.github.lcebot.clipsync.network
 
 import android.content.Context
 import android.net.Network
-import android.os.SystemClock
 import io.github.lcebot.clipsync.base.Clip
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
 
@@ -270,7 +270,7 @@ internal class Link private constructor(
      */
     internal fun ping() {
         val j = org.json.JSONObject()
-        j.put("t1", System.currentTimeMillis())
+        j.put("t1", Clock.timeOfDay())
         conn.sendJson(Wire.T_PING, j)
     }
 
@@ -296,8 +296,8 @@ internal class Link private constructor(
         } catch (e: java.io.IOException) {
             return false        // closed, so no PONG will come
         }
-        val until = SystemClock.elapsedRealtime() + PROBE_MS
-        while (isOpen() && SystemClock.elapsedRealtime() < until) {
+        val until = Clock.sinceBoot() + PROBE_MS
+        while (isOpen() && Clock.sinceBoot() < until) {
             if (pongs.get() != before) return true
             try {
                 Thread.sleep(PROBE_POLL_MS)

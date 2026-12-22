@@ -9,7 +9,6 @@ import io.github.lcebot.clipsync.network.Link
 internal class GroupFetch(offer: Offer, place: Offer.Place, var origin: Link) {
     val id: String = place.group
     val count: Int = place.count
-    val total: Long = place.total
 
     var offer: Offer = offer
         private set
@@ -42,8 +41,8 @@ internal class GroupFetch(offer: Offer, place: Offer.Place, var origin: Link) {
  */
 internal class Groups internal constructor(private val host: Host) {
     internal interface Host {
-        /** Get one member from the peer at `l`, `total` being what the size limits are checked against. */
-        fun fetch(l: Link, o: Offer, total: Long)
+        /** Get one member from the peer at `l`. */
+        fun fetch(l: Link, o: Offer)
 
         /** Where the file `o` offers is on this device, as it was offered, or null. May read the file. */
         fun onHand(o: Offer): Uri?
@@ -132,7 +131,7 @@ internal class Groups internal constructor(private val host: Host) {
             host.complete(g)
             return
         }
-        host.fetch(l, o, g.total)
+        host.fetch(l, o)
     }
 
     /** The hashes of the members of `g` once every one of them has been here, and none before. */

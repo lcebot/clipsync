@@ -1,5 +1,6 @@
 package io.github.lcebot.clipsync.network
 
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Wire
 
 import org.json.JSONObject
@@ -70,11 +71,11 @@ internal object Frames {
      * be measured and thrown away.
      */
     internal fun pong(c: LinkConnection, ping: JSONObject) {
-        val t2 = System.currentTimeMillis()
+        val t2 = Clock.timeOfDay()
         val pong = JSONObject()
         pong.put("t1", ping.optLong("t1", 0L))
         pong.put("t2", t2)
-        pong.put("t3", System.currentTimeMillis())
+        pong.put("t3", Clock.timeOfDay())
         c.sendJson(Wire.T_PONG, pong)
     }
 

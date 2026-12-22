@@ -25,6 +25,7 @@ import os
 import socket
 import threading
 import time
+from typing import NamedTuple
 
 from clipsync.network.addresses import exclusive_bind, local_addresses, open_zeroconf
 from clipsync.network.channel import (PROTOCOL_VERSION, T_HELLO, T_PAIR_ASK, T_PAIR_KEY, AuthError, SecureChannel,
@@ -40,12 +41,11 @@ from clipsync.security.identity import identity
 # advertise N=2.
 _SERVICE_TYPE = '_clipsync-pair._tcp.local.'
 _TXT_SALT = b's'
-# The advertised protocol version.  `find` reads it, and the reason is specific to *pairing*: on
+# The advertised protocol version.  `find` compares it, and the reason is specific to *pairing*: on
 # an ordinary link a version mismatch costs a connection nobody was watching, but here it costs the
 # user reading nine digits off another screen, typing them, and waiting out a key derivation, only
-# to be told "wrong code, or the window has closed" about a code that was right.  Skipping the
-# device before it is ever offered is the only place that failure can be turned into something
-# true.
+# to be told "wrong code, or the window has closed" about a code that was right.  Saying it where
+# the device is picked is the only place that failure can be turned into something true.
 TXT_VERSION = b'v'
 
 # scrypt, and these four numbers must be BIT-FOR-BIT the same as Pairing.SCRYPT_N / _SCRYPT_R /
@@ -199,16 +199,20 @@ def format_code(code: str) -> str:
     return ' '.join(code[i:i + 3] for i in range(0, len(code), 3))
 
 
-def find(timeout: float = 4.0) -> list:
+class _Found(NamedTuple):
+    """A device that offers to pair."""
+
+    name: str
+    addrs: list             # [(host, port), ...]
+    salt: bytes
+    other_version: bool     # it advertises a protocol version this build cannot speak; see TXT_VERSION
+
+
+def find(timeout: float = 4.0) -> list[_Found]:
     """
     Browse for devices offering to pair.
 
-    Devices that advertise a protocol version this build cannot speak are left out; see
-    TXT_VERSION.  That means an empty result has two causes, not one, and a caller that only offers
-    "check the other device has its window open" will be wrong about the second; the settings window's
-    wording names both.
-
-    :return: [(display name, [(host, port), ...], salt bytes)], newest resolution last
+    :return: those of another version last, and otherwise in the order they were found
     :raises RuntimeError: if zeroconf is not installed, the same dependency the advertiser needs
     """
     try:
@@ -227,14 +231,10 @@ def find(timeout: float = 4.0) -> list:
             raw = props.get(_TXT_SALT)
             if not raw:
                 return                       # not one of ours, or a truncated record
-            # Only an explicit disagreement is a reason to hide a device.  A record without `v` is
-            # an older build, not an incompatible one, and the handshake is still the authority on
-            # whether the two can talk, so this is an early exit from a case we can already name, not
-            # a second gate that gets to veto.  Erring the other way would make a device silently
-            # invisible because its TXT record was truncated by a flaky resolver.
+            # Only an explicit disagreement counts.  The handshake is still the authority on whether the
+            # two can talk, and a TXT record cut short by a flaky resolver must not rule a device out.
             ver = props.get(TXT_VERSION)
-            if ver is not None and ver.decode('ascii', 'replace') != str(PROTOCOL_VERSION):
-                return
+            other = bool(ver) and ver.decode('ascii', 'replace') != str(PROTOCOL_VERSION)
             # from_hex, not bytes(): the TXT value is the salt written as 32 hex characters, so
             # bytes() gives the ASCII of the digits rather than the sixteen bytes they spell.  The
             # two ends then derive different keys from the same correct code, the joiner's third
@@ -254,7 +254,7 @@ def find(timeout: float = 4.0) -> list:
             addrs = [(str(ip), info.port) for ip in ips]
             if addrs:
                 # A device name may hold dots of its own, so only the service type comes off.
-                found[name] = (info.name.removesuffix('.' + info.type), addrs, salt)
+                found[name] = _Found(info.name.removesuffix('.' + info.type), addrs, salt, other)
 
         def add_service(self, zc, type_, name):
             self._resolve(zc, type_, name)
@@ -271,7 +271,7 @@ def find(timeout: float = 4.0) -> list:
         time.sleep(timeout)                  # the whole window: several devices do not answer together
     finally:
         zc.close()
-    return list(found.values())
+    return sorted(found.values(), key=lambda f: f.other_version)
 
 
 def join(addrs, salt: bytes, code: str, name: str) -> dict:

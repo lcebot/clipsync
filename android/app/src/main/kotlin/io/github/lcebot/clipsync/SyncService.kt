@@ -18,8 +18,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.IBinder
 import android.os.PowerManager
-import android.os.SystemClock
 import io.github.lcebot.clipsync.base.Clip
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Content
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
@@ -204,7 +204,7 @@ class SyncService : Service() {
         started = true
         trust.prune(cfg.keys)
         keys.recordKeyAge()
-        cache = FileCache(this)
+        cache = FileCache(this, fileTimer)
         startupReport()
         clipboard = checkNotNull(getSystemService(ClipboardManager::class.java)) { "no ClipboardManager" }
         power = checkNotNull(getSystemService(PowerManager::class.java)) { "no PowerManager" }
@@ -333,7 +333,7 @@ class SyncService : Service() {
             // A key typed in or paired since the last read replaces the schedule the lists belong to.
             trust.prune(cfg.keys)
             files.abortAll("configuration changed")
-            // The size limits may be exactly what just changed, so a clip already reported as stuck
+            // The limits may be exactly what just changed, so a clip already reported as stuck
             // deserves to be judged again rather than stay silently written off.
             clip.forgetStaleReport()
             discovery.forget()
@@ -367,6 +367,7 @@ class SyncService : Service() {
         clipWorker.shutdownNow()
         worker.shutdownNow()
         fileTimer.shutdown()
+        if (started) cache.save()
         super.onDestroy()
     }
 
@@ -396,11 +397,11 @@ class SyncService : Service() {
                 discovery.resetBackoff()
                 discovery.rebrowse()   // the LAN may be a different one since the screen went off
                 wake()
-                status.refresh()
+                background { status.refresh() }      // it writes a file, and this is the main thread
             } else if (Intent.ACTION_SCREEN_OFF == i.action) {
                 screenOn = false
                 sleep.fallAsleep()
-                // Also when there is no link whose end would say so, and off the main thread.
+                // Also when there is no link whose end would say so.
                 background { status.refresh() }
             }
         }
@@ -497,7 +498,7 @@ class SyncService : Service() {
 
         override fun wake() { this@SyncService.wake() }
 
-        override fun reaches(l: Link, size: Long, waived: Boolean): Boolean { return files.reaches(l, size, waived) }
+        override fun reaches(l: Link, content: Content): Boolean { return files.reaches(l, content) }
 
         override fun clipReplaced() { files.sweepShares() }
     }
@@ -529,7 +530,7 @@ class SyncService : Service() {
      */
     private fun startupReport() {
         val s = cfg.keys
-        val age: Long = if (s.psk.isEmpty()) 0L else Math.max(0L, System.currentTimeMillis() - s.since)
+        val age: Long = if (s.psk.isEmpty()) 0L else Math.max(0L, Clock.timeOfDay() - s.since)
         val b = StringBuilder("config: ")
         b.append(if (s.psk.isEmpty()) "no key (not paired)" else "key " + Node.shortKey(s.psk) +
                 " age " + (age / 3_600_000) + "h" + (age / 60_000 % 60) + "m")
@@ -621,7 +622,7 @@ class SyncService : Service() {
         override fun onConnected(link: Link) {
             val c = link.connection()
             val what = (if (c.peerInfo.lan) "LAN link" else "internet link") +
-                    ", file limit " + c.fileLimit(cfg) / (1024 * 1024) + " MB"
+                    ", limit " + c.fileLimit(cfg)
             Logger.i("connected via " + c.via + " to " + c.peer + " [" +
                     Node.shortId(c.peerDevice) + "] (" + what + ")")
             // The device completed a link with this key, so the key stays open to it once it moves
@@ -807,7 +808,7 @@ class SyncService : Service() {
     }
 
     private val heartbeat = Heartbeat(device, peers, object : Heartbeat.Host {
-        /** On [SystemClock.elapsedRealtime]. */
+        /** On [Clock.sinceBoot]. */
         private var nextPrune = 0L
 
         override fun onLan(): Boolean { return onLan }
@@ -822,7 +823,7 @@ class SyncService : Service() {
             clip.reportStalePending()
             status.refresh()
             background(keys::checkRotation)
-            val now = SystemClock.elapsedRealtime()
+            val now = Clock.sinceBoot()
             if (now >= nextPrune) {
                 nextPrune = now + PRUNE_MS
                 background { files.prune() }

@@ -1,6 +1,7 @@
 package io.github.lcebot.clipsync.network
 
-import android.os.SystemClock
+import io.github.lcebot.clipsync.base.Clock
+
 import java.io.IOException
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
@@ -67,13 +68,13 @@ internal class Outbox(private val failed: (Exception) -> Unit) {
 
     /** Part of a frame went out. Called for each piece of one, because a large text takes long on a slow link. */
     fun progressed() {
-        movedAt = SystemClock.uptimeMillis()
+        movedAt = Clock.awake()
     }
 
     fun isIdle(): Boolean = waiting.get() == 0
 
     /** How long there has been something to write without any of it getting out. */
-    fun stuckFor(): Long = if (isIdle()) 0 else SystemClock.uptimeMillis() - movedAt
+    fun stuckFor(): Long = if (isIdle()) 0 else Clock.awake() - movedAt
 
     /** Take nothing more. What is queued still goes out. */
     fun finish() {

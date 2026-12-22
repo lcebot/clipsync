@@ -3,10 +3,10 @@
 package io.github.lcebot.clipsync.service
 
 import android.content.Context
-import android.os.SystemClock
 import android.system.ErrnoException
 import android.system.OsConstants
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Introduction
@@ -385,13 +385,13 @@ internal class Dialer(
         // A deadline and a loop, not a bare wait(ms): a single wait returns on ANY notify, and
         // on a spurious wake-up too. Waiting out the remainder each time is what makes the
         // logged interval the interval that is served.
-        val until = SystemClock.elapsedRealtime() + wait
+        val until = Clock.sinceBoot() + wait
         synchronized(retry) {
             while (device.isRunning() && !stop) {
                 // Asked under the monitor that linkReleased() notifies on, so a link that closed
                 // between this dialler deferring to it and this wait is not slept through.
                 if (deferralLapsed()) { backoff = BACKOFF_MIN_MS; return }
-                val left = until - SystemClock.elapsedRealtime()
+                val left = until - Clock.sinceBoot()
                 if (left <= 0) break
                 val was = backoff
                 try { (retry as Object).wait(left) } catch (ignored: InterruptedException) { return }

@@ -101,7 +101,9 @@ private fun segmentCorner(outer: Boolean, spec: AnimationSpec<Dp>, label: String
 
 /** The colours of a segment of a grouped list: its container a step up from the page. */
 @Composable
-internal fun segmentColors() = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+internal fun segmentColors() = MaterialTheme.colorScheme.surfaceContainer.let {
+    ListItemDefaults.segmentedColors(containerColor = it, disabledContainerColor = it)
+}
 
 /**
  * A section's header, in the primary colour above its rows. [top] and [bottom] are its space from

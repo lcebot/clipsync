@@ -163,7 +163,8 @@ private data class Field(val label: Int, val value: String, val why: Status.Why 
 
 /**
  * The sheet's rows in reading order. A group without members has no heading, so an empty group
- * never announces itself. Relaying comes first because it explains why this device is awake.
+ * never announces itself. This device comes first, and relaying right after it, because that explains why
+ * it is awake.
  */
 private fun rowsFor(s: StatusUi): List<SheetRow> {
     val rows = ArrayList<SheetRow>()

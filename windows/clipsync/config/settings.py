@@ -19,7 +19,7 @@ import glob
 import json
 import os
 
-from clipsync.config.checks import as_bool, as_list, check_all, check_psk
+from clipsync.config.checks import Amount, as_bool, as_list, check_all, check_psk
 from clipsync.config.paths import CONFIG_PATH, ROOT
 from clipsync.config.private_file import exclusive, retry_denied, write_private
 from clipsync.config.schedule import Schedule, schedule_from_raw, schedule_to_raw
@@ -50,6 +50,7 @@ DEFAULTS = {
     'max_bytes': 1024 * 1024,
     'max_file_bytes': 10 * 1024 * 1024,
     'max_file_bytes_local': 100 * 1024 * 1024,
+    'max_files': 10,
     'files_dir': 'received',
     'keep_hours': 2,
     'keep_max_mb': 256,
@@ -120,11 +121,13 @@ def write_config(values: dict, path: str = CONFIG_PATH, check=None) -> str:
     Whole-file rewrite rather than an in-place edit because there is nothing that needs preserving
     beyond the values themselves; the settings window documents the keys, not this file.
 
+    A file that is not valid JSON is set aside as config.json.bad, and `values` go over the defaults.
+
     :param check: called with the settings as they are in the file, under the lock and before anything
                   is written; what it raises goes to the caller and leaves the file alone
     :return: "" or why the file could not be locked down, as write_private
     :raises OSError: when the file cannot be read or written
-    :raises ValueError: when the file there is not valid JSON
+    :raises ValueError: when the file there is not valid JSON and `check` is given
     """
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with exclusive(path):
@@ -133,7 +136,15 @@ def write_config(values: dict, path: str = CONFIG_PATH, check=None) -> str:
         for left in glob.glob(glob.escape(path) + '.*.tmp'):
             with contextlib.suppress(OSError):
                 os.remove(left)
-        merged = read_config(path)
+        try:
+            merged = read_config(path)
+        except ValueError:
+            # Nothing in it can be read, so there is nothing to merge with. Whoever asks for a check is
+            # after what the file holds, and has nothing to say about one that holds nothing.
+            if check is not None:
+                raise
+            retry_denied(os.replace, path, path + '.bad')
+            merged = dict(DEFAULTS)
         if check is not None:
             check(merged)
         merged.update(values)
@@ -212,6 +223,7 @@ class Cfg:
         self.max_bytes = int(raw['max_bytes'])
         self.max_file_bytes = int(raw['max_file_bytes'])
         self.max_file_bytes_local = int(raw['max_file_bytes_local'])
+        self.max_files = int(raw['max_files'])
         self.files_dir = str(raw['files_dir']).strip() or 'received'
         self.files_dir = os.path.expandvars(os.path.expanduser(self.files_dir))
         if not os.path.isabs(self.files_dir):
@@ -230,9 +242,10 @@ class Cfg:
         self.relay_opt_out = as_bool(raw.get('relay_opt_out', False))
         self.max_frame = frame_limit(self.max_bytes)
 
-    @property
-    def max_file_any(self) -> int:
-        return max(self.max_file_bytes, self.max_file_bytes_local)
+    def file_limit(self, lan: bool) -> Amount:
+        """What this node takes and sends at once over a link of either kind. The one for the LAN is the
+        larger, as check_all makes sure, so a clip over it goes nowhere."""
+        return Amount(self.max_file_bytes_local if lan else self.max_file_bytes, self.max_files)
 
 
 def key_text(psk) -> str:

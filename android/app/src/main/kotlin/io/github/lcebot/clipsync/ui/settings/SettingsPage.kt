@@ -248,6 +248,7 @@ internal fun SettingsPage(
                     validation.fileMbLocal ?: problem.on("max_file_bytes_local"), finder,
                 )
             }
+            row { NumberRow(it, R.string.setting_files, settings.files, validation.files ?: problem.on("max_files"), finder) }
             row { shape ->
                 StepSlider(
                     shape = shape,

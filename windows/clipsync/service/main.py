@@ -1,22 +1,23 @@
 """
 ClipSync - the service: one process per PC, from logon until it is asked to leave.
 
-Packaged, it runs as `ClipSync.exe --service`; from source, as `pythonw launcher.py --service`, so that
-no console window shows.
+Packaged, it runs as `ClipSync.exe --service`. Running it from source, as `python launcher.py --service`, is
+for debugging only, and nothing here goes out of its way for that beyond leaving on Ctrl+C.
 """
 import ctypes
 import ctypes.wintypes as wt
 import itertools
 import logging
 import os
-import signal
 import sys
 import threading
 import time
+from signal import CTRL_BREAK_EVENT, CTRL_C_EVENT
 
-from clipsync.clipboard.win32 import HWND_MESSAGE, WM_CLIPBOARDUPDATE, WM_QUIT, WNDCLASSW, WNDPROC, kernel32, user32
+from clipsync.clipboard.win32 import (CTRL_HANDLER, HWND_MESSAGE, WM_CLIPBOARDUPDATE, WM_QUIT, WNDCLASSW, WNDPROC,
+                                      kernel32, user32)
 from clipsync.config.paths import LOG_PATH
-from clipsync.config.schedule import PRE_RETIRE_MS, short_key
+from clipsync.config.schedule import PRE_RETIRE_MS, now_ms, short_key
 from clipsync.config.settings import Cfg, ConfigError, NoConfigYet, read_config
 from clipsync.files.cache import FileCache
 from clipsync.network.channel import PROTOCOL_VERSION, audit_hello_sent
@@ -191,7 +192,7 @@ def _startup_report(cfg: Cfg, state: SyncState):
     directory scan at start-up.
     """
     s = state.keys.schedule
-    now = int(time.time() * 1000)
+    now = now_ms()
     age = max(0, now - s.since) // 60000
     ring = len(s.old)
     hello = state.hello(lan=False)
@@ -302,11 +303,6 @@ def main():
     # The rotation thread runs unconditionally; the check inside is what skips when rotate is off.
     threading.Thread(target=state.keys.run, daemon=True, name='clipsync-rotation').start()
     threading.Thread(target=_heartbeat_thread, args=(state,), daemon=True, name='clipsync-heartbeat').start()
-    for _sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            signal.signal(_sig, lambda *_a: user32.PostQuitMessage(0))
-        except (ValueError, OSError):
-            pass                              # not the main thread, or not supported here
 
     leaving = threading.Event()
     advertiser = threading.Thread(target=mdns_thread, args=(cfg, leaving), daemon=True, name='clipsync-mdns')
@@ -343,15 +339,27 @@ def main():
         raise ctypes.WinError(ctypes.get_last_error())
     log.info('clipboard listener ready, files go to %s', cfg.files_dir)
 
-    def wait_for_stop(message_thread: int):
+    # Only once the window exists, because a thread has no message queue to post to before that.
+    message_thread = kernel32.GetCurrentThreadId()
+
+    def wait_for_stop():
         if wait_handle(stop):
             log.info('asked to leave')
             user32.PostThreadMessageW(message_thread, WM_QUIT, 0, 0)
 
-    # Only once the window exists, because a thread has no message queue to post to before that.
     if stop:
-        threading.Thread(target=wait_for_stop, args=(kernel32.GetCurrentThreadId(),), daemon=True,
-                         name='clipsync-stop').start()
+        threading.Thread(target=wait_for_stop, daemon=True, name='clipsync-stop').start()
+
+    # Windows calls this on a thread of its own. A signal handler of Python's would run on this one, which
+    # waits for window messages and would get to it with the next copy.
+    def console(event):
+        if event not in (CTRL_C_EVENT, CTRL_BREAK_EVENT):
+            return False
+        user32.PostThreadMessageW(message_thread, WM_QUIT, 0, 0)
+        return True
+
+    on_console = CTRL_HANDLER(console)  # keep a reference alive
+    kernel32.SetConsoleCtrlHandler(on_console, True)
 
     # Only now: a device that connects can immediately be sent a clip, and answering one means
     # writing this PC's clipboard, so the listener window has to exist first. The network side

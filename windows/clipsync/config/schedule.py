@@ -22,6 +22,12 @@ EXTEND_MS = 12 * 3600_000
 KEYRING = 7
 
 
+def now_ms() -> int:
+    """The time of day in ms, as the settings, a clip's version and the frames hold it. It can be set at any
+    time, so how long something takes is measured by time.monotonic() instead."""
+    return int(time.time() * 1000)
+
+
 def _better_next(ours: str, theirs: str) -> str:
     if not ours:
         return theirs or ''
@@ -62,7 +68,13 @@ class Schedule:
             return 'pre_retired'
         if self.retire_at == 0 or now < self.retire_at:
             return 'pre_retired'
-        return 'due' if self.agreed_at > self.since else 'stranded'
+        return 'due' if self.is_agreed else 'stranded'
+
+    @property
+    def is_agreed(self) -> bool:
+        """Has a peer agreed to the successor of this key? An agreement older than the key was to another
+        one."""
+        return self.agreed_at > self.since
 
     def with_next(self, successor: str) -> 'Schedule':
         return Schedule(self.psk, successor, self.old, self.since, self.since + _RETIRE_MS, self.agreed_at)
@@ -70,14 +82,14 @@ class Schedule:
     def agreed(self, now: int) -> 'Schedule':
         """Record that a peer has confirmed our successor. **Idempotent, and that is the point.**
 
-        `phase()` only asks whether `agreed_at > since`, so recording the agreement again changes
+        `phase()` only asks whether there is an agreement, so recording the agreement again changes
         nothing anyone reads, but `on_keys` persists and re-announces on any inequality between
         schedules, and both ends run this, so a naive update that bumped `agreed_at` every time would
         keep producing a "new" schedule and re-triggering a config rewrite and broadcast on every
         round trip for as long as the pre-retirement window lasts. Returning `self` once there is
         already an agreement is what lets the exchange go quiet.
         """
-        if self.agreed_at > self.since:
+        if self.is_agreed:
             return self
         return Schedule(self.psk, self.next, self.old, self.since, self.retire_at, now)
 
@@ -130,23 +142,18 @@ class Schedule:
         return s
 
     def __eq__(self, other):
-        """Value equality, **excluding `agreed_at`**.
+        """Equal when nothing sets the two apart that is worth storing or announcing: the keys, the
+        deadlines, and whether a peer has agreed.
 
-        `agreed_at` is a timestamp of when something was confirmed, not part of what was confirmed,
-        so excluding it here keeps a re-confirmation from looking like a change worth persisting and
-        broadcasting on its own; a cheap backstop alongside `agreed()`'s own idempotence.
-
-        The one transition that must still be seen as a change is the *first* agreement (0 ->
-        non-zero, which moves `phase()` from STRANDED to DUE). `on_keys` therefore compares the
-        fields it cares about explicitly rather than relying on this.
+        When a peer agreed is left out, because a second agreement says nothing the first did not. That
+        one has is not: it is what lets the successor take over, and forgotten at a restart, the key would
+        be extended instead.
         """
         if not isinstance(other, Schedule):
             return NotImplemented
         return (self.psk == other.psk and self.next == other.next and self.old == other.old
-                and self.since == other.since and self.retire_at == other.retire_at)
-
-    def __ne__(self, other):
-        return not self.__eq__(other)
+                and self.since == other.since and self.retire_at == other.retire_at
+                and self.is_agreed == other.is_agreed)
 
 
 def schedule_from_raw(raw: dict) -> Schedule:
@@ -171,7 +178,7 @@ def schedule_from_raw(raw: dict) -> Schedule:
         psk=str(raw.get('psk', '')).strip().lower(),
         nxt=nxt,
         old=[k for k in as_hex_list(raw.get('psk_old', [])) if check_psk(k) is None],
-        since=since if since else int(time.time() * 1000),
+        since=since if since else now_ms(),
         retire_at=int(raw.get('psk_retire', 0) or 0),
         agreed_at=int(raw.get('psk_agreed', 0) or 0),
     )

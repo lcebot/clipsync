@@ -89,7 +89,7 @@ internal fun SecureChannel.sendHello(ctx: Context, listenPort: Int, clipTs: Long
     val election = Node.election(ctx)
     val mine = Hello.control(me.device, Node.name(), election.type,
         election.persistent, Node.battery(ctx), clipTs, clipSha, if (inbound) null else onMyLan, listenPort,
-        Node.maxText, Node.maxFile, Node.maxFileLocal)
+        Node.maxText, Node.maxFile, Node.maxFileLocal, Node.maxFiles)
     // Once per process, and here rather than at start-up because this is the only place a real
     // outgoing declaration exists: the thing being checked is what control() built, not a
     // reconstruction of it. See Hello.auditSent.

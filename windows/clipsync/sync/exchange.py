@@ -4,6 +4,7 @@ ClipSync - what to do with the files that peers offer, and with those that have 
 import logging
 
 from clipsync.clipboard.clip import Clip, Item
+from clipsync.config.checks import MOST
 from clipsync.config.settings import Cfg
 from clipsync.files.cache import FileCache
 from clipsync.files.offer import Offer
@@ -84,13 +85,17 @@ class FileExchange:
         """Stop every transfer of `sha`; what has arrived of it is kept for resume.
         Only for what this device decides, or for the peer it fetches `sha` from calling that
         fetch off (see on_abort). `how` is what our relay waiters are told."""
+        self._stop(sha, reason, notify, how)
+        log.info('transfer %s aborted: %s', sha[:12], reason)
+
+    def _stop(self, sha: str, reason: str, notify, how: str):
+        """`abort`, for a caller that says in the log itself what it stopped."""
         # A wait would take a later offer of the same file for the one being called off, and its walk
         # would go on to fetch from the next source.
         self.relay_waits.take(sha)
         self.transfers.stop(sha, how)
         for c in notify:
             c.send_json(T_ABORT, {'sha256': sha, 'reason': reason})
-        log.info('transfer %s aborted: %s', sha[:12], reason)
         # A waiter may have been accepted for a file no fetch was started for. One whose last chunk
         # is in and being checked is still coming.
         if self.transfers.fetching(sha) is None:
@@ -129,21 +134,34 @@ class FileExchange:
 
     def supersede(self, previous: Clip | None, item: Item, targets: list):
         """`item` was copied here, so whatever is still in flight for an older clip stops, in either
-        direction. `previous` is the clip it replaced, which `targets`, the peers, may be fetching."""
+        direction. `previous` is the clip it replaced, and `targets` the peers.
+
+        A peer is told only of a file it was offered and has not answered for yet: nobody has to hear that
+        the files of a clip which arrived long ago are not coming."""
         mine = {m.sha256 for m in item.files()}
-        if previous is not None:
-            for m in previous.content.files():
-                if m.sha256 not in mine:
-                    self.abort(m.sha256, 'superseded by a newer clip on the PC', notify=targets)
+        why = 'superseded by a newer clip on the PC'
+        stopped = 0
+        waiting = {c: c.unanswered - mine for c in targets}
+        old = {m.sha256 for m in previous.content.files()} - mine if previous is not None else set()
+        for sha in old.union(*waiting.values()):
+            notify = [c for c in targets if sha in waiting[c] or self.transfers.pushing(sha, c.device)]
+            self._stop(sha, why, notify, FAILED)
+            stopped += bool(notify)
+        for c, shas in waiting.items():
+            c.unanswered -= shas
         for f in self.transfers.live():
             if f.sha not in mine:
-                self.abort(f.sha, 'superseded by a newer clip on the PC', notify=[f.origin])
+                self._stop(f.sha, why, [f.origin], FAILED)
+                stopped += 1
         # Nor is a file worth having that a relay was only asked for so far. The relay is told, or it
         # would offer the file here all the same.
         for rw in self.relay_waits.live():
             if rw.sha not in mine:
                 relay = self.links.by_peer.get(self.relay_waits.current_for(rw))
-                self.abort(rw.sha, 'superseded by a newer clip on the PC', notify=[relay] if relay else ())
+                self._stop(rw.sha, why, [relay] if relay else (), FAILED)
+                stopped += 1
+        if stopped:
+            log.info('a newer clip was copied here, so %d file(s) under way were called off', stopped)
 
     def link_gone(self, ch: LinkConnection, held: bool):
         """`ch` is no longer registered; `held` says whether it was the link of its peer."""
@@ -203,7 +221,7 @@ class FileExchange:
             else:
                 self._adopt_file(path, offer, origin)
             return
-        if offer.size > origin.limit and offer.limit_waived:
+        if offer.limit_waived and not offer.amount.within(origin.limit):
             log.info('offer from %s: %s (%d bytes) is over the %s limit, which its sender lifted for it',
                      origin.name, name, offer.size, 'lan' if origin.lan else 'internet')
         # A single file from this device replaces any older group it was still giving us.
@@ -241,12 +259,11 @@ class FileExchange:
             log.info('offer from relay %s: %s, want directly', short_id(origin.device), name)
             self.want(offer, origin)
             return
-        self.fetch(offer, origin, offer.size, offer.limit_waived)
+        self.fetch(offer, origin)
 
-    def fetch(self, offer: Offer, origin: LinkConnection, size: int, waived: bool):
+    def fetch(self, offer: Offer, origin: LinkConnection):
         """
-        Get one offered file: from the origin, or through the relay the election names. `size` is
-        what the limits are checked against, the group's total for a file of a group.
+        Get one offered file: from the origin, or through the relay the election names.
 
         A file over this link's limit is not refused outright when a LAN peer could fetch it for us
         over links that take it; the walk then ends in a SKIP to the origin instead of a WANT, since
@@ -257,14 +274,13 @@ class FileExchange:
         if self.relay_waits.renew(offer, origin):
             self.transfers.renew(offer)
             return
-        direct = waived or size <= origin.limit
-        candidates = self.relay_waits.candidates(offer.author, origin, set(offer.to), size, waived)
+        candidates = self.relay_waits.candidates(offer, origin)
         if candidates and candidates[0] != device() and candidates[0] != offer.author:
-            self.relay_waits.start(RelayWait(offer, origin, candidates, size, waived, direct))
-        elif direct:
+            self.relay_waits.start(RelayWait(offer, origin, candidates))
+        elif offer.amount.fits(origin.limit, offer.limit_waived):
             self.want(offer, origin)
         else:
-            self.skip_over_limit(origin, offer, size)
+            self.skip_over_limit(origin, offer)
 
     def want(self, offer: Offer, origin: LinkConnection):
         """Fetch a file from this one peer."""
@@ -278,11 +294,17 @@ class FileExchange:
         self.groups.drop_outdated(offer)
         self.transfers.want(offer, origin)
 
-    def skip_over_limit(self, origin: LinkConnection, offer: Offer, size: int):
-        link = 'lan' if origin.lan else 'internet'
-        origin.send_json(T_SKIP, {'sha256': offer.sha, 'reason': f'{size} bytes > {origin.limit} ({link} link)'})
-        log.info('offer from %s: %s (%d bytes) skipped, over the %s limit and no relay can take it',
-                 origin.name, offer.name, size, link)
+    @staticmethod
+    def _over_limit(origin: LinkConnection, offer: Offer) -> str:
+        """What is said of an offer that does not go over the link to `origin`."""
+        if offer.limit_waived:
+            return f'{offer.amount}, over the most a clip can be, {MOST}'
+        return f'{offer.amount}, over the {"lan" if origin.lan else "internet"} limit of {origin.limit}'
+
+    def skip_over_limit(self, origin: LinkConnection, offer: Offer):
+        why = self._over_limit(origin, offer)
+        origin.send_json(T_SKIP, {'sha256': offer.sha, 'reason': why})
+        log.info('offer from %s: %s skipped, %s, and no relay can take it', origin.name, offer.name, why)
         self.relay_serving.tell_waiters(offer.sha, FAILED)
 
     def _adopt_file(self, path: str, offer: Offer, origin: LinkConnection):
@@ -293,7 +315,7 @@ class FileExchange:
     # -- a peer offers a group of files --
     def _on_group_offer(self, offer: Offer, origin: LinkConnection):
         """
-        One member of a group. The group is decided on as a whole: its total against this link's
+        One member of a group. The group is decided on as a whole: its amount against this link's
         limit, unless its originator lifted the limit; its identity against the clip this node
         holds. Members are then fetched one at a time, in order, so a group moves through the same
         single transfer per peer that one file does, and goes onto the clipboard when the last is in.
@@ -303,8 +325,7 @@ class FileExchange:
         Each member goes through the same relay election as a single file. A relay offers the
         member it fetched as a single file, and Groups.arrived files it into its group by digest.
         """
-        sha, total, waived = offer.sha, offer.total, offer.limit_waived
-        link = 'lan' if origin.lan else 'internet'
+        sha = offer.sha
         known = self._holds_group(offer)
         if known:
             with self.lock:
@@ -315,18 +336,17 @@ class FileExchange:
         if known:
             origin.send_json(T_HAVE, {'sha256': sha})
             return
-        if total > origin.limit and not waived and not self.relay_waits.candidates(
-                offer.author, origin, set(offer.to), total, False):
-            origin.send_json(T_SKIP, {'sha256': sha,
-                                      'reason': f'group of {total} bytes > {origin.limit} ({link} link)'})
+        within = offer.amount.within(origin.limit)
+        if not within and not self.relay_waits.candidates(offer, origin):
+            why = self._over_limit(origin, offer)
+            origin.send_json(T_SKIP, {'sha256': sha, 'reason': why})
             if offer.index == 0:
-                log.info('group from %s: %d files, %d bytes, skipped, over the %s limit and no relay can'
-                         ' take it', origin.name, offer.count, total, link)
+                log.info('group from %s: skipped, %s, and no relay can take it', origin.name, why)
             return
         g, new, again = self.groups.add(offer, origin)
-        if new and total > origin.limit:
-            log.info('group from %s: %d files, %d bytes, over the %s limit, %s', origin.name, offer.count, total,
-                     link, 'which its sender lifted' if waived else 'so through a relay')
+        if new and not within:
+            log.info('group from %s: %s, over the limit, %s', origin.name, offer.amount,
+                     'which its sender lifted' if offer.limit_waived else 'so through a relay')
         path = self.cache.get(sha)
         if path is not None:
             self.cache.touch(sha)

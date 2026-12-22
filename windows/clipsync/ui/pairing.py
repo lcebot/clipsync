@@ -83,7 +83,9 @@ class Pairing:
     def _join_dialog(self, found, digits, check):
         """
         Which device, when more than one offers, and the code it shows, in one window as on Android.
-        `check(addresses, salt, code)` tries the code and returns what the device answers, or raises.
+        One of another version is listed with the reason under it, and cannot be picked; with no other to
+        pick, the list is all there is.  `check(addresses, salt, code)` tries the code and returns what the
+        device answers, or raises.
         Returns (name, answer), the answer holding a usable key, or None if cancelled.
 
         The window stays while the code is checked, and after a failure, because the other device goes
@@ -100,17 +102,21 @@ class Pairing:
         out = {'value': None, 'checking': False}
         row = 0
         box = None
-        if len(found) > 1:
+        usable = [str(i) for i, f in enumerate(found) if not f.other_version]
+        if len(found) > 1 or not usable:
             ttk.Label(win, text=t('pair_pick')).grid(row=row, column=0, sticky='w', padx=PAD * 2,
                                                      pady=(PAD * 2, 0))
             # ttk has no listbox; a Treeview showing only its tree column is one, drawn in the
             # theme's own selection colour.
-            box = ttk.Treeview(win, columns=(), show='tree', height=min(6, len(found)), selectmode='browse',
-                               style=flat_tree_style(win))
+            box = ttk.Treeview(win, columns=(), show='tree', height=min(6, 2 * len(found) - len(usable)),
+                               selectmode='browse', style=flat_tree_style(win))
             box.column('#0', width=text_width(win), stretch=True)
-            for i, (name, _, _) in enumerate(found):
-                box.insert('', 'end', iid=str(i), text=name)
-            box.selection_set('0')
+            box.tag_configure('off', foreground=ttk.Style(win).lookup('Muted.TLabel', 'foreground'))
+            for i, f in enumerate(found):
+                box.insert('', 'end', iid=str(i), text=f.name, open=True, tags=('off',) if f.other_version else ())
+                if f.other_version:
+                    box.insert(str(i), 'end', text=t('pair_other_version'), tags=('off',))
+            box.selection_set(usable[:1])
             box.grid(row=row + 1, column=0, sticky='ew', padx=PAD * 2, pady=(PAD, 0))
             row += 2
         prompt = ttk.Label(win, wraplength=text_width(win))
@@ -121,11 +127,21 @@ class Pairing:
         hint = ttk.Label(win, text=t('pair_code_hint'), style='Muted.TLabel', wraplength=text_width(win))
         hint.grid(row=row + 2, column=0, sticky='w', padx=PAD * 2)
 
+        picked = usable[0] if usable else None
+
         def chosen():
-            return found[int(box.selection()[0])] if box is not None and box.selection() else found[0]
+            return found[int(picked)]
 
         def update_prompt(*_):
-            prompt.configure(text=t('pair_enter_code', chosen()[0]))
+            nonlocal picked
+            if box is not None:
+                now = box.selection()
+                if now and now[0] in usable:
+                    picked = now[0]
+                elif now:
+                    box.selection_set((picked,) if picked else ())
+            if picked is not None:
+                prompt.configure(text=t('pair_enter_code', chosen().name))
 
         if box is not None:
             box.bind('<<TreeviewSelect>>', update_prompt)
@@ -165,7 +181,7 @@ class Pairing:
             if not re.fullmatch(r'\d{%d}' % digits, code):
                 hint.configure(text=t('pair_code_length'), style='Error.TLabel')
                 return
-            name, addrs, salt = chosen()
+            name, addrs, salt, _ = chosen()
             set_checking(True)
             hint.configure(text=t('pair_checking'), style='Muted.TLabel')
 
@@ -180,9 +196,14 @@ class Pairing:
             threading.Thread(target=run, name='clipsync-pair-join', daemon=True).start()
 
         connect = add_buttons(win, row + 3, (t('pair_cancel'), win.destroy), (t('pair_connect'), ok))
-        win.bind('<Return>', lambda _e: ok())
         win.bind('<Escape>', lambda _e: win.destroy())
-        show_modal(win, self.root, entry)
+        if usable:
+            win.bind('<Return>', lambda _e: ok())
+        else:
+            for widget in (prompt, entry, hint):
+                widget.grid_remove()
+            connect.state(['disabled'])
+        show_modal(win, self.root, entry if usable else box)
         return out['value']
 
     def share(self):

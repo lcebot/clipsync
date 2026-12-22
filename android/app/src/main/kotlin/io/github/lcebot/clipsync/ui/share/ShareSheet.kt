@@ -41,14 +41,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.base.Amount
 import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
 import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
 import io.github.lcebot.clipsync.ui.common.LINE_PADDING
@@ -85,7 +88,7 @@ internal fun ShareSheet(onAnswer: (Choice) -> Unit, onCancel: () -> Unit, onBack
     val haptics = rememberHaptics()
     val closer = rememberSheetCloser(onClosed)
 
-    LaunchedEffect(ui is Ui.Copied, ui is Ui.Unreadable, ui is Ui.Copying && ui.stopped) {
+    LaunchedEffect(ui is Ui.Copied, ui is Ui.Unreadable || ui is Ui.TooMuch, ui is Ui.Copying && ui.stopped) {
         when (ui) {
             is Ui.Copying -> if (ui.stopped) closer.close()
             is Ui.Copied -> {
@@ -94,7 +97,7 @@ internal fun ShareSheet(onAnswer: (Choice) -> Unit, onCancel: () -> Unit, onBack
                 delay(AUTO_CLOSE_MS)
                 closer.close()
             }
-            is Ui.Unreadable -> haptics.reject()
+            is Ui.Unreadable, is Ui.TooMuch -> haptics.reject()
             else -> Unit
         }
     }
@@ -169,8 +172,8 @@ internal fun ShareSheet(onAnswer: (Choice) -> Unit, onCancel: () -> Unit, onBack
                 Progress(if (ui is Ui.Copied) copying.copy(done = copying.total) else copying)
             }
 
-            Reveal(value = (ui as? Ui.SomeOver)?.devices?.ifEmpty { null }) { devices ->
-                Devices(devices)
+            Reveal(value = (ui as? Ui.SomeOver)?.takeIf { it.devices.isNotEmpty() }) { question ->
+                Devices(question.devices, question.total)
             }
 
             Reveal(value = acts(ui).ifEmpty { null }) { buttons ->
@@ -213,7 +216,7 @@ private fun acts(ui: Ui): List<Act> = when (ui) {
     is Ui.OverLimit -> listOf(Act.CANCEL, Act.ANYWAY)
     is Ui.SomeOver -> listOf(Act.CANCEL, Act.SKIP_OVER, Act.ALL)
     is Ui.Copied -> emptyList()
-    is Ui.Local, is Ui.Unreadable -> listOf(Act.CLOSE)
+    is Ui.Local, is Ui.Unreadable, is Ui.TooMuch -> listOf(Act.CLOSE)
 }
 
 @Composable
@@ -226,7 +229,8 @@ private fun ActButton(a: Act, onClick: (Act) -> Unit) {
 @Composable
 private fun title(ui: Ui): String = when (ui) {
     is Ui.Reading, is Ui.Copying -> stringResource(R.string.share_label)
-    is Ui.OverLimit -> stringResource(R.string.share_over_title)
+    is Ui.OverLimit -> stringResource(overTitle(ui.total, ui.limit))
+    is Ui.TooMuch -> stringResource(overTitle(ui.total, Amount.MOST))
     is Ui.SomeOver -> stringResource(R.string.share_some_title)
     is Ui.Copied -> pluralStringResource(R.plurals.share_copied, ui.devices, ui.devices)
     is Ui.Local -> stringResource(R.string.share_local_title)
@@ -240,12 +244,38 @@ private fun body(ui: Ui): String = when (ui) {
         if (ui.devices == 0) files(ui.files)
         else stringResource(R.string.share_line, files(ui.files),
                 pluralStringResource(R.plurals.share_copying_to, ui.devices, ui.devices))
-    is Ui.OverLimit -> stringResource(R.string.share_over_body, size(ui.total), size(ui.limit))
-    is Ui.SomeOver -> stringResource(R.string.share_total, size(ui.total))
+    is Ui.OverLimit -> over(R.string.share_over_body, ui.total, ui.limit)
+    is Ui.TooMuch -> over(R.string.share_most_body, ui.total, Amount.MOST)
+    is Ui.SomeOver -> stringResource(R.string.share_line, files(ui.total.files), size(ui.total.bytes))
     is Ui.Copied -> files(ui.files)
     is Ui.Local -> stringResource(R.string.share_line, files(ui.files), stringResource(R.string.share_local_after))
     is Ui.Unreadable -> stringResource(R.string.share_unreadable_body, ui.name)
 }
+
+/** What a copy of [total] is over in [limit]: the number of files, the size, or both. */
+internal fun overTitle(total: Amount, limit: Amount): Int = when {
+    total.files <= limit.files -> R.string.share_over_size
+    total.bytes <= limit.bytes -> R.string.share_over_files
+    else -> R.string.share_over_both
+}
+
+/** The [sentence] that sets [total] against [limit], naming only what the copy is over. */
+@Composable
+private fun over(sentence: Int, total: Amount, limit: Amount): String {
+    val files = total.files > limit.files
+    val size = total.bytes > limit.bytes
+    val has = pluralStringResource(R.plurals.share_total_files, total.files, total.files)
+    val may = limitOf(limit.files)
+    return when {
+        files && size -> stringResource(sentence, stringResource(R.string.share_both, has, size(total.bytes)),
+                stringResource(R.string.share_both, may, size(limit.bytes)))
+        files -> stringResource(sentence, has, may)
+        else -> stringResource(sentence, size(total.bytes), size(limit.bytes))
+    }
+}
+
+@Composable
+private fun limitOf(files: Int): String = pluralStringResource(R.plurals.share_limit_files, files, files)
 
 @Composable
 private fun files(n: Int): String = pluralStringResource(R.plurals.share_files, n, n)
@@ -287,13 +317,16 @@ private fun Progress(c: Ui.Copying) {
 }
 
 /**
- * The connected devices, one row each, with the kind of connection and its limit in two containers
- * side by side; the limit a copy is over takes the error colours, so the rows that the choice is
- * about stand out. A device that fetches through another sits under it behind a branch arrow, and
- * its row names the relay's link and the smaller limit of the two legs.
+ * The connected devices, one row each, with the kind of connection and its limits in containers of
+ * their own; a limit the copy is over takes the error colours, so the rows that the choice is about
+ * stand out. Which limits are shown is the same in every row: those that the copy is over for some
+ * device. A device that fetches through another sits under it behind a branch arrow, and its row names
+ * the relay's link and the smaller limits of the two legs.
  */
 @Composable
-private fun Devices(devices: List<ShareJob.Device>) {
+private fun Devices(devices: List<ShareJob.Device>, total: Amount) {
+    val byFiles = devices.any { total.files > it.limit.files }
+    val bySize = devices.any { total.bytes > it.limit.bytes }
     Column(
         verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
         modifier = Modifier.padding(top = SECTION_GAP),
@@ -313,41 +346,78 @@ private fun Devices(devices: List<ShareJob.Device>) {
                         )
                     }
                 },
-                trailingContent = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Tag(
-                            stringResource(if (d.lan) R.string.share_lan else R.string.share_internet),
-                            MaterialTheme.colorScheme.secondaryContainer,
-                            MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                        Tag(
-                            stringResource(R.string.share_limit, size(d.limit)),
-                            if (d.over) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                            if (d.over) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            Modifier.padding(start = 8.dp),
-                        )
-                    }
-                },
             ) {
-                Text(d.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                NameAndTags(name = { Text(d.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }) {
+                    Tag(
+                        stringResource(if (d.lan) R.string.share_lan else R.string.share_internet),
+                        MaterialTheme.colorScheme.secondaryContainer,
+                        MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    if (byFiles) LimitTag(limitOf(d.limit.files), over = total.files > d.limit.files)
+                    if (bySize) LimitTag(size(d.limit.bytes), over = total.bytes > d.limit.bytes)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A name with its tags at the end of the line. Where they do not all fit beside it, they go onto lines of
+ * their own under it, rather than cutting the name short or splitting up between its line and the next.
+ */
+@Composable
+private fun NameAndTags(name: @Composable () -> Unit, tags: @Composable () -> Unit) {
+    Layout(contents = listOf(name, {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(TAG_GAP), verticalArrangement = Arrangement.spacedBy(TAG_GAP)) {
+            tags()
+        }
+    })) { (names, flows), constraints ->
+        val gap = CONTROL_GAP.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val wide = names[0].maxIntrinsicWidth(Constraints.Infinity) + gap + flows[0].maxIntrinsicWidth(Constraints.Infinity)
+        val beside = !constraints.hasBoundedWidth || wide <= constraints.maxWidth
+        val n = names[0].measure(loose)
+        val t = flows[0].measure(loose)
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else n.width + gap + t.width
+        if (beside) {
+            val height = maxOf(n.height, t.height)
+            layout(width, height) {
+                n.placeRelative(0, (height - n.height) / 2)
+                t.placeRelative(width - t.width, (height - t.height) / 2)
+            }
+        } else {
+            val under = n.height + TAG_GAP.roundToPx()
+            layout(width, under + t.height) {
+                n.placeRelative(0, 0)
+                t.placeRelative(0, under)
             }
         }
     }
 }
 
 @Composable
-private fun Tag(text: String, container: Color, content: Color, modifier: Modifier = Modifier) {
-    Surface(shape = MaterialTheme.shapes.small, color = container, contentColor = content, modifier = modifier) {
+private fun LimitTag(limit: String, over: Boolean) {
+    Tag(
+        stringResource(R.string.share_limit, limit),
+        if (over) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+        if (over) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun Tag(text: String, container: Color, content: Color) {
+    Surface(shape = MaterialTheme.shapes.small, color = container, contentColor = content) {
         Text(text, style = MaterialTheme.typography.labelMedium, maxLines = 1,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
     }
 }
 
-/** A size in the largest unit it fills, as Settings counts: 1024 to a step. */
+/** A size in the largest unit it fills, as Settings counts: 1024 to a step. A whole number of them stays one. */
 @Composable
 private fun size(bytes: Long): String {
     val u = unitOf(bytes)
-    return number(bytes, u) + " " + UNITS[u]
+    val whole = bytes % (1L shl (10 * u)) == 0L
+    return (if (whole) (bytes shr (10 * u)).toString() else number(bytes, u)) + " " + UNITS[u]
 }
 
 /** Two sizes in the unit of the larger, so they read alike: "12.3 / 45.6 MB". */
@@ -380,6 +450,9 @@ private val UNITS = arrayOf("B", "KB", "MB", "GB", "TB")
 
 /** The size of a [LoadingIndicator] with its container, which its row keeps room for. */
 private val LOADING_SIZE = 48.dp
+
+/** Between two tags, and between a name and the tags under it. */
+private val TAG_GAP = 8.dp
 
 /** How long the sheet shows where the files went before it closes by itself. */
 private const val AUTO_CLOSE_MS = 1_000L

@@ -1,5 +1,6 @@
 package io.github.lcebot.clipsync.sync
 
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.network.Frames
@@ -42,7 +43,7 @@ internal class FrameRouter(
             Wire.T_PING -> Frames.pong(c, Frames.json(f))
             Wire.T_PONG -> {
                 l.ponged()
-                val t4 = System.currentTimeMillis()
+                val t4 = Clock.timeOfDay()
                 val pong = Frames.json(f)
                 val t1 = pong.optLong("t1", 0)
                 val t2 = pong.optLong("t2", 0)

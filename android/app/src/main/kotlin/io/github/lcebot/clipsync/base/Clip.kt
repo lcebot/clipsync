@@ -10,7 +10,10 @@ internal sealed interface Content {
     /** The files it consists of, in order; none for text. */
     val files: List<FileRef>
 
-    /** The user lifted the size limits for it. */
+    /** What the limits are checked against. */
+    val amount: Amount get() = Amount(files.sumOf { it.size }, files.size)
+
+    /** The user lifted the limits for it. */
     val limitWaived: Boolean
 
     /**

@@ -19,7 +19,7 @@ section_sync_service setting_port setting_key psk_show psk_generate psk_replace_
 settings_psk_replace_body psk_replace_ok psk_rotate psk_rotate_title settings_psk_rotate_body
 section_connect_devices switch_discovery switch_direct direct_help peer_add peer_remove
 peer_duplicate peer_empty peer_empty_last paths_none
-section_limits setting_text_kb setting_file_mb setting_file_mb_local switch_relay_opt_out
+section_limits setting_text_kb setting_file_mb setting_file_mb_local setting_files switch_relay_opt_out
 relay_opt_out_help section_files setting_path setting_keep_hours setting_keep_hours_help
 keep_hours_none setting_keep_mb setting_keep_mb_help keep_mb_none
 action_apply action_revert settings_unapplied snack_applied snack_save_failed
@@ -28,7 +28,7 @@ problem_lan_below_internet
 problem_scheme problem_interface problem_port_in_address problem_host_too_long problem_bad_host
 pair_no_key pair_offer_title pair_code_placeholder pair_opening pair_waiting_for pair_offer_gave
 pair_offer_over pair_expired pair_burned pair_cannot_open pair_wrong_code pair_unreachable
-pair_join_title pair_searching pair_none_found pair_search_again pair_pick pair_enter_code
+pair_join_title pair_other_version pair_searching pair_none_found pair_search_again pair_pick pair_enter_code
 pair_code_hint pair_code_length pair_connect pair_cancel pair_checking pair_join_done pair_close
 pair_ask_give_title pair_ask_detail pair_ask_yes pair_ask_refuse pair_offer_hint
 """.split()
@@ -56,6 +56,7 @@ WINDOWS = {
     'read_failed_title': ('Could not read the settings', '无法读取设置'),
     'read_failed_body': ('{0}: {1}\n\nShowing the defaults. Applying overwrites the file.',
                          '{0}：{1}\n\n当前显示默认值，应用后将覆盖该文件。'),
+    'read_denied_body': ('{0}: {1}\n\nShowing the defaults.', '{0}：{1}\n\n当前显示默认值。'),
     'no_config_yet': ('No settings file yet; Apply creates config.json', '尚无设置文件，应用后将创建 config.json'),
     'replace_pc_key_title': ('Replace this PC\'s key?', '替换本机密钥？'),
     'replace_pc_key_body': ('Devices that keep the old key stop connecting to this PC', '仍使用旧密钥的设备将无法连接本机'),

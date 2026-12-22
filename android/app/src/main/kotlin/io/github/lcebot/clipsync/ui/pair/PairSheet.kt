@@ -2,14 +2,12 @@
 
 package io.github.lcebot.clipsync.ui.pair
 
-import android.os.SystemClock
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -73,7 +71,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.network.Mdns
+import io.github.lcebot.clipsync.network.PairJoiner
 import io.github.lcebot.clipsync.network.Pairing
 import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
 import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
@@ -139,17 +139,25 @@ private fun PairSheet(c: PairController, onAllow: () -> Unit, onDismiss: () -> U
     PairOutcomeHaptics(ui)
 
     ModalSheet(closer) {
-        Box(Modifier.fillMaxWidth()) {
-            PairContent(
-                ui = ui,
-                onClose = closer::close,
-                onAllow = onAllow,
-                onBrowse = c::browse,
-                onPick = c::pick,
-                onConnect = c::connect,
-            )
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
-        }
+        PairContent(
+            ui = ui,
+            onClose = closer::close,
+            onAllow = onAllow,
+            onBrowse = c::browse,
+            onPick = c::pick,
+            onConnect = c::connect,
+            // Its height, less what the snackbar needs once the sheet is as tall as it gets.
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        // Under the content and not over it, where the button that moves pairing on is. The sheet grows
+        // to make room, and closes up again.
+        SnackbarHost(
+            snackbar,
+            Modifier
+                .align(Alignment.CenterHorizontally)
+                .clipToBounds()
+                .animateSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
+        )
     }
 
     ask?.let { a ->
@@ -222,6 +230,7 @@ private fun PairContent(
     onBrowse: () -> Unit,
     onPick: (Mdns.Instance) -> Unit,
     onConnect: (Mdns.Instance, String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHaptics()
     val keyboardAway = rememberKeyboardAway()
@@ -239,7 +248,7 @@ private fun PairContent(
     val action = action(ui)
 
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(start = PAGE_SIDE, end = PAGE_SIDE, bottom = PAGE_BOTTOM),
@@ -337,7 +346,9 @@ private fun PairContent(
                 modifier = Modifier.padding(top = SECTION_GAP),
             ) {
                 shown.forEachIndexed { i, device ->
+                    val usable = PairJoiner.otherVersion(device) == null
                     SegmentedListItem(
+                        enabled = usable,
                         onClick = {
                             haptics.tap()
                             onPick(device)
@@ -347,6 +358,9 @@ private fun PairContent(
                         contentPadding = LINE_PADDING,
                         verticalAlignment = Alignment.CenterVertically,
                         leadingContent = { Icon(painterResource(R.drawable.ic_pair), contentDescription = null) },
+                        supportingContent = if (usable) null else {
+                            { Text(stringResource(R.string.pair_other_version)) }
+                        },
                         content = { Text(device.name) },
                     )
                 }
@@ -540,15 +554,15 @@ private fun progressLabel(ui: PairUi): Int? = when (ui) {
 }
 
 /**
- * Whole seconds until [closesAt], by [SystemClock.elapsedRealtime], rounded up, and redrawn exactly
+ * Whole seconds until [closesAt], by [Clock.sinceBoot], rounded up, and redrawn exactly
  * when the displayed number changes rather than on a fixed beat that would drift against it.
  */
 @Composable
 private fun secondsLeft(closesAt: Long): Long {
-    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    var now by remember { mutableLongStateOf(Clock.sinceBoot()) }
     LaunchedEffect(closesAt) {
         while (true) {
-            now = SystemClock.elapsedRealtime()
+            now = Clock.sinceBoot()
             val left = (closesAt - now).coerceAtLeast(0)
             val secs = (left + 999) / 1000
             if (secs <= 0) break

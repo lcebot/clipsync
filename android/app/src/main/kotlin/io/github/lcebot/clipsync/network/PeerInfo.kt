@@ -1,5 +1,7 @@
 package io.github.lcebot.clipsync.network
 
+import io.github.lcebot.clipsync.base.Amount
+
 /**
  * What a peer declared about itself in its HELLO, as this end takes it: fixed for the life of the
  * connection it came over, and there only once the HELLO is ([Introduction]).
@@ -11,7 +13,7 @@ package io.github.lcebot.clipsync.network
  * @param persistent   whether the peer can hold a connection while idle, a capability it declares, not a
  *                     guess
  * @param battery      `mains` | `high` | `medium` | `low`
- * @param lan          Whether the two are on one LAN, which decides the size limit that applies and which
+ * @param lan          Whether the two are on one LAN, which decides the limit that applies and which
  *                     of two links to one peer is kept. It is the dialler's word on both ends, and that
  *                     is deliberate and is what the PC does: both ends must hold the *same* value,
  *                     because link dedup prefers the LAN link over the internet one and two ends that
@@ -26,8 +28,7 @@ package io.github.lcebot.clipsync.network
  *                     dialled. An end that cannot dial out says so, and the other one takes the job.
  * @param maxText      The largest text the peer takes, in bytes. Its frame limit follows from the same
  *                     setting, so a larger text sent anyway would cost the link.
- * @param maxFile      the file limit the peer keeps for itself on links over the internet
- * @param maxFileLocal and on links over its LAN
+ * @param fileLimit    what the peer keeps for itself as the limit of a clip of files on this kind of link
  */
 class PeerInfo private constructor(
     val label: String,
@@ -38,8 +39,7 @@ class PeerInfo private constructor(
     val port: Int,
     val dataOut: Boolean,
     val maxText: Long,
-    val maxFile: Long,
-    val maxFileLocal: Long,
+    val fileLimit: Amount,
 ) {
     internal companion object {
         /**
@@ -50,7 +50,8 @@ class PeerInfo private constructor(
          */
         fun of(h: Hello, reachedAt: String, remotePort: Int, lan: Boolean): PeerInfo {
             return PeerInfo(h.name.ifEmpty { reachedAt }, h.type, h.persistent, h.battery, lan,
-                if (h.has(Hello.K_PORT)) h.port else remotePort, h.dataOut, h.maxText, h.maxFile, h.maxFileLocal)
+                if (h.has(Hello.K_PORT)) h.port else remotePort, h.dataOut, h.maxText,
+                Amount(if (lan) h.maxFileLocal else h.maxFile, h.maxFiles))
         }
     }
 }

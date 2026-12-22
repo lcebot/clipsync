@@ -13,9 +13,9 @@ import android.os.Binder
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
-import android.os.SystemClock
 import android.os.UserManager
 import android.util.Log
+import io.github.lcebot.clipsync.base.Clock
 import java.io.FileInputStream
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -176,7 +176,7 @@ internal object Common {
     fun isOurUid(uidArg: Any?, pidArg: Any?): Boolean {
         return try {
             val uid = uidArg as? Int ?: -1
-            val now = SystemClock.elapsedRealtime()
+            val now = Clock.sinceBoot()
             if (ourUid < 0 || now - uidLookupAt > 600_000L) {
                 uidLookupAt = now
                 ourUid = try {

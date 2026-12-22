@@ -32,6 +32,7 @@ WM_CLIPBOARDUPDATE = 0x031D
 WM_QUIT = 0x0012
 
 _LRESULT = ctypes.c_ssize_t
+CTRL_HANDLER = ctypes.WINFUNCTYPE(wt.BOOL, wt.DWORD)
 WNDPROC = ctypes.WINFUNCTYPE(_LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
 
 
@@ -54,8 +55,8 @@ for fn, res, args in [
     (user32.GetMessageW, wt.BOOL, [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT]),
     (user32.TranslateMessage, wt.BOOL, [ctypes.POINTER(wt.MSG)]),
     (user32.DispatchMessageW, _LRESULT, [ctypes.POINTER(wt.MSG)]),
-    (user32.PostQuitMessage, None, [ctypes.c_int]),
     (user32.PostThreadMessageW, wt.BOOL, [wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM]),
+    (kernel32.SetConsoleCtrlHandler, wt.BOOL, [CTRL_HANDLER, wt.BOOL]),
     (user32.OpenClipboard, wt.BOOL, [wt.HWND]),
     (user32.CloseClipboard, wt.BOOL, []),
     (user32.EmptyClipboard, wt.BOOL, []),
@@ -233,20 +234,24 @@ def read(cfg: Cfg, cache: FileCache):
     # one clip. A folder is skipped with everything in it: walking a tree, whatever its depth and
     # however many entries it holds, is not something a clipboard copy should set off.
     while fmt == CF_HDROP:
+        # All or nothing: over the larger limit, the one for the LAN, no peer could take the whole copy,
+        # and a part of it is not what the user copied.
+        limit = cfg.file_limit(lan=True)
         files = []
         for path in data:
-            if os.path.isfile(path):
-                files.append(Item.from_path(path, digest_of=cache.digest_of))
-            else:
+            if not os.path.isfile(path):
                 log.info('skip %s: not a file', path)
-        if files:
-            # All or nothing: over the larger limit, no peer could take the whole copy, and a part of
-            # it is not what the user copied.
-            total = sum(f.size for f in files)
-            if total > cfg.max_file_any:
-                log.info('skip a copy of %d file(s): %d bytes > every limit', len(files), total)
+                continue
+            if len(files) == limit.count:
+                log.info('skip a copy of more than %d file(s), the limit', limit.count)
                 return None
-            return files[0] if len(files) == 1 else Item.group(files)
+            files.append(Item.from_path(path, digest_of=cache.digest_of))
+        if files:
+            item = files[0] if len(files) == 1 else Item.group(files)
+            if not item.amount.within(limit):
+                log.info('skip a copy of %s, over the limit of %s', item.amount, limit)
+                return None
+            return item
         # Not one file among them. Asked again rather than grabbed along with the paths, because the
         # image or text beside them is rarely wanted and can be costly to render. A copy made in the
         # meantime has other paths, which are then looked at in the same way.

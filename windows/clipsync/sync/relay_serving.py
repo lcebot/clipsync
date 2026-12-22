@@ -6,6 +6,7 @@ import logging
 from typing import NamedTuple
 
 from clipsync.clipboard.clip import Item
+from clipsync.config.checks import Amount
 from clipsync.config.settings import Cfg
 from clipsync.files.offer import Offer
 from clipsync.files.transfer import FAILED, same_peer
@@ -55,15 +56,15 @@ class RelayServing:
         # Over what our link to the originator or to the asker takes: say so now. The asker's walk is
         # driven by our answer, and without one it has nothing to go on but the timeout, per
         # candidate. Lifted limits are lifted here too.
-        size = int(msg.get('size', -1))
+        amount = Amount(int(msg.get('size', -1)), int(msg.get('files', 1)))
         src = str(msg.get('from', ''))
         with self.lock:
             src_ch = self.links.by_peer.get(src)
         if src_ch is None:
             return _Refusal('refused', 'no link to its origin')
-        cap = min(origin.limit, src_ch.limit)
-        if not (waived or 0 <= size <= cap):
-            return _Refusal('refused', f'{size} bytes > {cap} on the links it needs')
+        cap = origin.limit.both(src_ch.limit)
+        if amount.size < 0 or not amount.fits(cap, waived):
+            return _Refusal('refused', f'{amount}, over the limit of {cap} on the links it needs')
         # PC is on mains, so there is no low-battery refusal.
         # A node that is itself waiting declines with `busy`, and that is what caps the depth at one
         # hop by construction rather than by assumption: views are not always consistent; AP

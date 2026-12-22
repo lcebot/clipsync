@@ -2,7 +2,6 @@ package io.github.lcebot.clipsync.base
 
 import android.app.Application
 import android.content.Context
-import android.os.SystemClock
 import android.system.ErrnoException
 import android.system.Os
 import android.system.StructStat
@@ -377,7 +376,7 @@ object Logger {
             t.printStackTrace(PrintWriter(sw))
             text += "\n" + sw.toString().trim()
         }
-        val sb = StringBuilder().append(System.currentTimeMillis()).append(' ').append(level).append(' ')
+        val sb = StringBuilder().append(Clock.timeOfDay()).append(' ').append(level).append(' ')
         // Every line after the first carries the marker, which is what lets the buffer rejoin them.
         for ((i, l) in text.lines().withIndex()) {
             if (i > 0) {
@@ -438,7 +437,7 @@ object Logger {
             flushPending = true
             // No delay once the last flush is that long past, so a lone line is on the disk as soon
             // as it would be if it were written here.
-            scheduleFlush(FLUSH_MS - (SystemClock.elapsedRealtime() - lastFlushAt))
+            scheduleFlush(FLUSH_MS - (Clock.sinceBoot() - lastFlushAt))
         }
     }
 
@@ -457,7 +456,7 @@ object Logger {
     private fun flush() {
         val bytes = synchronized(PENDING_LOCK) {
             flushPending = false
-            lastFlushAt = SystemClock.elapsedRealtime()
+            lastFlushAt = Clock.sinceBoot()
             if (pending.size() == 0) return
             pending.toByteArray().also { pending.reset() }
         }

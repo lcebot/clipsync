@@ -181,6 +181,10 @@ def write_private(path: str, text: str, replace: bool = True) -> str:
         with open(tmp, 'w', encoding='utf-8') as f:
             problem = _protect(tmp)
             f.write(text)
+            # On the disk before it takes the old file's place, or a power cut in the next moments leaves
+            # an empty file under that name: the move can be written down before the contents are.
+            f.flush()
+            os.fsync(f.fileno())
         retry_denied(os.replace if replace else os.rename, tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):

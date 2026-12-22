@@ -34,8 +34,9 @@ Protocol (must match the Android side, see Wire.kt / SecureChannel.kt):
              11 CHUNK u32 index||bytes  12 PULL {sha256,ranges}
              13 END {sha256}          14 ABORT {sha256,reason}
              15 PAIR_ASK  16 PAIR_KEY {psk,port,name,type}
-             17 RELAY_ASK {sha256,size,from,limit_waived}  18 RELAY_OK {sha256}  19 RELAY_NO {sha256,reason}
-             20 PEERS {peers: [{device,name,type,persistent,battery,lan,limit}]}
+             17 RELAY_ASK {sha256,size,files,from,limit_waived}  18 RELAY_OK {sha256}
+             19 RELAY_NO {sha256,reason}
+             20 PEERS {peers: [{device,name,type,persistent,battery,lan,limit,limit_files}]}
 
 Text goes as CLIP (JSON, <= max_bytes; sha256 is always over the LF-normalised text, so the two
 platforms agree about a clip that came from a CRLF clipboard).  Files: an OFFER is answered with
@@ -47,7 +48,8 @@ in place into a pre-sized partial file with a persisted chunk map, so a lost con
 an ABORT (a newer clip superseded the transfer) leaves a resumable partial and the next OFFER/WANT
 moves only what is missing.  Two size limits: max_file_bytes for clients on the internet,
 max_file_bytes_local for clients on the LAN (the client says which in HELLO: it connected via mDNS,
-or the peer address is on one of its own prefixes).
+or the peer address is on one of its own prefixes); and max_files, the number of files of one clip,
+for either.
 
 Received files are stored in `files_dir` (default: received/ next to config.json), which is also the
 transfer cache (a file still there is never transferred again), and put on the clipboard as a file
@@ -56,9 +58,9 @@ and CF_DIB (converted through WIC, see clipsync.clipboard.image) so image editor
 them as pictures. Locally, copied files (Explorer) or an image (screenshot, browser) are offered;
 text goes as CLIP. Several files copied together are one clip, a group: each member is offered with
 the group's id, its place in it and the group's total, the receiver fetches the members one at a time
-and puts them all on the clipboard once the last is in. The limits apply to the group's total, and a
-group or a file whose originator lifted them (`limit_waived`) is taken whatever its size. Folders are
-skipped.
+and puts them all on the clipboard once the last is in. The limits apply to the group as a
+whole, and a group or a file whose originator lifted them (`limit_waived`) is taken up to
+clipsync.config.checks.MOST. Folders are skipped.
 
 Discovery has two independent halves, named for how a peer is found rather than for the route
 taken to it.  `peers` is a list of host names or literal addresses that devices connect to

@@ -460,6 +460,12 @@ class Transfers:
         if f is not None:
             self.end(f, how)
 
+    def pushing(self, sha: str, peer: str) -> bool:
+        """Is this file on its way out to `peer`?"""
+        with self.lock:
+            p = self.pushes.get((sha, peer))
+            return p is not None and not p.stopped
+
     def stop_push(self, sha: str, peer: str):
         """A peer called off what this device sends it."""
         with self.lock:

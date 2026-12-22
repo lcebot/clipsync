@@ -34,13 +34,18 @@ def _on_lan(sock: socket.socket) -> bool:
     Decides which of the two file-size limits applies, so it has to be decided by the dialler; an
     inbound client tells us, but there is nobody to ask on the way out.
 
-    Private, unique-local and link-local addresses are LAN; everything else is treated as the
-    internet. This is deliberately the conservative direction: a peer on the same LAN reached at a
-    *global* IPv6 address is called "internet" and gets the smaller limit, which costs a large
-    transfer that would have been allowed. The opposite error would push a 100 MB file over a
-    metered link. The Android side applies the same ranges and also counts an address on one of
-    its own interface prefixes, which catches a global IPv6 address on the same LAN; doing that
-    here needs per-interface prefixes that local_addresses() does not collect.
+    What Python calls private, which is every range set aside for special use, and link-local
+    addresses are LAN; everything else is treated as the internet. This is deliberately the
+    conservative direction: a peer on the same LAN reached at a *global* IPv6 address is called
+    "internet" and gets the smaller limit, which costs a large transfer that would have been allowed.
+    The opposite error would push a 100 MB file over a metered link. The Android side counts fewer
+    special ranges, and also an address on one of its own interface prefixes, which catches a global
+    IPv6 address on the same LAN; doing that here needs per-interface prefixes that local_addresses()
+    does not collect.
+
+    The wider ranges take in 198.18.0.0/15, which some proxies give every name they resolve, so a peer
+    reached through one counts as on the LAN. That stays so on purpose: what a proxy does is its user's
+    choice, and is not guessed at here.
     """
     try:
         ip = ipaddress.ip_address(sock.getpeername()[0].split('%')[0])
@@ -98,9 +103,9 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
                 ch.bye(refusal)
                 defer = ch.device
             else:
-                log.info('dialled %s (%s, device %s, %s link, file limit %d MB), %d online', peer,
+                log.info('dialled %s (%s, device %s, %s link, limit %s), %d online', peer,
                          ch.name, short_id(ch.device),
-                         'lan' if ch.lan else 'internet', ch.limit // (1024 * 1024), state.links.online())
+                         'lan' if ch.lan else 'internet', ch.limit, state.links.online())
                 backoff = _DIAL_RETRY_MIN
                 reason = run_link(ch, reply, state)
                 if reason == BYE_IDLE:

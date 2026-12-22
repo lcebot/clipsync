@@ -1,6 +1,6 @@
 package io.github.lcebot.clipsync.service
 
-import android.os.SystemClock
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Link
@@ -64,8 +64,8 @@ internal class Heartbeat(
     private fun run() {
         while (device.isRunning()) {
             val interval = if (host.onLan()) PING_WIFI_MS else PING_MOBILE_MS
-            val before = SystemClock.elapsedRealtime()
-            val awakeBefore = SystemClock.uptimeMillis()
+            val before = Clock.sinceBoot()
+            val awakeBefore = Clock.awake()
             try { Thread.sleep(interval) } catch (e: InterruptedException) { return }
             // Two clocks, because "we did not run for ten minutes" and "we were *prevented* from
             // running for ten minutes" are different statements and only the second is a fault.
@@ -83,14 +83,14 @@ internal class Heartbeat(
             // precisely a vendor battery manager freezing us in the background with the screen off
             // and a clip still to deliver, which a screen-based test would silence along with the
             // rest.
-            val late = SystemClock.uptimeMillis() - awakeBefore - interval
+            val late = Clock.awake() - awakeBefore - interval
             val frozen = late > FROZEN_MS
             if (frozen) {
                 // Both numbers, always: the gap between them is how much of the delay was the device
                 // asleep, and printing it is what makes the reasoning above checkable against a real
                 // log rather than only against the documentation.
                 Logger.w("process was frozen for ~" + late / 1000 + " s while the device was awake" +
-                        " (" + (SystemClock.elapsedRealtime() - before - interval) / 1000 +
+                        " (" + (Clock.sinceBoot() - before - interval) / 1000 +
                         " s behind schedule in all); exempt ClipSync from" +
                         " battery optimisation / background limits (see the app)")
                 host.frozen()

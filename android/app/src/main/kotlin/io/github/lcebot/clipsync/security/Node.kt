@@ -132,7 +132,7 @@ object Node {
     }
 
     /**
-     * The size limits this node keeps, as HELLO declares them: set from the configuration like
+     * The limits this node keeps, as HELLO declares them: set from the configuration like
      * [freeze], because a connection builds its HELLO with no configuration in hand.
      */
     @Volatile internal var maxText: Long = 0
@@ -141,11 +141,14 @@ object Node {
         private set
     @Volatile internal var maxFileLocal: Long = 0
         private set
+    @Volatile internal var maxFiles: Int = 0
+        private set
 
     internal fun setLimits(cfg: Config) {
         maxText = cfg.maxBytes.toLong()
         maxFile = cfg.maxFileBytes
         maxFileLocal = cfg.maxFileBytesLocal
+        maxFiles = cfg.maxFiles
     }
 
     /**

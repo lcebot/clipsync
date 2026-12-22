@@ -18,6 +18,13 @@ on:
     types: [published]
   workflow_dispatch:
 
+# A push makes the build of the one before it pointless. It would also harm, because the publish job
+# deletes every artifact but its own, and a build that finishes last is not always the newest. The build of
+# a release has to finish whatever is pushed, and is in a group of its own, as its ref is the tag.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
 permissions:
   contents: read
 

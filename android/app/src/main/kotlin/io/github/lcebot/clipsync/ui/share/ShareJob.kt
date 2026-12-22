@@ -8,6 +8,8 @@ import android.net.Uri
 import android.widget.Toast
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.SyncService
+import io.github.lcebot.clipsync.base.Amount
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.FileGroup
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.ConfigFile
@@ -51,10 +53,13 @@ internal object ShareJob {
         data class Reading(val files: Int) : Ui
 
         /** Over the limit of every device it could go to, or of the one limit they all share. */
-        data class OverLimit(val total: Long, val limit: Long) : Ui
+        data class OverLimit(val total: Amount, val limit: Amount) : Ui
 
         /** Over the limit of some devices only; with none connected, the devices are left out. */
-        data class SomeOver(val total: Long, val devices: List<Device>) : Ui
+        data class SomeOver(val total: Amount, val devices: List<Device>) : Ui
+
+        /** Over [Amount.MOST], which nobody can lift. */
+        data class TooMuch(val total: Amount) : Ui
 
         /**
          * Copying into this app's cache and on to the devices, as one run from 0 to [total].
@@ -83,7 +88,7 @@ internal object ShareJob {
      * A device in the question, with the link the copy takes last and the smallest limit along the
      * way. [relayed] devices fetch through the device listed above them.
      */
-    data class Device(val name: String, val lan: Boolean, val limit: Long, val over: Boolean, val relayed: Boolean)
+    data class Device(val name: String, val lan: Boolean, val limit: Amount, val relayed: Boolean)
 
     /** The answers to the limit question that go ahead with the copy; [cancel] is the one that does not. */
     enum class Choice { SKIP_OVER, ALL }
@@ -105,18 +110,18 @@ internal object ShareJob {
     /** The question on screen, waiting for its answer. */
     private var asked: CompletableDeferred<Choice>? = null
 
-    /** Where a copy of [total] bytes can go, as things stand. */
+    /** Where a copy of [total] can go, as things stand. */
     private class Plan(
-        val total: Long,
+        val total: Amount,
         val routes: List<Routes.Route>,
         val alive: Boolean,
-        val lan: Long,
-        val internet: Long,
+        val lan: Amount,
+        val internet: Amount,
     ) {
         /** Whom the limits keep the copy from: devices, or kinds of link while no device is connected. */
         val refused: Set<String?> =
             if (routes.isNotEmpty()) routes.filter { it.over }.mapTo(HashSet()) { it.peer.device }
-            else setOfNotNull("lan".takeIf { total > lan }, "internet".takeIf { total > internet })
+            else setOfNotNull("lan".takeIf { !total.within(lan) }, "internet".takeIf { !total.within(internet) })
     }
 
     /** `mayRead` tells whether the app that shared a URI may read it itself. Asked off the main thread. */
@@ -128,7 +133,18 @@ internal object ShareJob {
         CopyProgress.clear()
         ui.value = Ui.Reading(uris.size)
         val mine = ++id
-        job = scope.launch { run(ctx.applicationContext, uris, mayRead) }
+        val app = ctx.applicationContext
+        job = scope.launch {
+            try {
+                run(app, uris, mayRead)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                // A provider or the system can fail in ways nothing below expects. Uncaught here it would
+                // take the process with it, and the sync service runs in the same one.
+                Logger.w("share: failed", e)
+                end(app, Ui.Unreadable(nameOf(uris[0])))
+            }
+        }
         return mine
     }
 
@@ -183,25 +199,39 @@ internal object ShareJob {
 
     /** Size the files, ask about the limits if need be, and copy. */
     private suspend fun run(ctx: Context, uris: List<Uri>, mayRead: (Uri) -> Boolean) {
+        // Before anything is asked about each of them.
+        if (uris.size > Amount.MOST.files) {
+            end(ctx, Ui.TooMuch(Amount(0, uris.size)))
+            return
+        }
         val foreign = uris.firstOrNull { !mayRead(it) }
         if (foreign != null) {
             Logger.w("share: refused, the app that shared $foreign may not read it itself")
-            end(ctx, Ui.Unreadable(foreign.lastPathSegment?.substringAfterLast('/') ?: "?"))
+            end(ctx, Ui.Unreadable(nameOf(foreign)))
             return
         }
         val described = uris.map { ProviderFiles.describe(ctx, it) }
-        val p = planFor(ctx, described.sumOf { Math.max(0L, it.second) })
+        val total = Amount(described.sumOf { Math.max(0L, it.second) }, uris.size)
+        if (!total.within(Amount.MOST)) {
+            end(ctx, Ui.TooMuch(total))
+            return
+        }
+        val p = planFor(ctx, total)
         val waived = question(p)?.let { ask(it) } == Choice.ALL
         copy(ctx, uris, described.map { it.first }, p, waived)
     }
 
-    private fun planFor(ctx: Context, total: Long): Plan {
+    /** What to call a file whose provider is not to be asked. */
+    private fun nameOf(uri: Uri): String = uri.lastPathSegment?.substringAfterLast('/') ?: "?"
+
+    private fun planFor(ctx: Context, total: Amount): Plan {
         val p = ConfigFile.raw(ctx)
         val status = Status.read(ctx)
         val alive = status.alive()
         val peers = if (alive) status.peers else emptyList()
-        return Plan(total, Routes.plan(ctx, peers, total), alive, Setting.MAX_FILE_BYTES_LOCAL.of(p),
-                Setting.MAX_FILE_BYTES.of(p))
+        val files = Setting.MAX_FILES.of(p)
+        return Plan(total, Routes.plan(ctx, peers, total), alive, Amount(Setting.MAX_FILE_BYTES_LOCAL.of(p), files),
+                Amount(Setting.MAX_FILE_BYTES.of(p), files))
     }
 
     /**
@@ -214,13 +244,26 @@ internal object ShareJob {
         when {
             over == 0 -> null
             over == p.routes.size || p.routes.map { it.limit }.distinct().size == 1 ->
-                Ui.OverLimit(p.total, p.routes.maxOf { it.limit })
+                Ui.OverLimit(p.total, inTheWay(p.total, p.routes.map { it.limit }))
             else -> Ui.SomeOver(p.total, tree(p.routes))
         }
     } else when {
-        p.total <= p.internet -> null
-        p.total <= p.lan -> Ui.SomeOver(p.total, emptyList())
-        else -> Ui.OverLimit(p.total, Math.max(p.lan, p.internet))
+        p.total.within(p.internet) -> null
+        p.total.within(p.lan) -> Ui.SomeOver(p.total, emptyList())
+        else -> Ui.OverLimit(p.total, inTheWay(p.total, listOf(p.lan, p.internet)))
+    }
+
+    /**
+     * The one limit to name when a copy is over all of `limits`: the most that any of them takes.
+     *
+     * A copy can be within that and still go nowhere, too many files for one device and too large for
+     * another. Then it is the largest of those it is over, of either kind.
+     */
+    private fun inTheWay(total: Amount, limits: List<Amount>): Amount {
+        val most = Amount(limits.maxOf { it.bytes }, limits.maxOf { it.files })
+        if (!total.within(most)) return most
+        return Amount(limits.map { it.bytes }.filter { it < total.bytes }.maxOrNull() ?: most.bytes,
+                limits.map { it.files }.filter { it < total.files }.maxOrNull() ?: most.files)
     }
 
     /** The devices in the order the sheet lists them: each relay followed by the devices it serves. */
@@ -230,7 +273,7 @@ internal object ShareJob {
         fun place(rt: Routes.Route) {
             if (!placed.add(rt.peer.device)) return
             // The last leg of a relayed copy is the relay's LAN, which is how it was chosen.
-            out.add(Device(rt.peer.name ?: "?", rt.via != null || rt.peer.lan, rt.limit, rt.over, rt.via != null))
+            out.add(Device(rt.peer.name ?: "?", rt.via != null || rt.peer.lan, rt.limit, rt.via != null))
             for (c in routes) if (c.via != null && c.via == rt.peer.device) place(c)
         }
         for (rt in routes) if (rt.via == null || routes.none { it.peer.device == rt.via }) place(rt)
@@ -249,47 +292,52 @@ internal object ShareJob {
         var halves = if (going > 0) 2 else 1
         val job = currentCoroutineContext().job
         val clipboard = ctx.getSystemService(ClipboardManager::class.java)
-        var unreadable = ""
-        // Null once a file turned out unreadable: all of them go, or none.
+        var failure: Ui? = null
+        // Null once there is a failure: all of them go, or none.
         val shared = SharedFiles.begin(ctx).use { files ->
             var done = 0L
             var shown = 0L
             for ((i, uri) in uris.withIndex()) {
                 val name = names[i]
-                show(job, Ui.Copying(uris.size, going, done / halves, plan.total, name))
+                show(job, Ui.Copying(uris.size, going, done / halves, plan.total.bytes, name))
                 try {
                     files.copy(uri, name, ProviderFiles.mimeOf(ctx, uri, name)) { n ->
                         job.ensureActive()
                         done += n
-                        val now = System.nanoTime()
-                        if (now - shown > FRAME_NS) {
+                        val now = Clock.sinceBoot()
+                        if (now - shown > FRAME_MS) {
                             shown = now
-                            show(job, Ui.Copying(uris.size, going, done / halves, Math.max(plan.total, done), name))
+                            show(job, Ui.Copying(uris.size, going, done / halves, Math.max(plan.total.bytes, done), name))
                         }
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     Logger.w("share: cannot read $name: $e")
-                    unreadable = name
+                    failure = Ui.Unreadable(name)
                     return@use null
                 }
             }
             // An app that shares a file may not say how large it is, or be wrong about it. The copies
             // tell, and when they are kept from anyone the user has not been asked about, ask now.
             // Before the copies are kept, so that calling it off here leaves nothing behind.
-            if (!waived && files.bytes != plan.total) {
-                val real = planFor(ctx, files.bytes)
+            val copied = Amount(files.bytes, uris.size)
+            if (!copied.within(Amount.MOST)) {
+                failure = Ui.TooMuch(copied)
+                return@use null
+            }
+            if (!waived && copied != plan.total) {
+                val real = planFor(ctx, copied)
                 if (!plan.refused.containsAll(real.refused)) waived = question(real)?.let { ask(it) } == Choice.ALL
                 plan = real
                 going = plan.routes.count { waived || !it.over }
                 halves = if (going > 0) 2 else 1
-                show(job, Ui.Copying(uris.size, going, done / halves, plan.total, names.last()))
+                show(job, Ui.Copying(uris.size, going, done / halves, plan.total.bytes, names.last()))
             }
             val refs = try {
                 files.finish()
             } catch (e: Exception) {
                 Logger.w("share: cannot keep the copies: $e")
-                unreadable = names[0]
+                failure = Ui.Unreadable(names[0])
                 return@use null
             }
             // First file first: an app that pastes a single item takes that one.
@@ -302,7 +350,7 @@ internal object ShareJob {
             ClipboardBridge.Shared(refs, waived, cd).also { ClipboardBridge.shared = it }
         }
         if (shared == null) {
-            end(ctx, Ui.Unreadable(unreadable))
+            end(ctx, failure ?: Ui.Unreadable(names[0]))
             return
         }
         val refs = shared.refs
@@ -365,13 +413,14 @@ internal object ShareJob {
                     ctx.resources.getQuantityString(R.plurals.share_files, outcome.files, outcome.files))
             is Ui.Local -> ctx.getString(R.string.share_local_title)
             is Ui.Unreadable -> ctx.getString(R.string.share_unreadable_body, outcome.name)
+            is Ui.TooMuch -> ctx.getString(overTitle(outcome.total, Amount.MOST))
             else -> return
         }
         withContext(Dispatchers.Main) { Toast.makeText(ctx, text, Toast.LENGTH_SHORT).show() }
     }
 
     /** How often the bar moves while copying here: about a frame, so a fast copy is not a flood. */
-    private const val FRAME_NS = 16_000_000L
+    private const val FRAME_MS = 16L
 
     /**
      * How long the service may take to pick the clip up before the sheet stops waiting for it and

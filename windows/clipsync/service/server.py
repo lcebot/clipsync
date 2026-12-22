@@ -77,9 +77,9 @@ def _client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
             log.info('client %s (%s) refused: %s', addr[0], ch.name, refusal)
             ch.bye(refusal)
             return
-        log.info('client %s connected (%s, device %s, %s link, file limit %d MB), %d online', addr[0],
+        log.info('client %s connected (%s, device %s, %s link, limit %s), %d online', addr[0],
                  ch.name, short_id(ch.device), 'lan' if ch.lan else 'internet',
-                 ch.limit // (1024 * 1024), state.links.online())
+                 ch.limit, state.links.online())
         run_link(ch, hello, state)
     except Exception as e:
         log.info('client %s (%s) dropped: %s', addr[0], channel.name if channel else '?', e)

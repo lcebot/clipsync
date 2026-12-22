@@ -42,6 +42,33 @@ class Problem:
         return self.kind.value.format(*self.values)
 
 
+@dataclasses.dataclass(frozen=True)
+class Amount:
+    """How much a clip of files is, or how much one may be: bytes in total, and a number of files. It is
+    within a limit when it is over neither. Android's Amount is the same."""
+    size: int
+    count: int
+
+    def within(self, limit: 'Amount') -> bool:
+        return self.size <= limit.size and self.count <= limit.count
+
+    def fits(self, limit: 'Amount', lifted: bool) -> bool:
+        """`within`, for a clip whose limits the user may have lifted, which MOST is not one of."""
+        return self.within(MOST if lifted else limit)
+
+    def both(self, other: 'Amount') -> 'Amount':
+        """The limit where both this one and `other` apply."""
+        return Amount(min(self.size, other.size), min(self.count, other.count))
+
+    def __str__(self):
+        return f'{self.count} file(s), {self.size} bytes'
+
+
+# What no clip of files exceeds, whatever the settings say and whoever lifts them. It bounds everything
+# that is done once per file of a clip, so that code can be written for a few hundred of them and need not
+# be made ready for more.
+MOST = Amount(4096 * 1024 * 1024, 256)
+
 _TRUE_WORDS = ('1', 'true', 'yes', 'on')
 
 
@@ -207,9 +234,9 @@ def check_all(raw: dict, *, discovery: bool = None, direct: bool = None) -> dict
         'port': check_port(raw.get('port', '')),
         'psk': check_psk(raw.get('psk', '')),
         'max_bytes': check_range(raw.get('max_bytes', ''), 1024, 64 * 1024 * 1024, 'bytes'),
-        'max_file_bytes': check_range(raw.get('max_file_bytes', ''), 1024 * 1024, 4096 * 1024 * 1024, 'bytes'),
-        'max_file_bytes_local': check_range(raw.get('max_file_bytes_local', ''), 1024 * 1024, 4096 * 1024 * 1024,
-                                            'bytes'),
+        'max_file_bytes': check_range(raw.get('max_file_bytes', ''), 1024 * 1024, MOST.size, 'bytes'),
+        'max_file_bytes_local': check_range(raw.get('max_file_bytes_local', ''), 1024 * 1024, MOST.size, 'bytes'),
+        'max_files': check_range(raw.get('max_files', ''), 1, MOST.count),
         'files_dir': _check_files_dir(raw.get('files_dir', '')),
         'keep_hours': check_range(raw.get('keep_hours', ''), 0, 8760, 'h'),
         'keep_max_mb': check_range(raw.get('keep_max_mb', ''), 0, 1024 * 1024, 'MB'),
