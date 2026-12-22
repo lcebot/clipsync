@@ -113,7 +113,7 @@ class MainActivity : ComponentActivity() {
         // be on top, and offering again would stack a second copy of it.
         if (savedInstanceState == null) {
             lifecycleScope.launch {
-                snapshotFlow { vm.ready }.first { it }
+                val _ = snapshotFlow { vm.ready }.first { it }
                 if (vm.firstRun) {
                     try {
                         openWelcome()

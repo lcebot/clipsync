@@ -266,11 +266,9 @@ object Logger {
                 s.ino = curStat.st_ino
                 s.offset = 0
             }
-            if (cur != null && curStat != null) {
-                val c = readRange(cur, s.offset, curStat.st_size, MAX_FILE_BYTES)
-                chunks.add(c)
-                s.offset = c.next
-            }
+            val c = readRange(cur, s.offset, curStat.st_size, MAX_FILE_BYTES)
+            chunks.add(c)
+            s.offset = c.next
         }
         return chunks
     }
