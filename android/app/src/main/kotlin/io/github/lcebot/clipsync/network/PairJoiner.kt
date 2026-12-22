@@ -12,6 +12,7 @@ import io.github.lcebot.clipsync.config.Keys
 import io.github.lcebot.clipsync.config.Setting
 import org.json.JSONObject
 import java.io.IOException
+import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.Properties
 
@@ -91,9 +92,11 @@ object PairJoiner {
      *
      * @param checking run when a provider address answered and the code is about to be stretched;
      *                 on the calling thread, so an implementation posts and returns
+     * @param opened given each connection as it is made, for the caller to close when it gives up,
+     *               which nothing else ends: the read behind it waits for a person at the other device
      * @throws IOException if the advertisement is unusable, nothing answers, or the code is wrong
      */
-    fun join(ctx: Context, provider: Mdns.Instance, code: String, checking: (() -> Unit)?): Result {
+    fun join(ctx: Context, provider: Mdns.Instance, code: String, opened: (Socket) -> Unit, checking: (() -> Unit)?): Result {
         otherVersion(provider)?.let { throw PairFailure.OtherVersion(it) }
         val salt = Hex.decode(provider.attrs[Pairing.TXT_SALT])
             // Either not one of ours or a truncated record. Refusing beats guessing a salt: a wrong
@@ -101,7 +104,7 @@ object PairJoiner {
             ?: throw PairFailure.NotOffering()
         var key: ByteArray? = null
         try {
-            return dial(ctx, provider) { e ->
+            return dial(ctx, provider, opened) { e ->
                 if (checking != null) checking()
                 Pairing.channelKey(code, salt, e).also { key = it }
             }
@@ -119,7 +122,7 @@ object PairJoiner {
      * One pass over the provider's addresses. `key` turns this end's ephemeral public key into the
      * channel key, inside the handshake with the first address that answers.
      */
-    private fun dial(ctx: Context, provider: Mdns.Instance, key: (ByteArray) -> ByteArray): Result {
+    private fun dial(ctx: Context, provider: Mdns.Instance, opened: (Socket) -> Unit, key: (ByteArray) -> ByteArray): Result {
         val net = network(ctx)
         var last: IOException? = null
         // The addresses of ONE provider: several routes to the same device, not several devices.
@@ -134,8 +137,8 @@ object PairJoiner {
             // that point is the code being wrong, and one that is never answered is the device being
             // unable to, and every address would report either identically, a wrong code while
             // spending one of the provider's attempts each time.
-            val s: java.net.Socket = try {
-                Dialing.toPairing(addr, net)
+            val s: Socket = try {
+                Dialing.toPairing(addr, net).also(opened)
             } catch (e: IOException) {
                 last = e
                 continue

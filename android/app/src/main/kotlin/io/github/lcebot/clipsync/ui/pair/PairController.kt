@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import java.net.Socket
 import java.util.Properties
 
 /**
@@ -42,7 +44,7 @@ sealed interface PairUi {
     /** Local network access was refused, and neither side of pairing works without it. */
     data class NoLocalAccess(override val offering: Boolean) : PairUi
 
-    /** Deriving the channel key, binding and advertising. The code cannot exist yet. */
+    /** Binding and advertising. The code cannot exist yet. */
     data object Opening : PairUi {
         override val offering = true
     }
@@ -68,7 +70,8 @@ sealed interface PairUi {
         override val offering = false
     }
 
-    data class EnteringCode(val device: Mdns.Instance, val error: String?) : PairUi {
+    /** [found] is every device that was found, for the way back to the list. */
+    data class EnteringCode(val device: Mdns.Instance, val error: String?, val found: List<Mdns.Instance>) : PairUi {
         override val offering = false
     }
 
@@ -79,7 +82,7 @@ sealed interface PairUi {
      * "Connecting" over a derivation would describe something that has already happened, at the
      * moment the user is watching for a sign their typing did anything.
      */
-    data class Checking(val device: Mdns.Instance, val connecting: Boolean) : PairUi {
+    data class Checking(val device: Mdns.Instance, val connecting: Boolean, val found: List<Mdns.Instance>) : PairUi {
         override val offering = false
     }
 
@@ -111,8 +114,9 @@ class PairAsk internal constructor(val name: String, val type: String, internal 
  * SECURITY: an open offering window hands the PSK to anyone who knows the code. So the window
  * never outlives what the user can see: [close] shuts the provider, answers any pending question
  * with no, and makes every late callback a no-op; and a provider that finishes opening after [close]
- * is shut the moment it exists rather than left advertising. The owner calls [close] when the sheet
- * goes away for any reason.
+ * is shut the moment it exists rather than left advertising. Getting a key ends there as well: the
+ * connection to the other device closes, and a key that has come over it by then is not taken. The
+ * owner calls [close] when the sheet goes away for any reason.
  *
  * Callbacks from the provider arrive on its own thread; every piece of state here is a StateFlow or
  * guarded by [lock], so no thread needs to be the main one.
@@ -131,6 +135,7 @@ class PairController(
     private val lock = Any()
     private var closed = false
     private var provider: PairProvider? = null
+    private var joining: Socket? = null
     @Volatile
     private var job: Job? = null
 
@@ -205,13 +210,12 @@ class PairController(
                 val v = Properties()
                 Keys.freshKey(v, Crypto.randomPskHex())
                 v.setProperty(Setting.DISCOVERY.key, "true")
-                ConfigFile.save(app, v)
+                if (!takeKey { ConfigFile.save(app, v) }) return@launchIo
             } catch (e: Exception) {
                 Logger.w("pairing: cannot generate a key: $e")
                 finish(offering = true, app.getString(R.string.pair_cannot_generate), PairOutcome.FAILURE)
                 return@launchIo
             }
-            events.keyChanged()
             runService()
             if (!isClosed()) offerStored()
         }
@@ -306,38 +310,65 @@ class PairController(
         }
     }
 
-    fun pick(device: Mdns.Instance) {
-        set(PairUi.EnteringCode(device, error = null))
+    fun pick(device: Mdns.Instance) = update { ui ->
+        if (ui is PairUi.Picking) PairUi.EnteringCode(device, error = null, found = ui.devices) else ui
     }
+
+    /** Back from the code to the devices found. */
+    fun pickAgain() = update { ui -> if (ui is PairUi.EnteringCode) PairUi.Picking(ui.found) else ui }
 
     /**
      * Joins with the typed code. Non-digits are stripped here and not trusted to the field's own
      * filter: a key is not derived from what most keyboards happen to do. Anything but exactly
      * [Pairing.CODE_DIGITS] digits is refused before any work starts.
      */
-    fun connect(device: Mdns.Instance, typed: String) {
+    fun connect(typed: String) {
+        val entering = _ui.value as? PairUi.EnteringCode ?: return
+        val device = entering.device
         val code = Pairing.digitsOnly(typed)
         if (code.length != Pairing.CODE_DIGITS) {
-            set(PairUi.EnteringCode(device, app.getString(R.string.pair_code_length)))
+            set(entering.copy(error = app.getString(R.string.pair_code_length)))
             tell(PairOutcome.FAILURE)
             return
         }
-        set(PairUi.Checking(device, connecting = true))
+        set(PairUi.Checking(device, connecting = true, found = entering.found))
         launchIo {
             try {
-                val r = PairJoiner.join(app, device, code) { set(PairUi.Checking(device, connecting = false)) }
-                PairJoiner.apply(app, r)
-                // Past this line the key is in the file, so the service and the form hear about it
-                // even if the sheet has gone: otherwise the next Apply would save the old key back
-                // over the one just paired.
-                events.keyChanged()
+                val r = PairJoiner.join(app, device, code, opened = ::joiningOver) {
+                    set(PairUi.Checking(device, connecting = false, found = entering.found))
+                }
+                if (!takeKey { PairJoiner.apply(app, r) }) return@launchIo
                 runService()
                 finish(offering = false, app.getString(R.string.pair_join_done, r.name), PairOutcome.SUCCESS)
             } catch (e: Exception) {
                 Logger.i("pairing: $e" + (e.cause?.let { ", caused by $it" } ?: ""))
-                set(PairUi.EnteringCode(device, failureText(e)))
+                set(entering.copy(error = failureText(e)))
                 tell(PairOutcome.FAILURE)
             }
+        }
+    }
+
+    private fun joiningOver(s: Socket) {
+        val late = synchronized(lock) {
+            joining = s
+            closed
+        }
+        if (late) s.close()
+    }
+
+    /**
+     * Saves a new key with `save`, unless the session is over. In one step with [close], so that a user who
+     * leaves has either kept the old key or been told of the new one.
+     *
+     * @return false when the session is over, and nothing was saved
+     */
+    private fun takeKey(save: () -> Unit): Boolean {
+        synchronized(lock) {
+            if (closed) return false
+            save()
+            // Before the sheet can go: otherwise the next Apply would save the old key back over this one.
+            events.keyChanged()
+            return true
         }
     }
 
@@ -358,16 +389,23 @@ class PairController(
     /** Ends the session. Idempotent, and safe from any thread. */
     fun close() {
         val p: PairProvider?
+        val s: Socket?
         synchronized(lock) {
             if (closed) return
             closed = true
             p = provider
             provider = null
+            s = joining
         }
         job?.cancel()
         _ask.value?.answer?.complete(false)
         _ask.value = null
         p?.close()
+        // The read that waits for the other device does not hear of the job's end.
+        try {
+            s?.close()
+        } catch (ignored: IOException) {
+        }
     }
 
     /**

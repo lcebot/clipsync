@@ -29,8 +29,9 @@ class _JoinDialog:
     """
     Which device, when more than one offers, and the code it shows, in one window as on Android.
     One of another version is listed with the reason under it, and cannot be picked; with no other to
-    pick, the list is all there is.  `check(addresses, salt, code)` tries the code and returns what the
-    device answers, or raises.
+    pick, the list is all there is.  "Look again" is always there, because the device that is wanted may
+    have been offered too late to be among those found.  `check(addresses, salt, code)` tries the code
+    and returns what the device answers, or raises.
 
     The window stays while the code is checked, and after a failure, because the other device goes
     on waiting: one wrong digit is then put right here, without looking for the devices again.
@@ -46,6 +47,7 @@ class _JoinDialog:
     def __init__(self, root, found, digits, check):
         self.root, self.found, self.digits, self.check = root, found, digits, check
         self.result = None              # (name, answer), once an answer holds a usable key
+        self.again = False              # whether the user asked for another search
         self.checking = False
         # The rows of `found` that can be picked, by their id in the list, and the one that is.
         self.usable = [str(i) for i, f in enumerate(found) if not f.other_version]
@@ -62,7 +64,9 @@ class _JoinDialog:
         self.entry.grid(row=row + 1, column=0, sticky='w', padx=PAD * 2, pady=(PAD, 0))
         self.hint = ttk.Label(win, text=t('pair_code_hint'), style='Muted.TLabel', wraplength=text_width(win))
         self.hint.grid(row=row + 2, column=0, sticky='w', padx=PAD * 2)
-        self.connect = add_buttons(win, row + 3, (t('pair_cancel'), win.destroy), (t('pair_connect'), self._ok))
+        self.search, _, self.connect = add_buttons(
+            win, row + 3, (t('pair_search_again'), self._look_again), (t('pair_cancel'), win.destroy),
+            (t('pair_connect'), self._ok))
         win.bind('<Escape>', lambda _e: win.destroy())
         if self.usable:
             self._ask_for_code()
@@ -73,9 +77,13 @@ class _JoinDialog:
             self.connect.state(['disabled'])
 
     def show(self):
-        """:return: (name, answer), the answer holding a usable key, or None if cancelled"""
+        """:return: (name, answer), the answer holding a usable key, or None if cancelled or `again`"""
         show_modal(self.win, self.root, self.entry if self.usable else self.box)
         return self.result
+
+    def _look_again(self):
+        self.again = True
+        self.win.destroy()
 
     def _device_list(self):
         win, found = self.win, self.found
@@ -112,7 +120,7 @@ class _JoinDialog:
 
     def _set_checking(self, on):
         self.checking = on
-        for widget in (self.entry, self.connect):
+        for widget in (self.entry, self.search, self.connect):
             widget.state(['disabled' if on else '!disabled'])
         if self.box is not None:
             self.box.configure(selectmode='none' if on else 'browse')
@@ -212,8 +220,8 @@ class _OfferDialog:
 
     # -- on the provider's threads --
     def _open(self):
-        # Off tk's thread: the key derivation, the port search and the mDNS name probe take about
-        # a second between them, which would hold the dialog frozen on its "opening" line.
+        # Off tk's thread: the port search and the mDNS name probe take a moment, which would hold the
+        # dialog frozen on its "opening" line.
         try:
             p = self.pairing.Provider(stored_key, self.base_port, self._ask, self._paired, self._closed)
         except Exception as e:                  # noqa: BLE001 - the message is the user's to read
@@ -328,14 +336,16 @@ class Pairing:
                 notice(self.root, t('pair_join_title'), t('pair_cannot_open', e))
                 return
             if found:
-                break
-            if not confirm(self.root, t('pair_join_title'), t('pair_none_found'), t('pair_search_again'),
-                           t('pair_cancel')):
+                dialog = _JoinDialog(self.root, found, pairing.CODE_DIGITS, pairing.join)
+                joined = dialog.show()
+                if joined is not None:
+                    break
+                if not dialog.again:
+                    return
+            elif not confirm(self.root, t('pair_join_title'), t('pair_none_found'), t('pair_search_again'),
+                             t('pair_cancel')):
                 return
 
-        joined = _JoinDialog(self.root, found, pairing.CODE_DIGITS, pairing.join).show()
-        if joined is None:
-            return
         name, answer = joined
         # Saved straight away, like Android.
         patch = {'psk': answer['psk'].strip().lower()}

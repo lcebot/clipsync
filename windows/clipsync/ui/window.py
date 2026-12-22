@@ -84,18 +84,27 @@ class SettingsWindow:
         canvas.configure(yscrollcommand=scroll.set)
         canvas.pack(side='left', fill='both', expand=True)
         scroll.pack(side='right', fill='y')
-        # One line per event, not a magnitude computed from event.delta: a physical wheel reports
-        # delta in multiples of 120, but Windows delivers a touchpad's two-finger scroll as the same
-        # <MouseWheel> event with much smaller deltas, several times a second, and "-delta // 120"
-        # floors most of those to zero. Reading only the sign and moving one unit per event scrolls
-        # correctly for both, and the touchpad's own event rate is what makes it feel continuous.
+
+        def over_page(e):
+            # bind_all is for the whole program, and the page is not to move under an open dialog. The
+            # scrollbar scrolls the page by itself.
+            return isinstance(e.widget, tk.Misc) and e.widget.winfo_toplevel() is master and e.widget is not scroll
 
         def wheel(e):
-            # bind_all is for the whole program, and the page is not to move under an open dialog.
-            if isinstance(e.widget, tk.Misc) and e.widget.winfo_toplevel() is master:
-                canvas.yview_scroll(-1 if e.delta > 0 else 1, 'units')
+            # 120 for each notch, and more in one event when the wheel turns fast.
+            if over_page(e):
+                canvas.yview_scroll(-round(e.delta / 120), 'units')
+
+        def touchpad(e):
+            # Tk tells a touchpad from a wheel by a distance that is not a whole notch, and gives it in
+            # pixels, both directions packed into one number.
+            if over_page(e):
+                _, down = master.tk.call('tk::PreciseScrollDeltas', e.delta)
+                moved = master.tk.call('tk::ScaleNum', -int(down))
+                canvas.yview_moveto((canvas.canvasy(0) + float(moved)) / body.winfo_height())
 
         canvas.bind_all('<MouseWheel>', wheel)
+        canvas.bind_all('<TouchpadScroll>', touchpad)
 
         def follow(e):
             # The control Tab has moved to can be outside of what the canvas shows. As much again is kept

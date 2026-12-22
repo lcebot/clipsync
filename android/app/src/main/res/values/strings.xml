@@ -212,8 +212,8 @@
          real one arrives, and eleven characters against nine is a fifth of the line. Same digit
          count (Pairing.CODE_DIGITS), same two spaces, same places. -->
     <string name="pair_code_placeholder" translatable="false">114 514 191</string>
-    <!-- On screen for longer than "Starting" suggests: opening a window derives the channel key
-         first (Pairing.SCRYPT_N), then binds a socket and registers an mDNS advertisement. It is
+    <!-- On screen for longer than "Starting" suggests: opening a window binds a socket and waits for
+         the system to take an mDNS advertisement. It is
          deliberately not more specific, unlike the joining side, nobody has just typed anything,
          so there is no action of the user's whose effect is in doubt. -->
     <string name="pair_opening">Getting ready</string>

@@ -2,6 +2,7 @@
 
 package io.github.lcebot.clipsync.ui.pair
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -141,6 +142,7 @@ private fun PairSheet(c: PairController, onAllow: () -> Unit, onDismiss: () -> U
             onAllow = onAllow,
             onBrowse = c::browse,
             onPick = c::pick,
+            onPickAgain = c::pickAgain,
             onConnect = c::connect,
             // Its height, less what the snackbar needs once the sheet is as tall as it gets.
             modifier = Modifier.weight(1f, fill = false),
@@ -215,7 +217,8 @@ private fun PairContent(
     onAllow: () -> Unit,
     onBrowse: () -> Unit,
     onPick: (Mdns.Instance) -> Unit,
-    onConnect: (Mdns.Instance, String) -> Unit,
+    onPickAgain: () -> Unit,
+    onConnect: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberHaptics()
@@ -228,10 +231,12 @@ private fun PairContent(
             Action.CANCEL, Action.DONE, Action.CLOSE -> onClose()
             Action.ALLOW -> onAllow()
             Action.SEARCH_AGAIN -> onBrowse()
-            Action.CONNECT -> if (entering != null) onConnect(entering.device, codeField.text.toString())
+            Action.CONNECT -> onConnect(codeField.text.toString())
         }
     }
     val action = action(ui)
+    // A step back and not out of the sheet, which has no way to the other devices but a new search.
+    BackHandler(enabled = entering != null, onBack = onPickAgain)
 
     SheetPage(
         title = stringResource(if (ui.offering) R.string.pair_offer_title else R.string.pair_join_title),
@@ -262,31 +267,14 @@ private fun PairContent(
         }
 
         Reveal(value = progressLabel(ui)) { shown ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, top = SECTION_GAP),
-            ) {
-                // M3 Expressive's own waiting shape. Indeterminate because nothing here knows how
-                // long a multicast answer or a derivation takes.
-                LoadingIndicator()
-                CrossfadeLabel(
-                    targetState = shown,
-                    alignment = Alignment.CenterStart,
-                    label = "pair-progress",
-                    modifier = Modifier.padding(start = CONTROL_GAP).weight(1f),
-                ) { label ->
-                    // The seconds are read in here and not part of what the label fades on, so each
-                    // one changes only its digits, which keep one width between them.
-                    Text(
-                        text = if (label == R.string.pair_waiting_for && offered != null) {
-                            stringResource(label, secondsLeft(offered.closesAt))
-                        } else {
-                            stringResource(label)
-                        },
-                        style = MaterialTheme.typography.bodyMedium.withTabularFigures(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            Waiting(
+                shown,
+                Modifier.fillMaxWidth().padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, top = SECTION_GAP),
+            ) { label ->
+                // The seconds are read in here and not part of what the label fades on, so each
+                // one changes only its digits, which keep one width between them.
+                if (label == R.string.pair_waiting_for && offered != null) stringResource(label, secondsLeft(offered.closesAt))
+                else stringResource(label)
             }
         }
 
@@ -385,7 +373,7 @@ private fun PairContent(
                 outputTransformation = CodeGrouping,
                 // A digits keyboard: the code is not a secret from the person holding the phone.
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                onKeyboardAction = { if (entering != null) onConnect(entering.device, codeField.text.toString()) },
+                onKeyboardAction = { onConnect(codeField.text.toString()) },
                 lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace, letterSpacing = 0.2.em),
                 modifier = Modifier
@@ -395,7 +383,11 @@ private fun PairContent(
             )
         }
 
-        Reveal(value = action?.takeUnless { it.closes }) { onward ->
+        // The check waits where the press that began it was, so that the field above stays in its place, with
+        // the keyboard up and the user looking at it for the answer.
+        val foot = if (checking != null) Foot.Wait else action?.takeUnless { it.closes }?.let { Foot.Press(it) }
+        val step = lastNonNull(checking?.let { if (it.connecting) R.string.pair_connecting else R.string.pair_checking })
+        Reveal(value = foot) { shown ->
             Row(
                 horizontalArrangement = Arrangement.End,
                 modifier = Modifier
@@ -404,10 +396,41 @@ private fun PairContent(
             ) {
                 // One button changing its label as the conversation moves on, rather than one
                 // button leaving and another arriving in its place.
-                CrossfadeLabel(targetState = onward, alignment = Alignment.CenterEnd, label = "pair-action") { a ->
-                    ActionButton(a, act)
+                CrossfadeLabel(targetState = shown, alignment = Alignment.CenterEnd, label = "pair-action") { f ->
+                    when (f) {
+                        is Foot.Press -> ActionButton(f.action, act)
+                        is Foot.Wait -> if (step != null) Waiting(step) { stringResource(it) }
+                    }
                 }
             }
+        }
+    }
+}
+
+/** What the foot of the sheet holds: the button that moves the conversation on, or the wait it began. */
+private sealed interface Foot {
+    data class Press(val action: Action) : Foot
+    data object Wait : Foot
+}
+
+/** Something is being waited for: what, as `text` words it for [label], beside the loading indicator. */
+@Composable
+private fun Waiting(label: Int, modifier: Modifier = Modifier, text: @Composable (Int) -> String) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
+        // M3 Expressive's own waiting shape. Indeterminate because nothing here knows how
+        // long a multicast answer or a derivation takes.
+        LoadingIndicator()
+        CrossfadeLabel(
+            targetState = label,
+            alignment = Alignment.CenterStart,
+            label = "pair-progress",
+            modifier = Modifier.padding(start = CONTROL_GAP).weight(1f, fill = false),
+        ) { shown ->
+            Text(
+                text = text(shown),
+                style = MaterialTheme.typography.bodyMedium.withTabularFigures(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -502,12 +525,11 @@ private fun body(ui: PairUi): String = when (ui) {
     is PairUi.Finished -> ui.message
 }
 
-/** The one line beside the loading indicator, or null when nothing is being waited on. */
+/** What the sheet waits for with nothing pressed, or null. A check waits in the place of its button, see [Foot]. */
 private fun progressLabel(ui: PairUi): Int? = when (ui) {
     is PairUi.Opening -> R.string.pair_opening
     is PairUi.Offering -> R.string.pair_waiting_for
     is PairUi.Browsing -> R.string.pair_searching
-    is PairUi.Checking -> if (ui.connecting) R.string.pair_connecting else R.string.pair_checking
     else -> null
 }
 
@@ -547,7 +569,8 @@ private fun action(ui: PairUi): Action? = when (ui) {
     is PairUi.NoneFound -> Action.SEARCH_AGAIN
     is PairUi.EnteringCode -> Action.CONNECT
     is PairUi.Finished -> Action.CLOSE
-    is PairUi.Picking -> if (ui.devices.all { PairJoiner.otherVersion(it) != null }) Action.SEARCH_AGAIN else null
+    // The device that is wanted may have been offered too late to be among those found.
+    is PairUi.Picking -> Action.SEARCH_AGAIN
     is PairUi.Browsing, is PairUi.Checking -> null
 }
 

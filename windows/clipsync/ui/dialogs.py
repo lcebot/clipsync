@@ -55,14 +55,16 @@ def open_dialog(parent, title):
 
 
 def add_buttons(win, row, *buttons):
-    """The dialog's buttons at its bottom right, the last one the accented default, which is returned."""
+    """The dialog's buttons at its bottom right, the last one the accented default."""
     bar = ttk.Frame(win)
     bar.grid(row=row, column=0, sticky='e', padx=PAD * 2, pady=PAD * 2)
+    made = []
     for i, (text, command) in enumerate(buttons):
         last = i == len(buttons) - 1
         button = ttk.Button(bar, text=text, command=command, style='Accent.TButton' if last else 'TButton')
         button.pack(side='left', padx=(PAD if i else 0, 0))
-    return button
+        made.append(button)
+    return made
 
 
 def _add_body(win, text):
