@@ -393,6 +393,7 @@ class SyncService : Service() {
             sessions.close()           // a session bound to the old network is dead anyway
             discovery.rebrowse()
             wake()
+            status.refresh()           // no link may end or come up here to say that there is a network
         }
 
         override fun lost(n: Network) {
