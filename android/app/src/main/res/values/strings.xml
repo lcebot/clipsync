@@ -13,9 +13,8 @@
     <!-- The label on the bar that holds Revert and Apply while the form differs from the file. -->
     <string name="settings_unapplied">Unapplied changes</string>
     <!-- The main switch at the top of Settings, which starts and stops syncing. Named for what it
-         runs, so the snackbar after a stop can point back at it by name. The section under it shares
-         the name, because its settings are the service's own. -->
-    <string name="switch_service">Sync service</string>
+         does for its user, and the snackbar after a stop points back at it by this name. -->
+    <string name="switch_service">Sync clipboard</string>
 
     <!-- navigation -->
     <string name="nav_settings">Settings</string>
@@ -309,7 +308,7 @@
     <string name="pair_cannot_generate">Could not save the new key</string>
 
     <!-- snackbars. Copying has none: the system confirms every clipboard write itself. -->
-    <string name="snack_stopped">Sync stopped; turn on the Sync service switch to resume</string>
+    <string name="snack_stopped">Sync stopped; turn on the Sync clipboard switch to resume</string>
     <string name="snack_applied">Saved and applied</string>
     <!-- Applied while the service is stopped: the file has the values, and the service takes them
          when it is turned on. -->

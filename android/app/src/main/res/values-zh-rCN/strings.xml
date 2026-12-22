@@ -4,7 +4,7 @@
     <string name="action_apply">应用</string>
     <string name="action_revert">还原</string>
     <string name="settings_unapplied">有未应用的更改</string>
-    <string name="switch_service">同步服务</string>
+    <string name="switch_service">同步剪贴板</string>
     <string name="nav_settings">设置</string>
     <string name="nav_log">日志</string>
     <string name="battery_on">在电池优化中为 ClipSync 设为“无限制”，并允许自启动</string>
@@ -137,7 +137,7 @@
     <string name="welcome_choose_body">设备间通过密钥互相认证。可以与已有设备配对并获取对方的密钥，也可以生成新密钥后提供给其他设备。密钥默认自动轮换，可在设置中关闭。</string>
     <string name="first_run_manual">手动设置</string>
     <string name="pair_cannot_generate">无法保存新密钥</string>
-    <string name="snack_stopped">同步已停止，恢复同步需手动开启“同步服务”开关</string>
+    <string name="snack_stopped">同步已停止，恢复同步需手动开启“同步剪贴板”开关</string>
     <string name="snack_applied">已保存并应用</string>
     <string name="snack_saved">已保存</string>
     <string name="snack_save_failed">保存失败：%1$s</string>

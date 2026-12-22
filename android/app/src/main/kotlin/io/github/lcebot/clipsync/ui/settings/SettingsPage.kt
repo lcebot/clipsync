@@ -240,7 +240,7 @@ internal fun SettingsPage(
             }
         }
 
-        // How the service itself runs, under the switch's name and at the end: pairing sets the key,
+        // How the service itself runs, at the end because it is hardly ever changed: pairing sets the key,
         // and the rest has a default that suits most devices.
         Section(title = stringResource(R.string.section_sync_service)) {
             row { NumberRow(it, R.string.setting_port, settings.port, validation.port ?: problem.on("port"), finder) }
