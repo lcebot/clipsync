@@ -160,9 +160,9 @@ private fun ChoosePage(onJoin: () -> Unit, onGenerate: () -> Unit, onManual: () 
     WelcomePage(
         title = stringResource(R.string.welcome_choose_title),
         body = stringResource(R.string.welcome_choose_body),
-        // What happens to the key from here on, under how to get one: rotation is on unless the
-        // user turns it off, so they hear of it before it first happens.
-        notes = listOf(stringResource(R.string.settings_psk_rotate_body), stringResource(R.string.welcome_rotate_default)),
+        // What the rotation the body ends with does to the key: it is on unless the user turns it off,
+        // so they hear of it before it first happens.
+        note = stringResource(R.string.settings_psk_rotate_body),
         illustration = { Art() },
     ) {
         // Filled, then tonal, then text: the emphasis ladder IS the recommendation. Taking the key
@@ -200,17 +200,17 @@ private fun ChoosePage(onJoin: () -> Unit, onGenerate: () -> Unit, onManual: () 
  * The text scrolls between the two when a short or landscape window cannot fit it, rather than
  * pushing the buttons off screen, since the buttons are the only way forward.
  *
- * [notes] follow the body in smaller type, as what to know rather than what to do.
+ * [note] follows the body in smaller type, as what to know rather than what to do.
  *
  * [entrance] brings in each part in its turn, in reading order: the illustration, the title, the
- * body with its notes, and the buttons. The illustration's part is only as large as its drawing, so
+ * body with its note, and the buttons. The illustration's part is only as large as its drawing, so
  * a hero that grows does so about its own centre.
  */
 @Composable
 private fun WelcomePage(
     title: String,
     body: String,
-    notes: List<String> = emptyList(),
+    note: String? = null,
     illustration: @Composable () -> Unit,
     entrance: Entrance = rememberEntrance(animate = false),
     buttons: @Composable ColumnScope.() -> Unit,
@@ -245,7 +245,7 @@ private fun WelcomePage(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = SECTION_GAP).fillMaxWidth(),
                         )
-                        for (note in notes) {
+                        if (note != null) {
                             Text(
                                 text = note,
                                 style = MaterialTheme.typography.bodyMedium,

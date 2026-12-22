@@ -133,8 +133,7 @@
     <string name="pair_ask_yes">发送</string>
     <string name="welcome_next">开始</string>
     <string name="welcome_choose_title">设置密钥</string>
-    <string name="welcome_rotate_default">密钥默认自动轮换，可在设置中关闭</string>
-    <string name="welcome_choose_body">设备间通过密钥互相认证。可以与已有设备配对并获取对方的密钥，也可以生成新密钥后提供给其他设备。</string>
+    <string name="welcome_choose_body">设备间通过密钥互相认证。可以与已有设备配对并获取对方的密钥，也可以生成新密钥后提供给其他设备。密钥默认自动轮换，可在设置中关闭。</string>
     <string name="first_run_manual">手动设置</string>
     <string name="pair_cannot_generate">无法保存新密钥</string>
     <string name="snack_stopped">同步已停止，恢复同步需手动开启“同步服务”开关</string>

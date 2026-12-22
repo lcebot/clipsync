@@ -301,8 +301,7 @@
     <string name="welcome_title" translatable="false">ClipSync</string>
     <string name="welcome_next">Get started</string>
     <string name="welcome_choose_title">Set up the key</string>
-    <string name="welcome_rotate_default">Key rotation is on by default; you can turn it off in Settings.</string>
-    <string name="welcome_choose_body">Devices authenticate each other with a key. Pair with a device that has one to get its key, or create a new key and give it to other devices.</string>
+    <string name="welcome_choose_body">Devices authenticate each other with a key. Pair with a device that has one to get its key, or create a new key and give it to other devices. Key rotation is on by default; you can turn it off in Settings.</string>
     <!-- The escape hatch, and a neutral button rather than a peer of the other two: typing 64 hex
          characters is what pairing exists to avoid. -->
     <string name="first_run_manual">Set up manually</string>
