@@ -114,9 +114,14 @@ internal class Pushes internal constructor(
     private val queue = ArrayList<Push>()
     private val pulls = ArrayList<Pull>()
 
-    /** The files going out or about to, which have to stay where they are. */
+    /**
+     * The files going out or about to, which have to stay where they are. A stopped pull needs its file no
+     * more, although it is listed until its thread has noticed: whoever stopped it may sweep right after.
+     */
     internal fun files(): List<FileRef> {
-        synchronized(this) { return listOfNotNull(running).plus(queue).map { it.ref } + pulls.mapNotNull { it.ref } }
+        synchronized(this) {
+            return listOfNotNull(running).plus(queue).map { it.ref } + pulls.filter { !it.stopped }.mapNotNull { it.ref }
+        }
     }
 
     internal fun busy(): Boolean {

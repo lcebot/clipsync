@@ -178,9 +178,10 @@ internal class Fetch(val partial: Partial, offer: Offer, origin: Link, private v
  * that still turns up for it finds no transfer in progress.
  *
  * **Locking.** One monitor, this object's, guards the map and the state of every fetch in it, and it is
- * never held across a call into another class that locks, [Partial] included. The one exception
- * is opening the partial file, which has to be a single step with looking the hash up, or two peers
- * offering the same file would each open one. A decision taken outside the monitor is checked against
+ * never held across a call into another class that locks, [Partial] included. The exceptions are
+ * opening the partial file, which has to be a single step with looking the hash up, or two peers
+ * offering the same file would each open one, and deleting an old one, which must not happen between
+ * the two (see [Fetches.unlessFetching]). A decision taken outside the monitor is checked against
  * [Fetch.asked] when it is carried out, so that a WANT sent in between wins.
  */
 internal class Fetches internal constructor(

@@ -96,6 +96,12 @@ class ShareActivity : ComponentActivity() {
         outState.putLong(KEY_ID, mine)
     }
 
+    /** A sheet that a finger caught as it slid away stays open, and is left once the app is out of view. */
+    override fun onStop() {
+        super.onStop()
+        if (sliding && !isChangingConfigurations) leave()
+    }
+
     /**
      * Leaves the copy to carry on behind the app it came from, or finishes when it has ended. A newer
      * share can start while this sheet slides away, and that one is not this activity's to touch.
