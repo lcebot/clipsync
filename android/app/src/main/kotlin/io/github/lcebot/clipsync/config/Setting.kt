@@ -1,6 +1,5 @@
 package io.github.lcebot.clipsync.config
 
-import java.util.Locale
 import java.util.Properties
 
 /**
@@ -21,20 +20,17 @@ internal class Setting<T : Any> private constructor(
     fun text(p: Properties): String = p.getProperty(key, default)
 
     /** The value, or the default's where the text is none. */
-    fun of(p: Properties): T = read(trimmed(text(p))) ?: checkNotNull(read(default)) { key }
+    fun of(p: Properties): T = read(text(p).trim()) ?: checkNotNull(read(default)) { key }
 
     companion object {
         private val INT: (String) -> Int? = { it.toIntOrNull() }
         private val LONG: (String) -> Long? = { it.toLongOrNull() }
-        private val FLAG: (String) -> Boolean? = { it.lowercase(Locale.ROOT) in setOf("true", "1", "yes", "on") }
+        private val FLAG: (String) -> Boolean? = { it.lowercase() in setOf("true", "1", "yes", "on") }
         private val TEXT: (String) -> String? = { it }
-        private val HEX: (String) -> String? = { it.lowercase(Locale.ROOT) }
+        private val HEX: (String) -> String? = { it.lowercase() }
         // Superseded keys are a comma list like the addresses, because Properties holds strings and this
         // is the shape the file already uses for one.
         private val LIST: (String) -> List<String>? = { Config.peerList(it) }
-
-        /** As `String.trim()` in Java: every character up to and including U+0020, from both ends. */
-        private fun trimmed(s: String): String = s.trim { it <= ' ' }
 
         val PEERS = Setting("peers", "", LIST)
         val DIRECT = Setting("direct", "false", FLAG)                   // nothing to dial until the user adds an address

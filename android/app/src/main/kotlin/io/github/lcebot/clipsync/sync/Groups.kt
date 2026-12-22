@@ -1,6 +1,7 @@
 package io.github.lcebot.clipsync.sync
 
 import android.net.Uri
+import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.files.Offer
 import io.github.lcebot.clipsync.network.Link
 
@@ -16,6 +17,7 @@ internal class GroupFetch(offer: Offer, place: Offer.Place, var origin: Link) {
     val members = HashMap<Int, Offer>()           // index: the member's OFFER
     val uris = HashMap<Int, Uri>()                // index: where the member is, once it is here
     var active: String? = null                    // the member being fetched now
+    val refetched = HashSet<String>()             // members that were here, were lost, and are fetched again
 
     /**
      * Another OFFER of a member, of this round of them or a later one. [offer] is the newest: it
@@ -42,6 +44,9 @@ internal class Groups internal constructor(private val host: Host) {
     internal interface Host {
         /** Get one member from the peer at `l`, `total` being what the size limits are checked against. */
         fun fetch(l: Link, o: Offer, total: Long)
+
+        /** Where the file `o` offers is on this device, as it was offered, or null. May read the file. */
+        fun onHand(o: Offer): Uri?
 
         /** Every member of `g` is here. */
         fun complete(g: GroupFetch)
@@ -89,6 +94,7 @@ internal class Groups internal constructor(private val host: Host) {
      * reconnect or a catch-up: it is asked for again, which resumes it from its partial file.
      */
     internal fun advance(g: GroupFetch, again: Boolean) {
+        if (shasIfFull(g).isNotEmpty()) lookAgain(g)
         var next: Offer? = null
         var origin: Link? = null
         synchronized(this) {
@@ -111,6 +117,36 @@ internal class Groups internal constructor(private val host: Host) {
         host.fetch(l, o, g.total)
     }
 
+    /** The hashes of the members of `g` once every one of them has been here, and none before. */
+    internal fun shasIfFull(g: GroupFetch): List<String> {
+        synchronized(this) { return if (g.uris.size == g.count) g.members.values.map { it.sha } else emptyList() }
+    }
+
+    /**
+     * Every member of `g` has been here, the first perhaps long before the last, and the folder is the
+     * user's. A member that was edited, moved or deleted meanwhile is no longer taken for here, so that it
+     * is fetched like any other, once: a file that something removes each time it arrives ends the group
+     * instead of being fetched for ever.
+     */
+    private fun lookAgain(g: GroupFetch) {
+        val members = synchronized(this) { HashMap(g.members) }
+        val found = members.mapValues { (_, o) -> host.onHand(o) }
+        val lost = members.filterKeys { found[it] == null }.values.mapTo(HashSet()) { it.sha }
+        synchronized(this) {
+            if (groups[g.id] !== g) return
+            if (lost.any { it in g.refetched }) {
+                groups.remove(g.id)
+                Logger.w("group: a file of it is gone again right after it arrived, given up")
+                return
+            }
+            g.refetched.addAll(lost)
+            g.uris.clear()
+            for ((i, uri) in found) if (uri != null) g.uris[i] = uri
+        }
+        if (lost.isNotEmpty())
+            Logger.i("group: " + lost.size + " file(s) changed or gone since they arrived, fetching them again")
+    }
+
     /** A file finished arriving. When it is a member of a group, the newest one it is in, that moves on. */
     internal fun arrived(sha: String, uri: Uri) {
         val g = synchronized(this) {
@@ -129,6 +165,11 @@ internal class Groups internal constructor(private val host: Host) {
 
     private fun dropLocked(l: Link, o: Offer) {
         groups.values.removeIf { it.origin === l && !o.olderThan(it.offer) }
+    }
+
+    /** Drop every group that is an older clip than [o], whoever is giving it to us. */
+    internal fun dropOlder(o: Offer) {
+        synchronized(this) { groups.values.removeIf { it.offer.olderThan(o) } }
     }
 
     /** Drop them all: a clip newer than any of them was copied here. */

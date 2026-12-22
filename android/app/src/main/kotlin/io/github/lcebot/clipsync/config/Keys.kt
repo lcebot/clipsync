@@ -128,7 +128,7 @@ object Keys {
         init {
             this.psk = psk ?: ""
             this.next = next ?: ""
-            this.old = if (old == null) java.util.List.of() else java.util.List.copyOf(old)
+            this.old = old?.toList() ?: emptyList()
             this.since = since
             this.retireAt = retireAt
             this.agreedAt = agreedAt

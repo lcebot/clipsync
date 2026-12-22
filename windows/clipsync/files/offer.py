@@ -165,6 +165,10 @@ class Offer:
             raise ValueError('malformed group offer')
         return offer
 
+    def older_than(self, other: 'Offer') -> bool:
+        """Is this an older clip than the one `other` offers? Both versions are in this node's clock."""
+        return (self.ts, self.author) < (other.ts, other.author)
+
     def at(self, other: 'Offer') -> 'Offer':
         """This offer at the version of another one of the same file, and in its place in a group."""
         return dataclasses.replace(self, seq=other.seq, ts=other.ts, author=other.author, bundle=other.bundle,

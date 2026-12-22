@@ -1,9 +1,13 @@
 """
 ClipSync - the groups of files on their way here, each of which becomes one clip.
 """
+import logging
+
 from clipsync.files.offer import Offer
 from clipsync.network.link import LinkConnection
 from clipsync.network.links import Links
+
+log = logging.getLogger('clipsync')
 
 
 class GroupFetch:
@@ -16,6 +20,7 @@ class GroupFetch:
         self.members = {}      # index: the member's Offer
         self.paths = {}        # index: where the member is on disk, once it is
         self.active = None     # the digest of the member being fetched
+        self.refetched = set() # the digests that were here, were lost, and are fetched a second time
 
 
 class Groups:
@@ -69,6 +74,10 @@ class Groups:
         reconnect or a catch-up: it is asked for again, which resumes it from its partial file.
         """
         with self.lock:
+            full = len(g.paths) == g.count
+        if full:
+            self._look_again(g)
+        with self.lock:
             if self.groups.get(g.id) is not g:
                 return                          # superseded or already applied
             complete = len(g.paths) == g.count
@@ -88,6 +97,30 @@ class Groups:
         else:
             self.files.fetch(offer, origin, g.total, g.offer.limit_waived)
 
+    def _look_again(self, g: GroupFetch):
+        """
+        Every member of `g` has been here, the first perhaps long before the last, and the folder is the
+        user's. A member that was edited, moved or deleted meanwhile is no longer taken for here, so that
+        it is fetched like any other, once: a file that something removes each time it arrives, as a virus
+        scanner does, ends the group instead of being fetched for ever.
+        """
+        with self.lock:
+            members = dict(g.members)
+        found = {i: self.files.cache.get(m.sha) for i, m in members.items()}
+        with self.lock:
+            if self.groups.get(g.id) is not g:
+                return
+            lost = {members[i].sha for i, path in found.items() if path is None}
+            if lost & g.refetched:
+                del self.groups[g.id]
+                log.warning('group %s: a file of it is gone again right after it arrived, given up', g.id[:12])
+                return
+            g.refetched |= lost
+            g.paths = {i: path for i, path in found.items() if path is not None}
+        if lost:
+            log.info('group %s: %d file(s) changed or gone since they arrived, fetching them again', g.id[:12],
+                     len(lost))
+
     def arrived(self, sha: str, path: str):
         """A file finished arriving. Every group it is a member of moves on."""
         with self.lock:
@@ -103,6 +136,13 @@ class Groups:
         """Something offered by `origin` at `ts` replaces the older groups it was still giving us."""
         for bid in [k for k, v in self.groups.items() if v.origin is origin and v.offer.ts <= ts]:
             del self.groups[bid]
+
+    def drop_outdated(self, offer: Offer):
+        """`offer` is being fetched, which stops the fetches of older clips, whoever they come from. An
+        older group would only sit here, and hold its files against the limits of the folder."""
+        with self.lock:
+            for bid in [k for k, v in self.groups.items() if v.offer.older_than(offer)]:
+                del self.groups[bid]
 
     def clear_locked(self):
         self.groups.clear()

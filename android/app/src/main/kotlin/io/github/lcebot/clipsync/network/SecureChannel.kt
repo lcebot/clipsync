@@ -403,12 +403,9 @@ class SecureChannel : AutoCloseable {
 
     fun sendChunk(index: Int, data: ByteArray, len: Int) {
         synchronized(sendLock) {
-            if (chunkPlain == null) {
-                chunkPlain = ByteArray(1 + 4 + Wire.CHUNK)
-                chunkFrame = ByteArray(4 + 1 + 4 + Wire.CHUNK + 16)   // length prefix ‖ ciphertext ‖ tag
-            }
-            val plain = chunkPlain ?: throw NullPointerException("chunkPlain")
-            val frame = chunkFrame ?: throw NullPointerException("chunkFrame")
+            val plain = chunkPlain ?: ByteArray(1 + 4 + Wire.CHUNK).also { chunkPlain = it }
+            // length prefix ‖ ciphertext ‖ tag
+            val frame = chunkFrame ?: ByteArray(4 + 1 + 4 + Wire.CHUNK + 16).also { chunkFrame = it }
             plain[0] = Wire.T_CHUNK.toByte()
             plain[1] = (index ushr 24).toByte(); plain[2] = (index ushr 16).toByte()
             plain[3] = (index ushr 8).toByte(); plain[4] = index.toByte()

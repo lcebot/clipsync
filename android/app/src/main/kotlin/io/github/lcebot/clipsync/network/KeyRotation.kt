@@ -177,8 +177,8 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
      * so the peer can do the same.
      */
     fun onKeys(l: Link, msg: JSONObject) {
-        val theirPsk = msg.optString("psk", "").trim { it <= ' ' }.lowercase(java.util.Locale.getDefault())
-        val theirNext = msg.optString("next", "").trim { it <= ' ' }.lowercase(java.util.Locale.getDefault())
+        val theirPsk = msg.optString("psk", "").trim().lowercase()
+        val theirNext = msg.optString("next", "").trim().lowercase()
         if (theirPsk.isEmpty()) return
         // Refused at the door, not at the file. A peer holding the PSK could otherwise name anything
         // at all as the network's next key, and the value goes straight into the configuration,

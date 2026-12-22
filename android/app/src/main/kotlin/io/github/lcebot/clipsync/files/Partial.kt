@@ -123,7 +123,7 @@ class Partial private constructor(
             val p = Partial(ctx, uri, name, mime, size, sha, mapFile(ctx, sha))
             try {
                 p.openChannel()
-                val c = p.ch ?: throw NullPointerException("channel not open")
+                val c = checkNotNull(p.ch) { "channel not open" }
                 if (size > 0 && c.size() < size) c.write(ByteBuffer.wrap(ByteArray(1)), size - 1)   // pre-size
                 p.saveMap()
             } catch (e: Exception) {
@@ -213,7 +213,7 @@ class Partial private constructor(
             }
             if (have.get(idx)) return
             openChannel()
-            val open = ch ?: throw NullPointerException("channel not open")
+            val open = checkNotNull(ch) { "channel not open" }
             writing.set(idx)
             inFlight++
             open

@@ -147,8 +147,8 @@ object SettingsRules {
     /** The LAN limit under the internet one, once both are numbers in range. */
     private fun lanBelowInternet(v: SettingsValues): ConfigProblem? {
         if (Config.checkRange(v.fileMb, 1, 4096, "MB") != null) return null
-        val internet = v.fileMb.trim { it <= ' ' }.toLong()
-        val lan = v.fileMbLocal.trim { it <= ' ' }.toLong()
+        val internet = v.fileMb.trim().toLong()
+        val lan = v.fileMbLocal.trim().toLong()
         return Config.checkLanLimit(lan * MIB, internet * MIB)
     }
 

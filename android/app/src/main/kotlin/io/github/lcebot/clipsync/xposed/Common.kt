@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Binder
@@ -31,8 +32,8 @@ import java.lang.reflect.Method
  *   SyncService with the ClipData attached to the intent. Read
  *   access to its content:// URIs is granted on behalf of the copying app and held by
  *   ClipboardService's own permission owner, see [uriGranter].
- * - Keep-alive: our ProcessRecord is flagged shouldNotFreeze when created; as a safety net
- *   Process.setProcessFrozen is a no-op for our uid.
+ * - Keep-alive: the system never schedules a freeze of our processes; every other app is frozen as
+ *   usual. See [isOurs].
  * - Watchdog: the process-death path schedules a restart check; a slow poll is the net.
  *
  * **This code runs inside system_server.** An exception that escapes it does not crash this app, it
@@ -145,40 +146,17 @@ internal object Common {
         }
     }
 
-    // ------------------------------------------------------------------ freezer exemption
+    // ------------------------------------------------------------------ whose process
 
-    @Volatile
-    private var exemptLogged = false
-
-    /** Tell the freezer itself to leave this record alone (setter names vary by release). */
-    fun exempt(processRecord: Any?) {
-        try {
-            val opt = field(processRecord, "mOptRecord") ?: return
-            for (setter in arrayOf("setShouldNotFreeze", "setFreezeExempt")) {
-                try {
-                    val m = opt.javaClass.getDeclaredMethod(setter, java.lang.Boolean.TYPE)
-                    m.isAccessible = true
-                    m.invoke(opt, true)
-                    if (!exemptLogged) {
-                        exemptLogged = true
-                        Log.i(TAG, "process record exempted from freezing via $setter")
-                    }
-                    return
-                } catch (ignored: NoSuchMethodException) {
-                }
-            }
-        } catch (ignored: Throwable) {
-        }
-    }
-
-    /** Tells whether a ProcessRecord is our app (processName is PKG or PKG:sync). */
+    /**
+     * Tells whether a ProcessRecord is a process of our app.
+     *
+     * By the package it was started for and not by the name of the process, because an app chooses the
+     * names of its processes, and one named after ours would be spared the freezer with it.
+     */
     fun isOurs(processRecord: Any?): Boolean {
-        if (processRecord == null) return false
         return try {
-            val name = field(processRecord, "processName")
-            if (name is String && name.startsWith(PKG)) return true
-            val info = field(processRecord, "info")
-            info != null && PKG == field(info, "packageName")
+            (field(processRecord, "info") as? ApplicationInfo)?.packageName == PKG
         } catch (t: Throwable) {
             false
         }

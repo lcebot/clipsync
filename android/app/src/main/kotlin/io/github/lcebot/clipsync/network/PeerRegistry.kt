@@ -175,7 +175,7 @@ internal class PeerRegistry(
      * is still a node that is about to get this clip.
      */
     fun knownPeers(): Set<String> {
-        val result: MutableSet<String> = java.util.HashSet()
+        val result = mutableSetOf<String>()
         for (peer in byPeer.values) {
             if (peer.isOpen()) result.add(peer.peerDevice())
         }

@@ -109,9 +109,10 @@ class Fetch:
 class Push:
     """One file on its way out to one peer. Transfers.lock guards the fields."""
 
-    __slots__ = ('streams', 'stopped')
+    __slots__ = ('over', 'streams', 'stopped')
 
-    def __init__(self, streams: int = 0):
+    def __init__(self, over: LinkConnection | None = None, streams: int = 0):
+        self.over = over                      # the link the peer asked for it on, where that is known
         self.streams = streams                # what is sending: one push thread, or each pull it answers
         self.stopped = False
 
@@ -610,13 +611,17 @@ class Transfers:
         drives = control.drives_transfer()
         with self.lock:
             p = self.pushes.get(key)
+            if p is not None and p.over not in (None, control):
+                # The peer is on a newer link, so what was going out on the old one reaches nobody: its
+                # streams can hang until TCP gives up on them.
+                p.stopped = True
             sending = p is not None and not p.stopped and p.streams > 0
             if not sending:
                 # A fresh start: the WANT takes back whatever this peer called off.
                 if drives and path is None:
                     self.pushes.pop(key, None)
                 else:
-                    p = self.pushes[key] = Push(streams=1 if drives else 0)
+                    p = self.pushes[key] = Push(control, streams=1 if drives else 0)
         if not drives:
             # The other end opens the streams on this link: it will PULL, and Serving answers.
             log.info('%s wants %s: waiting for its data connections', control.name, sha[:12])

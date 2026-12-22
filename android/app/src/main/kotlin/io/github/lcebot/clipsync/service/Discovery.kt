@@ -306,7 +306,7 @@ internal class Discovery(
      * Held in memory rather than written to the configuration: it is a *discovery*, not a setting, and
      * an address that leads here today may be another device's on the next network. [forget] clears it.
      */
-    private val selfTargets: MutableSet<String> = java.util.HashSet()
+    private val selfTargets = mutableSetOf<String>()
 
     /** Stop every dialer and forget them all, for shutdown. */
     fun cancelDialers() {

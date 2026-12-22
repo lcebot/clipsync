@@ -5,27 +5,37 @@ import tkinter as tk
 from tkinter import ttk
 
 from clipsync.ui.text import t
-from clipsync.ui.theme import PAD, dark_mode, title_bar
+from clipsync.ui.theme import PAD, dark_mode, ems, title_bar, work_area
 
 
-def centre(win, parent):
+# The width of the text in a dialog, in multiples of the body type size.
+_TEXT_EMS = 28
+
+
+def text_width(win) -> int:
+    """How wide the text of a dialog runs before it wraps, in pixels."""
+    return ems(win, _TEXT_EMS)
+
+
+def _centre(win, parent):
     """
-    Put a child window over the middle of its parent. `transient` alone does not place it, and
-    Windows would put it at the top-left of the desktop. update_idletasks first, because a window
-    that has not been laid out reports 1x1 and would be centred as though it were a point.
+    Put a window that is not shown yet over the middle of its parent, and on the parent's monitor.
+    `transient` alone does not place it, and Windows would put it at the top-left of the desktop.
+    update_idletasks first, because a window asks for no size before it has been laid out.
     """
     win.update_idletasks()
-    w, h = win.winfo_width(), win.winfo_height()
+    w, h = win.winfo_reqwidth(), win.winfo_reqheight()
     x = parent.winfo_rootx() + (parent.winfo_width() - w) // 2
     y = parent.winfo_rooty() + (parent.winfo_height() - h) // 3   # a third: above centre reads better
-    win.geometry('+%d+%d' % (max(0, x), max(0, y)))
+    area = work_area(parent)
+    win.geometry('+%d+%d' % (max(area.left, min(x, area.right - w)), max(area.top, min(y, area.bottom - h))))
 
 
 def show_modal(win, parent, focus=None):
-    # Placed, then made modal, then waited on, in that order: grab_set() before the window has
-    # been laid out takes the pointer to wherever it currently is, which with no placement is
-    # the corner of the desktop.
-    centre(win, parent)
+    # Placed, then shown, then made modal, in that order: shown first, it would appear in one spot and jump
+    # to another, and grab_set() needs a window that is on the screen.
+    _centre(win, parent)
+    win.deiconify()
     win.grab_set()
     if focus is not None:
         focus.focus_set()
@@ -33,7 +43,9 @@ def show_modal(win, parent, focus=None):
 
 
 def open_dialog(parent, title):
+    """A dialog that is not on the screen yet: show_modal puts it there once it has its content."""
     win = tk.Toplevel(parent)
+    win.withdraw()
     win.title(title)
     win.transient(parent)
     win.resizable(False, False)
@@ -54,7 +66,7 @@ def add_buttons(win, row, *buttons):
 
 
 def _add_body(win, text):
-    ttk.Label(win, text=text, wraplength=380, justify='left').grid(
+    ttk.Label(win, text=text, wraplength=text_width(win), justify='left').grid(
         row=0, column=0, sticky='w', padx=PAD * 2, pady=(PAD * 2, 0))
 
 

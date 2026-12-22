@@ -140,10 +140,10 @@ internal class StatusPublisher(
         // Indirect peers: ones this device knows about only because a direct peer listed them in its
         // roster (T_PEERS), so they are reachable in two hops but not connected to us.
         // Exclude any that is already a direct peer or is this device itself.
-        val direct: MutableSet<String> = java.util.HashSet()
+        val direct = mutableSetOf<String>()
         for (l in peers.links()) if (l.isOpen()) direct.add(l.peerDevice())
         val indirectPeers: MutableList<Status.IndirectPeer> = ArrayList()
-        val seenIndirect: MutableSet<String> = java.util.HashSet()
+        val seenIndirect = mutableSetOf<String>()
         for ((reporterId, entries) in peers.rosters()) {
             // Find reporter's name for the "via" field.
             val reporter = peers.linkTo(reporterId)

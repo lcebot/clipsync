@@ -11,7 +11,7 @@ from tkinter import ttk
 
 from clipsync.config.checks import check_port, check_psk
 from clipsync.config.settings import DEFAULTS, key_text, stored_key, stored_port
-from clipsync.ui.dialogs import add_buttons, confirm, notice, open_dialog, show_modal
+from clipsync.ui.dialogs import add_buttons, confirm, notice, open_dialog, show_modal, text_width
 from clipsync.ui.problems import failure_text, problem_text
 from clipsync.ui.text import t
 from clipsync.ui.theme import PAD, flat_tree_style
@@ -107,18 +107,18 @@ class Pairing:
             # theme's own selection colour.
             box = ttk.Treeview(win, columns=(), show='tree', height=min(6, len(found)), selectmode='browse',
                                style=flat_tree_style(win))
-            box.column('#0', width=340, stretch=True)
+            box.column('#0', width=text_width(win), stretch=True)
             for i, (name, _, _) in enumerate(found):
                 box.insert('', 'end', iid=str(i), text=name)
             box.selection_set('0')
             box.grid(row=row + 1, column=0, sticky='ew', padx=PAD * 2, pady=(PAD, 0))
             row += 2
-        prompt = ttk.Label(win, wraplength=360)
+        prompt = ttk.Label(win, wraplength=text_width(win))
         prompt.grid(row=row, column=0, sticky='w', padx=PAD * 2, pady=(PAD * 2, 0))
         var = tk.StringVar()
         entry = ttk.Entry(win, textvariable=var, font=('Consolas', 16), width=digits + 6)
         entry.grid(row=row + 1, column=0, sticky='w', padx=PAD * 2, pady=(PAD, 0))
-        hint = ttk.Label(win, text=t('pair_code_hint'), style='Muted.TLabel', wraplength=360)
+        hint = ttk.Label(win, text=t('pair_code_hint'), style='Muted.TLabel', wraplength=text_width(win))
         hint.grid(row=row + 2, column=0, sticky='w', padx=PAD * 2)
 
         def chosen():
@@ -220,7 +220,7 @@ class Pairing:
 
         win = open_dialog(self.root, t('pair_offer_title'))
         state = {'provider': None, 'tick': None, 'over': False, 'dismissed': False, 'given': []}
-        ttk.Label(win, wraplength=400, justify='left', text=t('pair_offer_hint')).grid(
+        ttk.Label(win, wraplength=text_width(win), justify='left', text=t('pair_offer_hint')).grid(
             row=0, column=0, sticky='w', padx=PAD * 2, pady=(PAD * 2, 0))
         # Big, monospaced and grouped three-and-three: it is read across a room and typed on a phone
         # in the other hand. Greyed placeholder digits until the real code exists, the same length

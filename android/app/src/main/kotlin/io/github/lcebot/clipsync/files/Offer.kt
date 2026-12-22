@@ -135,7 +135,7 @@ internal data class Offer(
             // received it. Splitting explicitly makes both cases resolve to "clip".
             val raw = name.replace('\\', '/')
             val cut = raw.lastIndexOf('/')
-            // Java's String.trim(): strips every char up to and including the space
+            // Not the spaces of other scripts, which trim() alone would take and the Windows side keeps.
             var s = (if (cut < 0) raw else raw.substring(cut + 1)).trim { it <= ' ' }
             if (s == "." || s == "..") return "clip"     // before filtering: neither has a filtered char
             s = s.replace(Regex("[<>:\"/\\\\|?*\\x00-\\x1f]"), "_")

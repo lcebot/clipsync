@@ -39,7 +39,7 @@ class ChunkSource(ctx: Context, ref: FileRef) : AutoCloseable {
         try {
             val p = if (ContentResolver.SCHEME_FILE == uri.scheme)
                 ParcelFileDescriptor.open(
-                    File(uri.path ?: throw NullPointerException("uri has no path")),
+                    File(checkNotNull(uri.path) { "no path in $uri" }),
                     ParcelFileDescriptor.MODE_READ_ONLY,
                 )
             else ctx.contentResolver.openFileDescriptor(uri, "r")

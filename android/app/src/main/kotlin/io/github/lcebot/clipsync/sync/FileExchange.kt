@@ -89,7 +89,7 @@ internal class FileExchange internal constructor(
 
     /** The files a relay fetches for this device. */
     internal val relayWaits = RelayWaits(ctx, device, peers, timer, object : RelayWaits.Host {
-        override fun want(l: Link, offer: Offer) = fetches.want(l, offer)
+        override fun want(l: Link, offer: Offer) = this@FileExchange.want(l, offer)
 
         override fun skipOverLimit(l: Link, sha: String, name: String, size: Long) =
             this@FileExchange.skipOverLimit(l, sha, name, size)
@@ -136,6 +136,8 @@ internal class FileExchange internal constructor(
     /** The groups of files on their way here. */
     private val groups = Groups(object : Groups.Host {
         override fun fetch(l: Link, o: Offer, total: Long) = this@FileExchange.fetch(l, o, total)
+
+        override fun onHand(o: Offer): Uri? = this@FileExchange.onHand(o)
 
         override fun complete(g: GroupFetch) = applyGroup(g)
     })
@@ -355,7 +357,7 @@ internal class FileExchange internal constructor(
             // Offered again with nothing arriving: a relay that drives the link holds a WANT for a
             // file it is still receiving, and offers it again once it has it.
             Logger.i("offer: " + o.name + " from relay " + Node.shortId(l.peerDevice()) + ", want directly")
-            fetches.want(l, o)
+            want(l, o)
             return
         }
         fetch(l, o, o.size)
@@ -382,8 +384,17 @@ internal class FileExchange internal constructor(
         when (relayWaits.route(l, o, size)) {
             RelayWaits.Route.RELAY -> fetches.renew(o)
             RelayWaits.Route.SKIP -> skipOverLimit(l, o.sha, o.name, size)
-            RelayWaits.Route.DIRECT -> fetches.want(l, o)
+            RelayWaits.Route.DIRECT -> want(l, o)
         }
+    }
+
+    /**
+     * Fetch a file from the peer at `l`, which stops the fetches of older clips. A group among those would
+     * only sit there, and hold its files against the retention settings.
+     */
+    private fun want(l: Link, o: Offer) {
+        groups.dropOlder(o)
+        fetches.want(l, o)
     }
 
     /** A whole file is here: file it, and tell the originator and the peers this device relays it to. */
@@ -449,7 +460,7 @@ internal class FileExchange internal constructor(
      * clip, every member already in of a group still arriving, and `just`, the file that caused this.
      */
     private fun prune(just: String?) {
-        val keep: MutableSet<String> = java.util.HashSet(fetches.shas())
+        val keep = fetches.shas().toMutableSet()
         pushes.files().mapTo(keep) { it.sha256 }
         keep.addAll(clip.currentShas())
         keep.addAll(groups.memberShas())
@@ -493,16 +504,22 @@ internal class FileExchange internal constructor(
             o.waived -> ", over the limit, which its sender lifted"
             else -> ", over the limit, so through a relay"
         })
-        // As for a single file: a copy of this device's own answers for a group that is not going onto
-        // the clipboard, and one that is needs files this device can put there.
-        val here: Uri? = cache.intact(sha)?.uri
-            ?: if (clip.newer(o.ts, o.from)) null else ownFile(sha)?.uri
+        val here = onHand(o)
         if (here != null) {
             groups.here(added.group, place.index, here)
             have(c, sha)
         }
-        groups.advance(added.group, added.again)
+        // With the last member in, each is looked at again, and one that was edited has to be read for that.
+        whenKnown(c, { groups.shasIfFull(added.group) }) { groups.advance(added.group, added.again) }
     }
+
+    /**
+     * Where the file of a group member's OFFER is on this device, or null. As for a single file, a copy of
+     * this device's own answers for a group that is not going onto the clipboard, and one that is needs
+     * files this device can put there.
+     */
+    private fun onHand(o: Offer): Uri? =
+        cache.intact(o.sha)?.uri ?: if (clip.newer(o.ts, o.from)) null else ownFile(o.sha)?.uri
 
     /**
      * Every member of a group is here: put them all on the clipboard, and pass the group on where a

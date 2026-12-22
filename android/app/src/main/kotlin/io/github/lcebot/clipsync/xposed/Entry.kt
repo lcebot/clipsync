@@ -153,25 +153,26 @@ class Entry : XposedModule() {
         }
 
         // ---- keep-alive
+        // Where a freeze is scheduled: every path to one goes through this method, with this signature,
+        // from Android 15 (android15-release) to 17 (android17-release and android17-qpr2-release). A
+        // process left out here is never pending, and its binder is never frozen either.
+        var spared = false
         try {
-            val pr = cl.loadClass("com.android.server.am.ProcessRecord")
-            for (c in pr.declaredConstructors) {
-                hook(c).setId("pr").setExceptionMode(ExceptionMode.PROTECTIVE)
-                    .intercept { chain ->
-                        val r = chain.proceed()
-                        try {
-                            val rec = chain.getThisObject()
-                            if (Common.isOurs(rec)) Common.exempt(rec)
-                        } catch (ignored: Throwable) {
-                        }
-                        r
-                    }
+            for (m in cl.loadClass("com.android.server.am.CachedAppOptimizer").declaredMethods) {
+                if (m.name != "freezeAppAsyncInternalLSP" || m.returnType != Void.TYPE ||
+                    m.parameterCount < 1 || m.parameterTypes[0].simpleName != "ProcessRecord"
+                ) continue
+                hook(m).setId("freeze").setExceptionMode(ExceptionMode.PROTECTIVE)
+                    .intercept { chain -> if (Common.isOurs(chain.getArg(0))) null else chain.proceed() }
+                spared = true
             }
-            hooked.add("ProcessRecord.<init> hooked to shouldNotFreeze")
         } catch (t: Throwable) {
-            both(Log.WARN, "ProcessRecord hook failed: $t", null)
+            both(Log.WARN, "freezer hook failed: $t", null)
         }
-        try {
+        if (spared) hooked.add("freezer (never scheduled for us)")
+        // Only where that method is missing, because this is the last step of a freeze: by then the binder
+        // of the process is frozen, and calls to it fail or wait although it goes on running.
+        else try {
             for (m in android.os.Process::class.java.declaredMethods) {
                 if (m.name != "setProcessFrozen" || !Modifier.isStatic(m.modifiers)) continue
                 hook(m).setId("freeze").setExceptionMode(ExceptionMode.PROTECTIVE)
@@ -183,7 +184,7 @@ class Entry : XposedModule() {
                         }
                         if (ours) null else chain.proceed()
                     }
-                hooked.add("Process.setProcessFrozen")
+                hooked.add("freezer (last step only, Process.setProcessFrozen)")
             }
         } catch (t: Throwable) {
             both(Log.WARN, "Process.setProcessFrozen hook failed: $t", null)

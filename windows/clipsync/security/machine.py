@@ -61,7 +61,11 @@ def machine_id() -> str:
     installation's id to the PCs it is written to, and some boards leave the factory with one UUID for
     all. It is no secret, because every program on this PC can read both.
     """
-    ids = [i for i in (_board_uuid(), _machine_guid()) if i]
+    read = {'board': _board_uuid(), 'installation': _machine_guid()}
+    ids = [i for i in read.values() if i]
+    if len(ids) == 1:
+        # Said, because a start on which one of them fails gives this PC another `device`.
+        log.warning('identity: this PC gives no id of its %s', next(k for k, i in read.items() if not i))
     if not ids:
         # Better than nothing, which would be the same on every PC that gives neither.
         log.warning('identity: this PC gives no id of its own, so its name stands in for one')

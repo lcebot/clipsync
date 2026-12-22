@@ -71,7 +71,7 @@ internal class SleepKeeper(
      * by itself whatever becomes of this thread.
      */
     private fun run() {
-        val power = ctx.getSystemService(PowerManager::class.java) ?: throw NullPointerException("PowerManager")
+        val power = checkNotNull(ctx.getSystemService(PowerManager::class.java)) { "no PowerManager" }
         val cpu = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "clipsync:transfer")
         cpu.setReferenceCounted(false)
         // Links that were told goodbye and are not closed yet. They count as closed everywhere else.

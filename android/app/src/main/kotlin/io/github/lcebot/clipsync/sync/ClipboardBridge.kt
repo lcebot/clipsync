@@ -428,7 +428,7 @@ internal class ClipboardBridge internal constructor(
         // that is the whole of the loop protection, and it is why the chain is one hop and not two.
         if (msg.optBoolean("forwarded", false)) return
         val toArr: JSONArray? = msg.optJSONArray("to")
-        val recipients: MutableSet<String> = java.util.HashSet()
+        val recipients = mutableSetOf<String>()
         if (toArr != null) {
             for (i in 0 until toArr.length()) recipients.add(toArr.optString(i, ""))
         }

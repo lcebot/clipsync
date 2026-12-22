@@ -19,12 +19,10 @@ honest about what it does, because the service re-reads everything, so there is 
 to reason about.
 """
 import ctypes
-from ctypes import wintypes as wt
 import os
 import threading
 import tkinter as tk
 from tkinter import ttk
-import tkinter.font as tkfont
 
 from clipsync.config.paths import PROGRAM_DIR
 from clipsync.config.settings import stored_port, write_config
@@ -33,7 +31,7 @@ from clipsync.ui.dialogs import notice
 from clipsync.ui.form import SettingsForm
 from clipsync.ui.pairing import Pairing
 from clipsync.ui.text import t
-from clipsync.ui.theme import PAD, apply_theme
+from clipsync.ui.theme import PAD, apply_theme, ems, work_area
 from clipsync.ui.widgets import inputs
 
 
@@ -58,9 +56,7 @@ class SettingsWindow:
         # The page is as wide as a number of lines of body text, not a share of the screen, so the
         # gap between a setting's name and its control stays one glance wide whatever the display.
         # A wider window leaves the page at that width, against the left edge.
-        size = tkfont.nametofont('SunValleyBodyFont', master).cget('size')
-        em = -size if size < 0 else master.winfo_fpixels('%dp' % size)
-        self.page_width = int(em * _PAGE_EMS)
+        self.page_width = ems(master, _PAGE_EMS)
         bar = ttk.Frame(master)
         bar.pack(fill='x', side='bottom')
         ttk.Separator(master).pack(fill='x', side='bottom')
@@ -269,23 +265,7 @@ def _place(root, page_width, scrollbar):
     Windows puts a new window wherever its cascade happens to be.
     """
     scale = root.winfo_fpixels('1i') / 96
-    area = wt.RECT(0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
-    try:
-        user32 = ctypes.windll.user32
-        point = wt.POINT()
-        user32.GetCursorPos(ctypes.byref(point))
-        user32.MonitorFromPoint.restype = ctypes.c_void_p
-        monitor = user32.MonitorFromPoint(point, 2)                 # MONITOR_DEFAULTTONEAREST
-
-        class MONITORINFO(ctypes.Structure):
-            _fields_ = [('cbSize', wt.DWORD), ('rcMonitor', wt.RECT), ('rcWork', wt.RECT),
-                        ('dwFlags', wt.DWORD)]
-
-        info = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
-        if user32.GetMonitorInfoW(ctypes.c_void_p(monitor), ctypes.byref(info)):
-            area = info.rcWork
-    except (AttributeError, OSError):
-        pass
+    area = work_area()
     width, height = area.right - area.left, area.bottom - area.top
     # Tall enough for most of the form, and never taller than the screen once the title bar and
     # the taskbar are accounted for.

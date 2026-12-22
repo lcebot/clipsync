@@ -265,11 +265,12 @@ class FileExchange:
 
     def want(self, offer: Offer, origin: LinkConnection):
         """Fetch a file from this one peer."""
-        # A new offer from this device supersedes what it was still to send us, but its links also
-        # carry files it relays, so the later offer need not be the newer clip.
+        # Nobody will need an older clip once this one is here, whoever it comes from. A newer one goes on
+        # beside it, because an older one can be offered late, by a peer catching this PC up.
         for f in self.transfers.live():
-            if f.sha != offer.sha and f.origin is origin and f.offer.ts <= offer.ts:
-                self.abort(f.sha, f'{origin.name} offered something newer', notify=[origin])
+            if f.sha != offer.sha and not offer.older_than(f.offer):
+                self.abort(f.sha, f'{origin.name} offered something newer', notify=[f.origin])
+        self.groups.drop_outdated(offer)
         self.transfers.want(offer, origin)
 
     def skip_over_limit(self, origin: LinkConnection, offer: Offer, size: int):
@@ -353,7 +354,11 @@ class FileExchange:
     def apply_group(self, g: GroupFetch):
         """Every member of a group is here: put them all on the clipboard, and forward the group
         where a single file would go."""
-        members = [Item.from_path(g.paths[i], g.members[i].mime, g.members[i].sha) for i in range(g.count)]
+        try:
+            members = [Item.from_path(g.paths[i], g.members[i].mime, g.members[i].sha) for i in range(g.count)]
+        except OSError as e:
+            log.warning('group %s: a file of it is gone, given up: %s', g.id[:12], e)
+            return
         item = Item.group(members, limit_waived=g.offer.limit_waived)
         item._sha = g.id                        # the originator's id, which every node keys on
         self._show(Clip(item, g.offer.ts, g.offer.author), g.origin, forwarded=g.offer.forwarded,

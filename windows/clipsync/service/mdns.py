@@ -107,6 +107,9 @@ def mdns_thread(cfg: Cfg, leaving: threading.Event):
 
             if addrs and settled and addrs != published:
                 publish(addrs)
+            elif published and settled and not addrs:
+                # So that a network that comes back with the same address is announced on again.
+                stop('no network')
         except Exception as e:
             log.warning('mDNS error: %s', e)
         if leaving.wait(ADDRESS_SCAN):

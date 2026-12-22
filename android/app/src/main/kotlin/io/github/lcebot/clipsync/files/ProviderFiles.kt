@@ -131,7 +131,7 @@ object ProviderFiles {
     @Throws(IOException::class)
     fun open(ctx: Context, uri: Uri): InputStream {
         if (ContentResolver.SCHEME_FILE == uri.scheme) {
-            return FileInputStream(uri.path ?: throw NullPointerException("uri has no path"))
+            return FileInputStream(checkNotNull(uri.path) { "no path in $uri" })
         }
         val inp = ctx.contentResolver.openInputStream(uri)
         if (inp == null) throw IOException("provider returned no stream for $uri")

@@ -2,6 +2,7 @@
 ClipSync - the look of the settings window: Sun Valley, and what it leaves to be done.
 """
 import ctypes
+import ctypes.wintypes as wt
 from tkinter import ttk
 import tkinter.font as tkfont
 
@@ -42,6 +43,39 @@ def title_bar(win, dark: bool):
         ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(value), ctypes.sizeof(value))
     except (AttributeError, OSError):
         pass
+
+
+def ems(widget, count: float) -> int:
+    """`count` times the size of the body type, in pixels: a width that holds the same amount of text on
+    every display, which one in pixels does not."""
+    size = tkfont.nametofont('SunValleyBodyFont', widget).cget('size')
+    return int((-size if size < 0 else widget.winfo_fpixels('%dp' % size)) * count)
+
+
+def work_area(widget=None) -> wt.RECT:
+    """The monitor `widget` is on, or without one the monitor the pointer is on, less its taskbar. Left of
+    and above the primary monitor the coordinates are negative."""
+    try:
+        user32 = ctypes.windll.user32
+        user32.MonitorFromPoint.restype = user32.MonitorFromWindow.restype = ctypes.c_void_p
+        if widget is not None:
+            monitor = user32.MonitorFromWindow(wt.HWND(widget.winfo_id()), 2)     # MONITOR_DEFAULTTONEAREST
+        else:
+            point = wt.POINT()
+            user32.GetCursorPos(ctypes.byref(point))
+            monitor = user32.MonitorFromPoint(point, 2)
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [('cbSize', wt.DWORD), ('rcMonitor', wt.RECT), ('rcWork', wt.RECT),
+                        ('dwFlags', wt.DWORD)]
+
+        info = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+        if user32.GetMonitorInfoW(ctypes.c_void_p(monitor), ctypes.byref(info)):
+            return info.rcWork
+    except (AttributeError, OSError):
+        pass
+    user32 = ctypes.windll.user32
+    return wt.RECT(0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))
 
 
 def apply_theme(root) -> ttk.Style:

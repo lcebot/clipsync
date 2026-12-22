@@ -311,9 +311,6 @@ _HELLO_READ = frozenset({'v', 'device', 'name', 'type', 'persistent', 'battery',
 # Genuinely optional: a field whose absence is a legitimate state rather than an omission.
 _HELLO_OPTIONAL = frozenset({'role', 'sha256', 'clip_sha', 'lan'})
 
-_audited = set()
-_audit_lock = threading.Lock()
-
 
 def audit_hello_sent(hello: dict) -> str:
     """Compare a HELLO this end is about to send against _HELLO_SENT.
@@ -333,19 +330,13 @@ def audit_hello_sent(hello: dict) -> str:
 
 
 def _audit_hello(ch: 'SecureChannel', theirs: dict) -> None:
-    """One line the first time a peer is seen, naming the fields the two ends disagree about.
+    """One line for a link whose two ends disagree about the fields, naming them.
 
     Data and pairing connections are skipped: they carry a deliberately short HELLO, so the whole
     control-connection contract would show up as missing on every stream of every transfer.
     """
     if theirs.get('role') in ('data', 'pair'):
         return
-    with _audit_lock:
-        if ch.device in _audited:
-            return
-        _audited.add(ch.device)
-        if len(_audited) > 64:
-            _audited.pop()
     got = set(theirs)
     ignored = sorted(got - _HELLO_READ)
     missing = sorted((_HELLO_READ - _HELLO_OPTIONAL) - got)

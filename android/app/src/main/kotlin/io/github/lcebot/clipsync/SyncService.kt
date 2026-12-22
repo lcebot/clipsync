@@ -203,12 +203,9 @@ class SyncService : Service() {
         keys.recordKeyAge()
         cache = FileCache(this)
         startupReport()
-        clipboard = getSystemService(ClipboardManager::class.java)
-                ?: throw NullPointerException("ClipboardManager")
-        power = getSystemService(PowerManager::class.java)
-                ?: throw NullPointerException("PowerManager")
-        connectivity = getSystemService(ConnectivityManager::class.java)
-                ?: throw NullPointerException("ConnectivityManager")
+        clipboard = checkNotNull(getSystemService(ClipboardManager::class.java)) { "no ClipboardManager" }
+        power = checkNotNull(getSystemService(PowerManager::class.java)) { "no PowerManager" }
+        connectivity = checkNotNull(getSystemService(ConnectivityManager::class.java)) { "no ConnectivityManager" }
 
         // Assembled before the clipboard listener is registered, because the listener's first fire
         // goes straight into ClipboardBridge.
@@ -375,8 +372,7 @@ class SyncService : Service() {
     }
 
     private fun startForegroundQuiet() {
-        val nm = getSystemService(NotificationManager::class.java)
-                ?: throw NullPointerException("NotificationManager")
+        val nm = checkNotNull(getSystemService(NotificationManager::class.java)) { "no NotificationManager" }
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "ClipSync", NotificationManager.IMPORTANCE_LOW))
         // startForeground needs one, so it gets the least that is valid: a channel and a small icon.
         // Without the notification permission, which the app does not ask for, it is not shown.

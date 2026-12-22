@@ -9,7 +9,6 @@ import io.github.lcebot.clipsync.base.Wire
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
-import java.util.Locale
 import java.util.Properties
 
 /**
@@ -83,7 +82,7 @@ class Config private constructor(p: Properties) {
     init {
         direct = Setting.DIRECT.of(p)
         discovery = Setting.DISCOVERY.of(p)
-        peers = if (direct) Setting.PEERS.of(p) else java.util.List.of()
+        peers = if (direct) Setting.PEERS.of(p) else emptyList()
         port = Setting.PORT.of(p)
         pskHex = Setting.PSK.of(p)
         // Unreachable through the ordinary path, because from() has already run checkPsk, but this
@@ -129,18 +128,8 @@ class Config private constructor(p: Properties) {
         val THREAD_STEPS = intArrayOf(1, 2, 4, 8, 16)
         val BROWSE_STEPS_MS = intArrayOf(1000, 2000, 3000, 4000, 6000, 8000, 10000)
 
-        /** The monitor that `static synchronized` stood for: shared by [raw] and [invalidate]. */
+        /** Guards the cached content of the file and its stamp, which [raw] fills and [invalidate] drops. */
         private val classLock = Any()
-
-        /**
-         * `String.trim()` as Java defines it: strips every character up to and including U+0020 from
-         * both ends. Kotlin's own `trim()` strips Unicode whitespace instead, a different set, which
-         * would change which values validate and what gets stored.
-         */
-        private fun jtrim(s: String): String = s.trim { it <= ' ' }
-
-        /** `String.toLowerCase()` as Java defines it: in the default locale. */
-        private fun lower(s: String): String = s.lowercase(Locale.getDefault())
 
         /**
          * Read the key schedule, treating a missing activation time as **now**.
@@ -246,9 +235,9 @@ class Config private constructor(p: Properties) {
 
         /** Trims, drops a bracketed IPv6's brackets, and lower-cases so duplicates compare equal. */
         fun normalisePeer(s: String): String {
-            var t = jtrim(s)
+            var t = s.trim()
             if (t.startsWith("[") && t.endsWith("]") && t.length > 2) t = t.substring(1, t.length - 1)
-            return lower(t)
+            return t.lowercase()
         }
 
         // ------------------------------------------------------------------ load / save
@@ -392,7 +381,7 @@ class Config private constructor(p: Properties) {
                 invalidate()
                 val p = raw(ctx)
                 if (!still(p)) return@locked null
-                for (k in values.stringPropertyNames()) p.setProperty(k, jtrim(values.getProperty(k)))
+                for (k in values.stringPropertyNames()) p.setProperty(k, values.getProperty(k).trim())
                 val c = from(p)                       // throws before anything is written
                 AtomicFile.write(file) { out -> p.store(out, "written by ClipSync MainActivity") }
                 invalidate()       // the next raw() must see what was just written, mtime tick or not
@@ -433,7 +422,7 @@ class Config private constructor(p: Properties) {
             val seen = ArrayList<String>()
             var any = false
             for (s in stored.split(",")) {
-                if (jtrim(s).isEmpty()) continue
+                if (s.trim().isEmpty()) continue
                 any = true
                 val problem = checkPeer(s)
                 if (problem != null) return problem
@@ -468,26 +457,26 @@ class Config private constructor(p: Properties) {
 
         /** [checkPsk], but "no key" is a legal answer, which it is for a successor, not for a PSK. */
         fun checkPskOrEmpty(s: String): ConfigProblem? {
-            return if (jtrim(s).isEmpty()) null else checkPsk(s)
+            return if (s.trim().isEmpty()) null else checkPsk(s)
         }
 
         fun checkPsk(s: String): ConfigProblem? {
-            val t = jtrim(s)
+            val t = s.trim()
             if (t.isEmpty()) return ConfigProblem.Required
             if (t.length != 64) return ConfigProblem.PskLength(t.length)
-            if (!lower(t).matches(Regex("[0-9a-f]+"))) return ConfigProblem.PskNotHex
+            if (!t.lowercase().matches(Regex("[0-9a-f]+"))) return ConfigProblem.PskNotHex
             return null
         }
 
         fun checkPath(s: String): ConfigProblem? {
-            val t = jtrim(s)
+            val t = s.trim()
             if (t.isEmpty()) return ConfigProblem.Required
             return resolvePath(t).second
         }
 
         /** Integer in [min, max]; unit only decorates the message. */
         fun checkRange(s: String, min: Long, max: Long, unit: String): ConfigProblem? {
-            val t = jtrim(s)
+            val t = s.trim()
             if (t.isEmpty()) return ConfigProblem.Required
             val v: Long
             try {
@@ -532,7 +521,7 @@ class Config private constructor(p: Properties) {
         /** The relative path [relativePathOf] gives, or why there is none. */
         private fun resolvePath(abs: String): Pair<String, ConfigProblem?> {
             val root = android.os.Environment.getExternalStorageDirectory().path
-            var s = jtrim(abs.replace('\\', '/'))
+            var s = abs.replace('\\', '/').trim()
             while (s.endsWith("/")) s = s.substring(0, s.length - 1)
             for (prefix in arrayOf("$root/", "/sdcard/", "/storage/emulated/0/", "/storage/self/primary/")) {
                 if (s.startsWith(prefix)) { s = s.substring(prefix.length); break }

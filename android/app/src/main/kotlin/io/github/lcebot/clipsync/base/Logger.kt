@@ -144,7 +144,7 @@ object Logger {
             }
             val fresh = added - c.seen
             c.seen = added
-            if (fresh <= 0) return Tail(false, java.util.List.of())
+            if (fresh <= 0) return Tail(false, emptyList())
             if (fresh >= entries.size) return Tail(true, entries.map { it.text })
             val skip = entries.size - fresh.toInt()
             return Tail(false, entries.subList(skip, entries.size).map { it.text })
@@ -364,8 +364,7 @@ object Logger {
         if (t != null) {
             val sw = StringWriter()
             t.printStackTrace(PrintWriter(sw))
-            // trimmed with Java's rule (every character up to U+0020), as String.trim() defines it
-            text += "\n" + sw.toString().trim { it <= ' ' }
+            text += "\n" + sw.toString().trim()
         }
         val sb = StringBuilder().append(System.currentTimeMillis()).append(' ').append(level).append(' ')
         // Every line after the first carries the marker, which is what lets the buffer rejoin them.
