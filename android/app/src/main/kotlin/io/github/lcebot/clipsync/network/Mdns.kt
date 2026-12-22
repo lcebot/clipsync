@@ -189,7 +189,7 @@ object Mdns {
      * window is the user's own setting, so its cost is visible and adjustable where the latency of a
      * missed peer would not be.
      *
-     * Blocking; call from a background thread only.
+     * Blocking; call from a background thread only. An interrupt ends it with an [InterruptedException].
      */
     fun discover(ctx: Context, net: Network?, timeoutMs: Long): List<Instance> {
         return discover(ctx, net, SERVICE_TYPE, timeoutMs)
@@ -211,6 +211,8 @@ object Mdns {
                 nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, net, s.executor, s.browser)
             }
             s.done.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            throw e
         } catch (e: Exception) {
             Logger.w("mdns discovery: $e")
         } finally {

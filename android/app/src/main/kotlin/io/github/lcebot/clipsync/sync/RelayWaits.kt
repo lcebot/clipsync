@@ -99,7 +99,7 @@ internal class RelayWaits internal constructor(
             // `from` is the originator the relay has to fetch from, so it can check its own link to
             // it; the waiver, when the originator lifted the limits, lifts them for the relay too.
             val o = rw.offer
-            val m = Frames.shaMsg(rw.sha256).put("size", o.amount.bytes).put("files", o.amount.files).put("from", o.from)
+            val m = Frames.shaMsg(rw.sha256).put("size", o.amount.bytes).put("files", o.amount.files).put("from", rw.source)
             if (o.waived) m.put("limit_waived", true)
             return m
         }
@@ -153,6 +153,7 @@ internal class RelayWaits internal constructor(
         val candidates: List<String>,       // their devices, best first (walk order)
     ) {
         val sha256: String = offer.sha
+        val source: String = offer.from     // whom a relay fetches from, which is what `candidates` is for
         var nextIdx = 0                     // current position in the fallback walk
         var askTime = 0L                    // Clock.sinceBoot the current step started
         var timeout = 0L                    // how long that step may take

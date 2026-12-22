@@ -3,6 +3,7 @@
 package io.github.lcebot.clipsync.ui.log
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -177,13 +179,22 @@ fun LogPage(
                 .padding(bottom = contentPadding.calculateBottomPadding() + FloatingToolbarDefaults.ScreenOffset),
         ) {
             val hasLines = state.lines.isNotEmpty()
+            // A button changes to its disabled colour in one frame, while the page fades. Greyed only once
+            // the log is known to be empty, so opening the page does not flash.
+            val colors = IconButtonDefaults.iconButtonColors()
+            val tint by animateColorAsState(
+                if (state.content == LogState.Content.EMPTY) colors.disabledContentColor else colors.contentColor,
+                motion.fastEffectsSpec(),
+                label = "log-action-tint",
+            )
+            val fading = colors.copy(contentColor = tint, disabledContentColor = tint)
             Labeled(R.string.log_clear) {
-                IconButton(onClick = onClear, enabled = hasLines, shapes = IconButtonDefaults.shapes()) {
+                IconButton(onClick = onClear, enabled = hasLines, colors = fading, shapes = IconButtonDefaults.shapes()) {
                     Icon(painterResource(R.drawable.ic_clear), stringResource(R.string.log_clear), Modifier.size(CLEAR_ICON))
                 }
             }
             Labeled(R.string.log_copy) {
-                IconButton(onClick = onCopy, enabled = hasLines, shapes = IconButtonDefaults.shapes()) {
+                IconButton(onClick = onCopy, enabled = hasLines, colors = fading, shapes = IconButtonDefaults.shapes()) {
                     Icon(painterResource(R.drawable.ic_copy), stringResource(R.string.log_copy), Modifier.size(COPY_ICON))
                 }
             }

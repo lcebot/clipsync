@@ -117,10 +117,6 @@ internal class Server private constructor(
         t.start()
     }
 
-    internal fun port(): Int {
-        return socket.localPort
-    }
-
     private fun acceptLoop() {
         while (!closed) {
             // A slot first, then the accept. With every slot taken, the next connection waits in the

@@ -31,10 +31,10 @@ while [ "$(am get-started-user-state 0 2>/dev/null)" != "RUNNING_UNLOCKED" ]; do
   sleep 10
 done
 
-# Is auto-start wanted? The BootReceiver component's enabled state IS the app's Stop switch: Stop
-# calls setComponentEnabledSetting(DISABLED), Apply re-enables it, and the system_server watchdog
+# Is auto-start wanted? The BootReceiver component's enabled state IS the app's Sync clipboard
+# switch: off calls setComponentEnabledSetting(DISABLED), on enables it, and the system_server watchdog
 # reads the same flag (PackageManager.getComponentEnabledSetting). So this script starts the
-# service only while BootReceiver is enabled; otherwise a Stop the user pressed would be undone by
+# service only while BootReceiver is enabled; otherwise a switch the user turned off would be undone by
 # the next reboot, with nothing in the app to explain why.
 #
 # There is genuinely no `pm get-enabled-setting` (pm only offers enable/disable/disable-user/
@@ -59,7 +59,7 @@ disabled=$(pm dump "$PKG" 2>/dev/null | awk '
   inblk && /BootReceiver/ { print "1"; exit }
 ')
 if [ "$disabled" = "1" ]; then
-  log -p i -t ClipSync "service.d: auto-start is off (the app's Stop switch); not starting"
+  log -p i -t ClipSync "service.d: auto-start is off (the app's Sync clipboard switch); not starting"
   exit 0
 fi
 

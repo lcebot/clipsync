@@ -76,15 +76,16 @@ class SyncService : Service() {
      * died on its own configuration. So an invalid config would give a process launch once a poll,
      * forever, with nothing but the log to say why.
      *
-     * Disabling the component is the one signal the watchdog does read, and it is the same switch
-     * the Stop button uses, so the state is not a new one: the app shows auto-start off, and Apply
-     * turns it back on once the configuration parses. Never called for a runtime failure, only for
-     * a configuration that cannot start, which is exactly the case a retry cannot fix.
+     * Disabling the component is the one signal the watchdog does read, and it is what the app's Sync
+     * clipboard switch does when turned off, so the state is not a new one: the app shows sync off, and
+     * turning the switch on turns auto-start back on once the configuration parses. Never called for a
+     * runtime failure, only for a configuration that cannot start, which is exactly the case a retry
+     * cannot fix.
      */
     private fun disableAutoStart() {
         try {
             ServiceControl(this).setAutoStart(false)
-            Logger.i("auto-start disabled so the watchdog stops relaunching us; Apply re-enables it")
+            Logger.i("auto-start disabled so the watchdog stops relaunching us; the Sync clipboard switch turns it back on")
         } catch (e: RuntimeException) {
             Logger.w("could not disable auto-start: $e")
         }

@@ -168,9 +168,8 @@ class SettingsForm:
 
         self.psk = Field(sync, t('setting_key'), secret=True, extras=key_tools)
         # A single switch is the whole of the rotation UI on both platforms, and it controls less
-        # than it looks like: rotation runs regardless once a successor exists, because a key set on
-        # one device can rotate while the other has this off. The flag only decides whether this
-        # device *initiates* a new cycle, never whether it finishes one a peer started.
+        # than it looks like: the flag decides whether this device's own clock generates and promotes
+        # keys. With it off, the device still takes over the keys of a peer that rotates.
         self.psk_rotate = tk.BooleanVar(value=True)
         self._switch(sync, t('psk_rotate'), self.psk_rotate, self._rotate_toggled)
         # The power-saving control, and it matters on a PC too: "the LAN's relay" is whichever node

@@ -334,7 +334,7 @@ class Pairing:
         while True:
             try:
                 found = self.window.busy(t('pair_searching'), pairing.find)
-            except RuntimeError as e:
+            except Exception as e:              # noqa: BLE001 - the message is the user's to read
                 notice(self.root, t('pair_join_title'), t('pair_cannot_open', e))
                 return
             if found:

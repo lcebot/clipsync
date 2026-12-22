@@ -188,7 +188,8 @@ internal class ClipboardBridge internal constructor(
      * of the three delivers it first, and keeps the user's answer about the limits.
      *
      * Whatever gets through is a new clip with a new version, also when this device has sent or
-     * received the same content before: copying something again is the user asking for it again.
+     * received the same content before: copying something again is the user asking for it again. The one
+     * exception is an app that writes the same thing twice, see [REPEAT_COPY_WINDOW_MS].
      */
     internal fun handleClip(cd: ClipData, source: String) {
         val cfg = device.config()
@@ -254,12 +255,13 @@ internal class ClipboardBridge internal constructor(
             // an answer that comes before the sheet's count has started would be lost to it.
             if (isShare) CopyProgress.deliver(content.sha, content.files, recipients(content))
             synchronized(lock) {
-                lastClipStamp = stamp
-                // The same content delivered again, under another stamp or set back by another app. From
-                // files of its own it does count, because those of the current clip may be gone by now. A
-                // share is asked for in so many words, so it goes out even then: a peer that still
-                // holds it answers HAVE.
-                if (!isShare && content.sha == current?.sha && !addsToCurrentLocked(content)) return
+                // An older stamp is a late delivery here too, unless the clock has been set back, as above.
+                val repeated = stamp - lastClipStamp < REPEAT_COPY_WINDOW_MS && Clock.timeOfDay() >= lastClipStamp
+                if (!repeated || stamp > lastClipStamp) lastClipStamp = stamp
+                // One copy, written twice. From files of its own it does count, because those of the
+                // current clip may be gone by now. A share is asked for in so many words, so it goes out
+                // even then: a peer that still holds it answers HAVE.
+                if (repeated && !isShare && content.sha == current?.sha && !addsToCurrentLocked(content)) return
                 val now = Clock.timeOfDay()
                 val c = Clip(content, now, Node.device())
                 current = c
@@ -644,6 +646,14 @@ internal class ClipboardBridge internal constructor(
     internal companion object {
         /** How much older than the last copy handled a delivery may be and still belong to an earlier one. */
         private const val LATE_DELIVERY_MS: Long = 5_000
+
+        /**
+         * The same content copied again within this long is one copy: some apps write a clip twice in a row,
+         * each with a stamp of its own. Whoever copies something again because a peer missed it does so
+         * later than that. Measured between the system's stamps, because reading a large file takes
+         * longer. Mirrors REPEAT_COPY_WINDOW_S in clipsync.sync.state.
+         */
+        private const val REPEAT_COPY_WINDOW_MS: Long = 1_000
 
         /** Where [handleClip] is told the clip came from the share sheet. */
         internal const val SOURCE_SHARE = "share"

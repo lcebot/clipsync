@@ -236,7 +236,7 @@ internal class Discovery(
             val asked = synchronized(browseLock) { browseAsked }
             if (device.usesLocalNetwork(ctx) && device.hasNetwork() && (device.isScreenOn() || host.worthWaking())) {
                 host.advertiseIfAllowed()
-                browse()
+                try { browse() } catch (e: InterruptedException) { return }
             } else {
                 foundNone = false
                 // A listed address that was this device on the last network may be another on this one.
@@ -267,6 +267,7 @@ internal class Discovery(
         val began = era
         val net = host.activeNetwork()
         val found = Mdns.discover(ctx, net, device.config().mdnsTimeoutMs.toLong())
+        if (!device.isRunning()) return     // stopped as the browse ended, and the dialers are gone
         // An open link is better evidence of its peer than an advertisement, which some networks filter,
         // and a target that is dropped takes its link with it.
         val linked = snapshotDialers().filter { isMdns(it.target) && it.live?.isOpen() == true }
