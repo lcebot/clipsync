@@ -67,7 +67,7 @@
     <string name="peer_duplicate">Already listed above</string>
     <!-- Slider rows name the setting on the left and show its value on the right, so the two
          strings are separate. -->
-    <string name="browse_label">mDNS search duration</string>
+    <string name="browse_label">Search duration</string>
     <!-- The unit symbol, the same in every language. -->
     <string name="value_ms" translatable="false">%1$d ms</string>
     <!-- Relay opt-out switch. A device that can see two peers which cannot see each other will

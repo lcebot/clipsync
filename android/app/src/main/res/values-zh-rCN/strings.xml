@@ -29,7 +29,7 @@
     <string name="peer_add">添加地址</string>
     <string name="peer_remove">删除</string>
     <string name="peer_duplicate">与上方地址重复</string>
-    <string name="browse_label">mDNS 搜索时长</string>
+    <string name="browse_label">搜索时长</string>
     <string name="switch_relay_opt_out">拒绝中继请求</string>
     <string name="relay_opt_out_help">本设备不作为中继辅助其他设备同步剪贴板</string>
     <string name="paths_none">至少开启一项才能连接其他设备</string>
