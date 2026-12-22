@@ -47,17 +47,6 @@ from clipsync.security.noise import MSG1_LEN, MSG2_LEN, MSG3_LEN, Handshake, Wro
 log = logging.getLogger('clipsync')
 
 
-__all__ = [
-    'T_HELLO', 'T_BYE', 'T_PING', 'T_PONG', 'T_KEYS', 'T_CLIP',
-    'T_OFFER', 'T_WANT', 'T_HAVE', 'T_SKIP', 'T_CHUNK', 'T_PULL', 'T_END', 'T_ABORT',
-    'T_PAIR_ASK', 'T_PAIR_KEY',
-    'T_RELAY_ASK', 'T_RELAY_OK', 'T_RELAY_NO',
-    'T_PEERS',
-    'BYE_IDLE', 'PROTOCOL_VERSION', 'READ_TIMEOUT', 'HANDSHAKE_TIMEOUT', 'HANDSHAKE_READ_TIMEOUT',
-    'AuthError', 'SecureChannel', 'VersionMismatch', 'audit_hello_sent',
-]
-
-
 # Frame types, grouped by purpose.  No external release has ever shipped, so the numbering is free
 # to be whatever groups most sensibly.
 

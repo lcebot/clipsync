@@ -7,7 +7,8 @@ import logging
 from clipsync.clipboard.clip import Item
 from clipsync.config.schedule import now_ms
 from clipsync.config.settings import Cfg
-from clipsync.network.channel import *   # noqa: F403
+from clipsync.network.channel import (T_ABORT, T_BYE, T_CLIP, T_HAVE, T_KEYS, T_OFFER, T_PEERS, T_PING, T_PONG,
+                                      T_RELAY_ASK, T_RELAY_NO, T_RELAY_OK, T_SKIP, T_WANT)
 from clipsync.network.link import LinkConnection
 from clipsync.sync.state import SyncState
 

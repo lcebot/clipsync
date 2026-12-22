@@ -161,7 +161,8 @@ class Offer:
         # A digest names files and entries on the receiving side, so nothing else passes for one.
         if not _DIGEST.fullmatch(offer.sha) or offer.size < 0:
             raise ValueError('malformed offer (digest or size missing or invalid)')
-        if offer.bundle and (not _DIGEST.fullmatch(offer.bundle) or offer.total < 0
+        # The limits are checked on a group's total, which therefore has to cover each of its files.
+        if offer.bundle and (not _DIGEST.fullmatch(offer.bundle) or offer.size > offer.total
                              or not 0 <= offer.index < offer.count):
             raise ValueError('malformed group offer')
         return offer

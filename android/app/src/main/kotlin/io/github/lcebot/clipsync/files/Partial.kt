@@ -78,6 +78,14 @@ class Partial private constructor(
             return File(dir, "$sha.json")
         }
 
+        /** Where a map is written before it takes the place of the last one. A killed process leaves it. */
+        private fun unfinished(map: File) = File(map.path + ".tmp")
+
+        private fun dropMap(map: File) {
+            map.delete()
+            unfinished(map).delete()
+        }
+
         /** Resume an earlier transfer of this hash if its map and MediaStore row still exist. */
         fun resume(ctx: Context, sha: String): Partial? {
             val map = mapFile(ctx, sha)
@@ -95,7 +103,7 @@ class Partial private constructor(
                     p
                 }
             } catch (e: Exception) {
-                map.delete()
+                dropMap(map)
                 null
             }
         }
@@ -163,13 +171,13 @@ class Partial private constructor(
     fun complete(): Boolean = have.cardinality() == n
 
     /**
-     * "Nothing had landed yet, and I am the one who gets to say so": asked once, by whoever
-     * writes the first chunk of this file, and answered true to exactly one caller.
+     * "Nothing has come yet, and I am the one who gets to say so": asked by whoever is about to
+     * write a chunk of this transfer, and answered true to exactly one caller.
      *
-     * It exists because `haveCount() == 0` followed by [write] is *two*
+     * It exists because looking and then calling [write] is *two*
      * operations: several streams carry one file, they all reach the first write at once, and
-     * every one of them can see an empty BitSet before any of them has filled it. Whoever it is
-     * answered true then sends the relay's early OFFER, so "two threads both saw zero" means one
+     * every one of them can see that nothing has come before any of them has written. Whoever it is
+     * answered true then sends the relay's early OFFER, so "two threads both saw nothing" means one
      * waiter gets N identical OFFERs for one file. Folding the test and the flag into one
      * method on the monitor that `write` keeps its bookkeeping under makes that unrepresentable.
      *
@@ -178,13 +186,13 @@ class Partial private constructor(
      * file is moving. Python's `Partial.claim_first_chunk` is the same method for the same
      * reason.
      *
-     * Cleared by [keep]: a transfer that stopped and is resumed later must be able
-     * to announce its first chunk again, or a file whose first attempt died before a single
-     * chunk landed would never be offered to a waiter at all.
+     * Cleared by [keep], and asked of this transfer and not of the file: one that is resumed has chunks
+     * from before, and the waiters of a device that relays it would otherwise hear nothing until the last
+     * one is in, by when they have gone back to the origin.
      */
     @Synchronized
     fun claimFirstChunk(): Boolean {
-        if (firstChunkClaimed || !have.isEmpty) return false
+        if (firstChunkClaimed) return false
         firstChunkClaimed = true
         return true
     }
@@ -310,7 +318,7 @@ class Partial private constructor(
     private fun writeMap(gen: Long, s: String) {
         synchronized(mapLock) {
             if (gen <= savedGen) return
-            val tmp = File(map.path + ".tmp")
+            val tmp = unfinished(map)
             FileOutputStream(tmp).use { out ->
                 out.write(s.toByteArray(StandardCharsets.UTF_8))
             }
@@ -362,7 +370,7 @@ class Partial private constructor(
                 val v = ContentValues()
                 v.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 ctx.contentResolver.update(uri, v, null, null)
-                map.delete()
+                dropMap(map)
                 finalized = true
             }
             return uri
@@ -388,7 +396,7 @@ class Partial private constructor(
     private fun discard() {
         closeChannel()
         try { ctx.contentResolver.delete(uri, null, null) } catch (ignored: Exception) {}
-        map.delete()
+        dropMap(map)
     }
 
     /**

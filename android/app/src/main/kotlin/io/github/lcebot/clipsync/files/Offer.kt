@@ -61,11 +61,12 @@ internal data class Offer(
 
     /**
      * Can this be used at all? A digest becomes the name of a file here ([Partial]), so nothing
-     * but a digest passes for one.
+     * but a digest passes for one. The limits are checked on a group's total, which therefore has to
+     * cover each of its files.
      */
     val wellFormed: Boolean
-        get() = Hex.isDigest(sha) && (place == null || Hex.isDigest(place.group) && place.total >= 0 &&
-                place.index in 0 until place.count)
+        get() = Hex.isDigest(sha) && size >= 0 && (place == null || Hex.isDigest(place.group) &&
+                size <= place.total && place.index in 0 until place.count)
 
     /** What the limits are checked against: the whole group for one of its files, which goes whole or not at all. */
     val amount: Amount get() = if (place == null) Amount(size, 1) else Amount(place.total, place.count)

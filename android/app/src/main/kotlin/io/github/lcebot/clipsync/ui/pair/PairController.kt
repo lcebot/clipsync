@@ -19,8 +19,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -83,6 +86,9 @@ sealed interface PairUi {
     data class Finished(override val offering: Boolean, val message: String) : PairUi
 }
 
+/** How a step went that takes a while, or that the other device takes: felt as it happens, see [PairController.outcomes]. */
+enum class PairOutcome { SUCCESS, FAILURE }
+
 /** What a pairing session is opened for. [offering] is the side of the conversation it puts this device on. */
 enum class PairGoal(val offering: Boolean) {
     /** Hand out the key this device has. */
@@ -135,6 +141,14 @@ class PairController(
     val ask: StateFlow<PairAsk?> = _ask.asStateFlow()
 
     /**
+     * What has just gone well or not. Beside [ui] and not read off it, because an outcome is an event: the
+     * second wrong code leaves the sheet as the first one did. Nobody hears of one that nobody is
+     * listening for, so a sheet that opens on an outcome starts quiet.
+     */
+    private val _outcomes = MutableSharedFlow<PairOutcome>(extraBufferCapacity = 8)
+    val outcomes: SharedFlow<PairOutcome> = _outcomes.asSharedFlow()
+
+    /**
      * A message for the sheet to show once, as it opens, about something done on the way to it.
      * Here and not on the page: the sheet is a window over the page, so the page's snackbar would
      * show under it.
@@ -174,7 +188,7 @@ class PairController(
     private fun offerStored() {
         val p = ConfigFile.raw(app)
         if (ConfigChecks.checkPsk(Setting.PSK.text(p)) != null) {
-            finish(offering = true, message = app.getString(R.string.pair_no_key))
+            finish(offering = true, app.getString(R.string.pair_no_key), PairOutcome.FAILURE)
             return
         }
         openWindow(Setting.PORT.of(p))
@@ -194,7 +208,7 @@ class PairController(
                 ConfigFile.save(app, v)
             } catch (e: Exception) {
                 Logger.w("pairing: cannot generate a key: $e")
-                finish(offering = true, message = app.getString(R.string.pair_cannot_generate))
+                finish(offering = true, app.getString(R.string.pair_cannot_generate), PairOutcome.FAILURE)
                 return@launchIo
             }
             events.keyChanged()
@@ -209,7 +223,11 @@ class PairController(
             PairProvider(app, { Setting.PSK.of(ConfigFile.raw(app)) }, port, providerListener)
         } catch (e: Exception) {
             Logger.w("pairing: cannot open a window: $e")
-            finish(offering = true, message = app.getString(R.string.pair_cannot_open, e.message ?: e.javaClass.simpleName))
+            finish(
+                offering = true,
+                app.getString(R.string.pair_cannot_open, e.message ?: e.javaClass.simpleName),
+                PairOutcome.FAILURE,
+            )
             return
         }
         val adopted = synchronized(lock) {
@@ -232,6 +250,7 @@ class PairController(
     private val providerListener = object : PairProvider.Listener {
         override fun onPaired(name: String?, type: String?) {
             update { ui -> if (ui is PairUi.Offering) ui.copy(given = ui.given + (name ?: "?")) else ui }
+            tell(PairOutcome.SUCCESS)
         }
 
         override fun onAskUser(name: String?, type: String?): Boolean = askUser(name ?: "?", type.orEmpty())
@@ -248,6 +267,8 @@ class PairController(
                         else -> R.string.pair_offer_over
                     },
                 ),
+                // Each device that took the key has been told of already.
+                outcome = if (given.isEmpty()) PairOutcome.FAILURE else null,
             )
         }
     }
@@ -281,6 +302,7 @@ class PairController(
         launchIo {
             val found = PairJoiner.find(app, BROWSE_MS)
             set(if (found.isEmpty()) PairUi.NoneFound else PairUi.Picking(found))
+            if (found.isEmpty()) tell(PairOutcome.FAILURE)
         }
     }
 
@@ -297,6 +319,7 @@ class PairController(
         val code = Pairing.digitsOnly(typed)
         if (code.length != Pairing.CODE_DIGITS) {
             set(PairUi.EnteringCode(device, app.getString(R.string.pair_code_length)))
+            tell(PairOutcome.FAILURE)
             return
         }
         set(PairUi.Checking(device, connecting = true))
@@ -309,10 +332,11 @@ class PairController(
                 // over the one just paired.
                 events.keyChanged()
                 ServiceControl(app).startOrReload()
-                finish(offering = false, message = app.getString(R.string.pair_join_done, r.name))
+                finish(offering = false, app.getString(R.string.pair_join_done, r.name), PairOutcome.SUCCESS)
             } catch (e: Exception) {
                 Logger.i("pairing: $e" + (e.cause?.let { ", caused by $it" } ?: ""))
                 set(PairUi.EnteringCode(device, failureText(e)))
+                tell(PairOutcome.FAILURE)
             }
         }
     }
@@ -348,8 +372,14 @@ class PairController(
 
     private fun isClosed(): Boolean = synchronized(lock) { closed }
 
-    private fun finish(offering: Boolean, message: String) {
+    private fun finish(offering: Boolean, message: String, outcome: PairOutcome?) {
         set(PairUi.Finished(offering, message))
+        if (outcome != null) tell(outcome)
+    }
+
+    private fun tell(outcome: PairOutcome) {
+        if (isClosed()) return
+        val _ = _outcomes.tryEmit(outcome)
     }
 
     private fun set(ui: PairUi) {

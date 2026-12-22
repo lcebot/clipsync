@@ -107,20 +107,21 @@ class Partial:
             return len(self.have) == self.n
 
     def claim_first_chunk(self) -> bool:
-        """"Nothing had landed yet, and I am the one who gets to say so": true for one caller only.
+        """"Nothing has come yet, and I am the one who gets to say so": true for one caller only.
 
-        `len(pt.have) == 0` read here and `pt.write` called there are two operations, and eight
-        data connections reach their first write together: every one of them can see an empty set
-        before any of them has filled it, and every one of them then sends the relay's early OFFER
+        Looking here and calling `pt.write` there are two operations, and eight data connections reach
+        their first write together: every one of them can see that nothing has come before any of them has
+        written, and every one of them then sends the relay's early OFFER
         to the same waiter.  Testing and setting under one acquisition of the lock `write` uses
         makes that unrepresentable.
 
-        Matches `Partial.claimFirstChunk` on the Android side.  Cleared by `keep()`, so a
-        transfer that stopped before a single chunk landed can still announce its first one when it
-        resumes (and only then: a non-empty `have` fails the claim regardless of the flag).
+        Matches `Partial.claimFirstChunk` on the Android side.  Cleared by `keep()`, and
+        asked of this transfer and not of the file: one that is resumed has chunks from before, and the
+        waiters of a device that relays it would otherwise hear nothing until the last one is in, by when
+        they have gone back to the origin.
         """
         with self.lock:
-            if self.first_chunk_claimed or self.have:
+            if self.first_chunk_claimed:
                 return False
             self.first_chunk_claimed = True
             return True

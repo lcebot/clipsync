@@ -272,10 +272,6 @@ internal class FileExchange internal constructor(
             have(c, sha)
             return
         }
-        if (o.size < 0) {
-            c.sendJson(Wire.T_SKIP, Frames.shaMsg(sha).put("reason", "no size"))
-            return
-        }
         if (o.waived && !o.amount.within(c.fileLimit(device.config())))
             Logger.i("offer: " + o.name + " (" + o.size + " bytes) is over the limit, which its sender lifted for it")
         // A single file from this peer replaces any group it was still giving us.

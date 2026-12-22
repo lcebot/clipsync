@@ -9,6 +9,7 @@ import time
 
 from clipsync.config.settings import Cfg
 from clipsync.files.transfer import close_quietly
+from clipsync.network.addresses import ADDRESS_SCAN, local_addresses
 from clipsync.network.channel import BYE_IDLE, HANDSHAKE_READ_TIMEOUT, READ_TIMEOUT, T_HELLO, SecureChannel
 from clipsync.network.link import LinkConnection
 from clipsync.security.identity import device, identity, short_id
@@ -54,6 +55,26 @@ def _on_lan(sock: socket.socket) -> bool:
     return ip.is_private or ip.is_link_local or ip.is_loopback
 
 
+def _network_changes(within: float) -> bool:
+    """
+    Wait `within` seconds, or until this PC is on a network it was not on before: True then, because what
+    could not be reached until now has a real new chance.
+
+    Every dialler that waits looks for itself. The look is local and cheap, there are only as many as
+    listed peers, and one that is connected has no need to know. A network that goes counts as a change
+    only once another is there, or the same one again.
+    """
+    until = time.monotonic() + within
+    last = local_addresses()
+    while (left := until - time.monotonic()) > 0:
+        time.sleep(min(ADDRESS_SCAN, left))
+        now = local_addresses()
+        if now and now != last:
+            return True
+        last = now
+    return False
+
+
 def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
     """
     Keep one outbound connection to one listed peer.
@@ -78,6 +99,7 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
     while True:
         sock = channel = ch = None
         defer = None
+        asleep = False
         try:
             sock = socket.create_connection((peer, cfg.port), timeout=10)
             sock.settimeout(HANDSHAKE_READ_TIMEOUT)
@@ -155,6 +177,7 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
             # claim are a handshake and a failed dial. Redialling at the slowest rate buys a state
             # that corrects itself instead of one that needs a timeout to babysit it.
             backoff = _DIAL_RETRY_MAX
+            asleep = True
         if defer:
             # A deferral, not a surrender. This target reaches a peer that is already connected
             # by another route, so stop dialling it, but only while that route is up. Returning
@@ -169,7 +192,11 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
             log.info('%s: that route is gone, dialling again', peer)
             backoff = _DIAL_RETRY_MIN
             continue
-        time.sleep(backoff)
+        if asleep:
+            time.sleep(backoff)            # another network of this PC's does not wake it
+        elif _network_changes(within=backoff):
+            backoff = _DIAL_RETRY_MIN
+            continue
         backoff = min(backoff * 2, _DIAL_RETRY_MAX)
 
 

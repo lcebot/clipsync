@@ -311,10 +311,15 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
         val cutoff = Clock.timeOfDay() - keepHours * 3600_000L
         for (m in maps) {
             if (m.lastModified() > cutoff) continue
+            if (!m.name.endsWith(".json")) {
+                // A map that was never finished. The transfer may have gone on from the one before it, so the
+                // file it names can be in the folder by now, and only this one goes.
+                m.delete()
+                continue
+            }
             // The map is named for the hash it belongs to, which is the only handle this class has
             // on "is somebody still using it".
-            val sha = if (m.name.endsWith(".json")) m.name.substring(0, m.name.length - 5) else m.name
-            if (sha in keep) continue
+            if (m.name.removeSuffix(".json") in keep) continue
             try {
                 FileInputStream(m).use { inp ->
                     val o = JSONObject(String(inp.readAllBytes(), StandardCharsets.UTF_8))

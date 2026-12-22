@@ -219,7 +219,10 @@ $action   = New-ScheduledTaskAction -Execute $exe -Argument '--service' -Working
 # copy that name may be an administrator who is not the user at all. Either way the trigger waits
 # for a logon that never happens, and the only symptom is that ClipSync does not start.
 $trigger  = New-ScheduledTaskTrigger -AtLogOn -User $ForUser
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+# Priority 5 is the normal one. The default of 7 stands for BELOW_NORMAL_PRIORITY_CLASS
+# (https://learn.microsoft.com/en-us/windows/win32/taskschd/tasksettings-priority), where a busy PC keeps the
+# service from answering its peers in time, and they take the link for dead.
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 5 `
                 -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
 # A principal object rather than Register-ScheduledTask's -User/-RunLevel, because it is the only
 # way to state the logon type, and the logon type is the difference between this working and not.

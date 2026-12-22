@@ -91,8 +91,10 @@ def _rename_recorded_rules(old_port: int, new_port: int, span: int):
     try:
         state = install_state()
         state['rules'] = [renames.get(name, name) for name in state.get('rules') or []]
-        with open(STATE_PATH, 'w', encoding='utf-8') as f:
+        # Whole or not at all, because the uninstaller has no other record of what to remove.
+        with open(STATE_PATH + '.tmp', 'w', encoding='utf-8') as f:
             json.dump(state, f, indent=2)
+        os.replace(STATE_PATH + '.tmp', STATE_PATH)
     except (OSError, ValueError, AttributeError, TypeError):
         pass
 

@@ -175,9 +175,9 @@ class Transfer private constructor(
             }
 
             override fun chunk(idx: Int, payload: ByteArray, off: Int, len: Int) {
-                // Asked before the write, so "was there anything here" is asked of the state the
+                // Asked before the write, so "has anything come yet" is asked of the state the
                 // write is about to change. Several workers can be here at once and all of them can
-                // see an empty file, so the question and the flag are one operation on the Partial's
+                // see that nothing has, so the question and the flag are one operation on the Partial's
                 // own monitor (claimFirstChunk) rather than a read here and a compareAndSet on a
                 // field of this Transfer: the push side has the same rule to enforce and no Transfer
                 // to hang it on, and two implementations of one rule is how one side ends up with

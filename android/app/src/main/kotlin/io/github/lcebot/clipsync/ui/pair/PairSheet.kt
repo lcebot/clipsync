@@ -49,10 +49,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -137,7 +135,7 @@ private fun PairSheet(c: PairController, onAllow: () -> Unit, onDismiss: () -> U
     // Again once access is granted, because that is when a sheet opened without it begins.
     LaunchedEffect(c, ui is PairUi.NoLocalAccess) { c.takeNotice()?.let { snackbar.showLatest(context.getString(it)) } }
 
-    PairOutcomeHaptics(ui)
+    PairOutcomeHaptics(c)
 
     ModalSheet(closer) {
         PairContent(
@@ -201,26 +199,13 @@ private fun PairSheet(c: PairController, onAllow: () -> Unit, onDismiss: () -> U
  * end is quiet.
  */
 @Composable
-private fun PairOutcomeHaptics(ui: PairUi) {
+private fun PairOutcomeHaptics(c: PairController) {
     val haptics = rememberHaptics()
-    val current by rememberUpdatedState(ui)
-    LaunchedEffect(Unit) {
-        // The state the sheet opened on is where it starts, not an outcome.
-        var previous: PairUi? = null
-        snapshotFlow { current }.collect { next ->
-            val before = previous
-            previous = next
-            if (before == null) return@collect
-            when (next) {
-                is PairUi.Offering -> if (next.given.size > ((before as? PairUi.Offering)?.given?.size ?: 0)) haptics.confirm()
-                is PairUi.EnteringCode -> if (next.error != null) haptics.reject()
-                is PairUi.NoneFound -> haptics.reject()
-                is PairUi.Finished -> when {
-                    !next.offering -> haptics.confirm()
-                    (before as? PairUi.Offering)?.given.isNullOrEmpty() -> haptics.reject()
-                    else -> Unit
-                }
-                else -> Unit
+    LaunchedEffect(c) {
+        c.outcomes.collect { outcome ->
+            when (outcome) {
+                PairOutcome.SUCCESS -> haptics.confirm()
+                PairOutcome.FAILURE -> haptics.reject()
             }
         }
     }

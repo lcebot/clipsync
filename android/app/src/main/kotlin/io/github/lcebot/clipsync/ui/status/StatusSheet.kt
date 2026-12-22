@@ -375,7 +375,7 @@ private fun DeviceRow(row: SheetRow.Device, onCopy: (String) -> Unit, modifier: 
                     alignment = Alignment.TopStart,
                     label = "device-name",
                 ) { name ->
-                    Text(name.ifEmpty { stringResource(R.string.sheet_none) })
+                    Text(name)
                 }
             }
         }
