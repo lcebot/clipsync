@@ -17,7 +17,7 @@ def _group_id(shas) -> str:
     different name (`photo (1).jpg`) and must still recognise the group as the one it received when
     it reads its own clipboard back. Android's FileGroup.idOf computes exactly the same.
     """
-    return hashlib.sha256('\n'.join(shas).encode('ascii')).hexdigest()
+    return hashlib.sha256('\n'.join(shas).encode('utf-8')).hexdigest()
 
 
 class Item:

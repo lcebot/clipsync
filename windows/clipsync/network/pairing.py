@@ -172,10 +172,8 @@ def _channel_key(code: str, salt: bytes, ephemeral: bytes) -> bytes:
     both.
     """
     # maxmem is explicit and must be; see _SCRYPT_MAXMEM.  dklen is in bytes here; Android's
-    # equivalent is in bits.  ASCII, matching Java's `new String(password).getBytes("UTF-8")` over a
-    # char[] of digits: for [0-9] the two encodings are byte-identical, which is the only reason the
-    # two ends agree, and the reason `join` below refuses a code that is not ASCII digits.
-    return hashlib.scrypt(code.encode('ascii'), salt=salt + ephemeral, n=_SCRYPT_N, r=_SCRYPT_R,
+    # equivalent is in bits.
+    return hashlib.scrypt(code.encode('utf-8'), salt=salt + ephemeral, n=_SCRYPT_N, r=_SCRYPT_R,
                           p=SCRYPT_P, maxmem=_SCRYPT_MAXMEM, dklen=_DK_LEN)
 
 
@@ -234,15 +232,15 @@ def find(timeout: float = 4.0) -> list[_Found]:
             # Only an explicit disagreement counts.  The handshake is still the authority on whether the
             # two can talk, and a TXT record cut short by a flaky resolver must not rule a device out.
             ver = props.get(TXT_VERSION)
-            other = bool(ver) and ver.decode('ascii', 'replace') != str(PROTOCOL_VERSION)
+            other = bool(ver) and ver.decode('utf-8', 'replace') != str(PROTOCOL_VERSION)
             # from_hex, not bytes(): the TXT value is the salt written as 32 hex characters, so
-            # bytes() gives the ASCII of the digits rather than the sixteen bytes they spell.  The
+            # bytes() gives the characters of the digits rather than the sixteen bytes they spell.  The
             # two ends then derive different keys from the same correct code, the joiner's third
             # handshake message fails to authenticate, the provider closes, and every code, right or
             # wrong, reports "peer closed".  Nothing about that failure points at this line, which is
             # why it is worth a paragraph.
             try:
-                salt = bytes.fromhex(raw.decode('ascii'))
+                salt = bytes.fromhex(raw.decode('utf-8'))
             except (UnicodeDecodeError, ValueError):
                 return                       # malformed: refusing beats guessing a salt
             # An IPv6 link-local address carries its scope id in text when the answer was heard over
@@ -294,8 +292,8 @@ def join(addrs, salt: bytes, code: str) -> dict:
     """
     # Checked here as well as in the window that collected it: a code of the wrong length cannot be
     # right, and finding that out from the provider would spend one of its five attempts on a typo.
-    # isascii() as well as isdigit(), because isdigit() is true of ٤ and ４ and _channel_key encodes
-    # the code as ASCII.
+    # isascii() as well as isdigit(), because isdigit() is true of ٤ and ４, whose bytes
+    # are not those of 4, so _channel_key would derive another key from them.
     #
     # It does NOT strip the display grouping, deliberately, although the code is shown as
     # "123 456 789" and will be typed that way.  Dropping the spaces belongs to the window that

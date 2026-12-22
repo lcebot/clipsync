@@ -62,7 +62,7 @@ object Node {
         synchronized(this) {
             identity?.let { return it }
             val hash = MessageDigest.getInstance("SHA-256")
-            hash.update("clipsync identity key".toByteArray(StandardCharsets.US_ASCII))
+            hash.update("clipsync identity key".toByteArray(StandardCharsets.UTF_8))
             hash.update(loadSeed(File(ctx.applicationContext.filesDir, SEED_FILE)))
             hash.update(hardware(ctx).toByteArray(StandardCharsets.UTF_8))
             val made = Identity(hash.digest())
@@ -115,7 +115,7 @@ object Node {
         SecureRandom().nextBytes(seed)
         try {
             AtomicFile.write(file) { out ->
-                out.write((Hex.encode(seed) + "\n").toByteArray(StandardCharsets.US_ASCII))
+                out.write((Hex.encode(seed) + "\n").toByteArray(StandardCharsets.UTF_8))
             }
         } catch (e: IOException) {
             Logger.w("identity: could not save " + file.name + " (" + e + "); the next start" +
@@ -127,7 +127,7 @@ object Node {
     /** The seed in `file`, or null when there is no file or it does not hold one. */
     private fun readSeed(file: File): ByteArray? {
         if (!file.exists()) return null
-        val seed = Hex.decode(String(file.readBytes(), StandardCharsets.US_ASCII).trim())
+        val seed = Hex.decode(String(file.readBytes(), StandardCharsets.UTF_8).trim())
         return if (seed != null && seed.size == SEED_LEN) seed else null
     }
 

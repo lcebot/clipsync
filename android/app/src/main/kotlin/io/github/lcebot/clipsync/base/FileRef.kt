@@ -83,7 +83,7 @@ class FileGroup internal constructor(val members: List<FileRef>, val limitWaived
          */
         fun idOf(shas: List<String>): String {
             val md = MessageDigest.getInstance("SHA-256")
-            return Hex.encode(md.digest(shas.joinToString("\n").toByteArray(StandardCharsets.US_ASCII)))
+            return Hex.encode(md.digest(shas.joinToString("\n").toByteArray(StandardCharsets.UTF_8)))
         }
     }
 }

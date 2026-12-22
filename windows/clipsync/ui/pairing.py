@@ -268,8 +268,8 @@ class _OfferDialog:
             provider.close()
             return
         self.phase, self.provider = _OPEN, provider
-        # format_code and not provider.code: the spaces are for this label only; the channel key was
-        # derived from the bare digits.
+        # format_code and not provider.code: the spaces are for this label only, and the key of each
+        # caller's channel is derived from the bare digits.
         self.code.config(text=self.pairing.format_code(provider.code), style='TLabel')
         self._tick()
 

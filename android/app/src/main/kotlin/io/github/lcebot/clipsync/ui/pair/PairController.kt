@@ -358,7 +358,8 @@ class PairController(
 
     /**
      * Saves a new key with `save`, unless the session is over. In one step with [close], so that a user who
-     * leaves has either kept the old key or been told of the new one.
+     * leaves has either kept the old key or been told of the new one. The main thread closes, so it can wait
+     * here for one write of the settings file, which is worth never leaving that in doubt.
      *
      * @return false when the session is over, and nothing was saved
      */

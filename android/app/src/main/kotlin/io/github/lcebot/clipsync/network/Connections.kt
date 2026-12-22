@@ -19,14 +19,14 @@ import java.nio.charset.StandardCharsets
  */
 internal object Connections {
     /** The prologue of every control and data connection. */
-    private val PROLOGUE_LINK = "clipsync link".toByteArray(StandardCharsets.US_ASCII)
+    private val PROLOGUE_LINK = "clipsync link".toByteArray(StandardCharsets.UTF_8)
 
     /**
      * The prologue of a pairing connection. Its own, so a pairing handshake can never be taken
      * for a link's. The protocol version is deliberately in neither: a mismatch has to reach the
      * HELLO to be reported as one, and in pairing it must not be counted as a wrong code.
      */
-    private val PROLOGUE_PAIR = "clipsync pair".toByteArray(StandardCharsets.US_ASCII)
+    private val PROLOGUE_PAIR = "clipsync pair".toByteArray(StandardCharsets.UTF_8)
 
     /** An ordinary link's dialler always offers its current key, whatever it holds besides. */
     private fun dialling(cfg: Config): SecureChannel.Keying {

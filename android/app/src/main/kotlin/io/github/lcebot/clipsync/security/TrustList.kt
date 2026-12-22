@@ -143,7 +143,7 @@ internal class TrustList private constructor(private val file: File) {
         const val FILE = "trust.json"
         private const val MAX_DEVICES = 32
 
-        private val KEY_ID_LABEL = "clipsync key id".toByteArray(StandardCharsets.US_ASCII)
+        private val KEY_ID_LABEL = "clipsync key id".toByteArray(StandardCharsets.UTF_8)
 
         /** A key's name in the file: the first 16 bytes of SHA-256 over a label and the key, in hex. */
         fun keyId(key: ByteArray): String {

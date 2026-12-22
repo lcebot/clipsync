@@ -44,7 +44,7 @@ import javax.crypto.KeyAgreement
  * also checks for zeros itself so the rule does not rest on the provider alone.
  */
 object Noise {
-    private val PROTOCOL_NAME = "Noise_XXpsk3_25519_ChaChaPoly_SHA256".toByteArray(StandardCharsets.US_ASCII)
+    private val PROTOCOL_NAME = "Noise_XXpsk3_25519_ChaChaPoly_SHA256".toByteArray(StandardCharsets.UTF_8)
     const val DH_LEN = 32
     const val HASH_LEN = 32
     const val TAG_LEN = 16

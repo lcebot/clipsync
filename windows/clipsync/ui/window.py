@@ -86,9 +86,12 @@ class SettingsWindow:
         scroll.pack(side='right', fill='y')
 
         def over_page(e):
-            # bind_all is for the whole program, and the page is not to move under an open dialog. The
-            # scrollbar scrolls the page by itself.
-            return isinstance(e.widget, tk.Misc) and e.widget.winfo_toplevel() is master and e.widget is not scroll
+            # bind_all is for the whole program, and the page is not to move under an open dialog. Tk sends
+            # the wheel to the window under the pointer even while a dialog holds the grab, so the grab is
+            # asked about as well, through Tk itself: tkinter's grab_current fails on the list of a
+            # Combobox, which it has no widget for. The scrollbar scrolls the page by itself.
+            return (isinstance(e.widget, tk.Misc) and e.widget.winfo_toplevel() is master
+                    and e.widget is not scroll and not master.tk.call('grab', 'current', master))
 
         def wheel(e):
             # 120 for each notch, and more in one event when the wheel turns fast.

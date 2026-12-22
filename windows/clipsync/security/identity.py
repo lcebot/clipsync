@@ -53,7 +53,7 @@ def node_name() -> str:
 def _read_seed(path: str):
     """The seed in the file, None when there is no file, or b"" when there is one without a seed."""
     try:
-        with open(path, encoding='ascii') as f:
+        with open(path, encoding='utf-8') as f:
             seed = bytes.fromhex(f.read().strip())
     except FileNotFoundError:
         return None
