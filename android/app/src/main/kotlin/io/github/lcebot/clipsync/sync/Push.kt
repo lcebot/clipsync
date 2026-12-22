@@ -9,15 +9,27 @@ import io.github.lcebot.clipsync.files.Transfer
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Frames
 import io.github.lcebot.clipsync.network.LinkConnection
+import io.github.lcebot.clipsync.network.SecureChannel
+
+/** One file on its way to one peer: a [Push] or a [Pull], by which end opened the data connections. */
+internal sealed interface Outgoing {
+    val sha: String
+
+    /** The file, or null while this device is still receiving it itself. */
+    val ref: FileRef?
+
+    /** The control connection it was asked for over, where an ABORT for it has to go. */
+    val c: LinkConnection
+
+    fun stop()
+}
 
 /**
  * One file this device pushes to one peer over data connections it opens: what the peer's WANT asked
  * for, and the [Transfer] once it is running.
- *
- * @param c the control connection the WANT came over, where an ABORT for it has to go
  */
-internal class Push(val ref: FileRef, val ranges: List<IntArray>, val c: LinkConnection) {
-    val sha: String get() = ref.sha256
+internal class Push(override val ref: FileRef, val ranges: List<IntArray>, override val c: LinkConnection) : Outgoing {
+    override val sha: String get() = ref.sha256
 
     @Volatile private var stopped = false
     @Volatile private var transfer: Transfer? = null
@@ -32,14 +44,42 @@ internal class Push(val ref: FileRef, val ranges: List<IntArray>, val c: LinkCon
         if (stopped) t.abort() else t.start()
     }
 
-    fun stop() {
+    override fun stop() {
         stopped = true
         transfer?.abort()
     }
 }
 
 /**
- * The files this device pushes: one at a time, the others waiting for their turn.
+ * One data connection a peer opened to pull a file from this device; a peer opens several for one file.
+ *
+ * @param c      the peer's link when the connection came in
+ * @param stream the connection itself, which [Serving] writes to from a thread of its own
+ */
+internal class Pull(
+    override val sha: String,
+    override val ref: FileRef?,
+    override val c: LinkConnection,
+    private val stream: SecureChannel,
+) : Outgoing {
+    @Volatile var stopped = false
+        private set
+
+    /** Nothing more is sent after the chunk on its way, but an ABORT, so that the peer does not try again. */
+    override fun stop() {
+        stopped = true
+    }
+
+    /** The peer is out of reach. Closing ends a write that would otherwise wait until TCP gives up on it. */
+    fun cut() {
+        stopped = true
+        stream.close()
+    }
+}
+
+/**
+ * The files on their way out of this device. Those it pushes go one at a time, the others waiting for
+ * their turn; those a peer pulls go at the pace that peer sets, beside them.
  *
  * **The states of a push.** *Queued*, at most one per file and peer, then *running*, then over. It
  * is over when its transfer is, whether or not every byte went through; a peer that is still missing
@@ -50,8 +90,11 @@ internal class Push(val ref: FileRef, val ranges: List<IntArray>, val c: LinkCon
  * than stopping the first. A file of the current clip does not wait for one that is not: that push is
  * stopped, and its peer asks again and waits in turn.
  *
- * **Locking.** One monitor, this object's, guards [running] and [queue]. Transfers are started and
- * stopped, and frames sent, outside it.
+ * A pull is over when its connection has got what it asked for, and [end] cuts it short for the same
+ * reasons.
+ *
+ * **Locking.** One monitor, this object's, guards [running], [queue] and [pulls]. Transfers are started
+ * and stopped, and frames sent, outside it.
  */
 internal class Pushes internal constructor(
     private val ctx: Context,
@@ -69,14 +112,27 @@ internal class Pushes internal constructor(
     /** The push in flight. Never one that was stopped: whoever stops it moves the next one up. */
     private var running: Push? = null
     private val queue = ArrayList<Push>()
+    private val pulls = ArrayList<Pull>()
 
-    /** The files being pushed or about to be, which have to stay where they are. */
+    /** The files going out or about to, which have to stay where they are. */
     internal fun files(): List<FileRef> {
-        synchronized(this) { return listOfNotNull(running).plus(queue).map { it.ref } }
+        synchronized(this) { return listOfNotNull(running).plus(queue).map { it.ref } + pulls.mapNotNull { it.ref } }
     }
 
     internal fun busy(): Boolean {
-        synchronized(this) { return running != null }
+        synchronized(this) { return running != null || pulls.isNotEmpty() }
+    }
+
+    /** Count `p` among what goes out while `send` sends it. */
+    internal fun serve(p: Pull, send: () -> Unit) {
+        synchronized(this) { pulls.add(p) }
+        try {
+            // The link may have ended just before the pull was listed, too early for [linkGone] to find it.
+            if (p.c.isClosed()) p.cut()
+            send()
+        } finally {
+            synchronized(this) { pulls.remove(p) }
+        }
     }
 
     /** Is `sha` on its way over this very link already? Then a WANT for it asks for nothing new. */
@@ -143,22 +199,32 @@ internal class Pushes internal constructor(
         if (n != null) start(n)
     }
 
-    /** Stop every push `which` picks, waiting ones included, and move the next one up. */
-    private fun end(which: (Push) -> Boolean): List<Push> {
-        val ended = ArrayList<Push>()
+    /**
+     * Stop everything on its way out that `which` picks, waiting pushes included, and move the next push
+     * up. A pull leaves the list by itself, once the thread that serves it has noticed.
+     */
+    private fun end(which: (Outgoing) -> Boolean): List<Outgoing> {
+        val ended = ArrayList<Outgoing>()
         val r = synchronized(this) {
-            queue.filterTo(ended, which)
-            queue.removeAll(ended.toSet())
+            val waiting = queue.filter(which)
+            queue.removeAll(waiting.toSet())
+            ended.addAll(waiting)
+            pulls.filterTo(ended, which)
             running?.takeIf(which)
         }
         if (r != null) ended.add(0, r)
-        for (p in ended) p.stop()
+        for (o in ended) o.stop()
         if (r != null) next(r)
         return ended
     }
 
+    /** One of each file and link, where a file is pulled over several connections. */
+    private fun List<Outgoing>.once(): List<Outgoing> = distinctBy { Pair(it.sha, it.c) }
+
+    private fun nameOf(o: Outgoing): String = o.ref?.name ?: Frames.shortSha(o.sha)
+
     /**
-     * End every push and tell the peers.
+     * End everything on its way out and tell the peers.
      *
      * Told over the connection each one was asked for on and never through one the caller supplies: a
      * caller that guessed would, with several links, risk telling the wrong peer.
@@ -166,30 +232,33 @@ internal class Pushes internal constructor(
      * @param except hashes to leave alone, see [Fetches.abort]
      */
     internal fun abort(reason: String, except: Set<String>) {
-        for (p in end { it.sha !in except }) {
-            Logger.i("aborting upload of " + p.ref.name + ": " + reason)
-            tell(p, reason)
+        for (o in end { it.sha !in except }.once()) {
+            Logger.i("aborting upload of " + nameOf(o) + ": " + reason)
+            tell(o, reason)
         }
     }
 
     /** The peer at the other end of `c` wants no more of `sha`. */
     internal fun peerAborted(sha: String, c: LinkConnection, reason: String) {
-        for (p in end { it.sha == sha && it.c.peerDevice == c.peerDevice })
-            Logger.i("peer aborted upload of " + p.ref.name + ": " + reason)
+        for (o in end { it.sha == sha && it.c.peerDevice == c.peerDevice }.once())
+            Logger.i("peer aborted upload of " + nameOf(o) + ": " + reason)
     }
 
     /**
      * The link on `c` has ended, and with it what it was carrying, and only that.
      *
-     * @return the files whose push it cut short, which their peer never got an answer about
+     * @return the files it cut short, which their peer has yet to get all of
      */
-    internal fun linkGone(c: LinkConnection): List<String> {
-        return end { it.c === c }.map { it.sha }
+    internal fun linkGone(c: LinkConnection): Set<String> {
+        val ended = end { it.c === c }
+        for (o in ended) if (o is Pull) o.cut()
+        return ended.mapTo(HashSet()) { it.sha }
     }
 
-    private fun tell(p: Push, reason: String) {
+    private fun tell(o: Outgoing, reason: String) {
+        o.c.unanswered.remove(o.sha)        // this takes the offer back as well
         try {
-            p.c.sendJson(Wire.T_ABORT, Frames.shaMsg(p.sha).put("reason", reason))
+            o.c.sendJson(Wire.T_ABORT, Frames.shaMsg(o.sha).put("reason", reason))
         } catch (ignored: Exception) {
             // the link is going, and its peer finds that out by itself
         }

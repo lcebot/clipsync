@@ -257,14 +257,15 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
      * Delete files unused for keepHours, then the least recently used until the total is under
      * keepMaxBytes. One that was edited since it arrived is the user's, so it stays, out of the index.
      *
-     * @param keep hashes in use, currently being received or served or on the clipboard, which neither
-     *             the cache nor [prunePartials] may remove. Prune runs on its own clock and on the
-     *             completion of *some other* file, so "old enough to delete" is a statement about the
-     *             chunk map's mtime and says nothing about whether a transfer is live; a large file
-     *             arriving slowly has an old map and an open stream, and deleting its pending row
-     *             mid-transfer would fail a transfer that is going perfectly well.
+     * @param keep hashes in use, currently being received or served or on the clipboard
+     * @param unlessFetching runs what it is given unless the file is being fetched, and keeps a fetch from
+     *             starting meanwhile. For the partial files, and asked for each as it is about to go:
+     *             reading the files above can take long enough for a transfer to be resumed. Their age
+     *             alone does not tell, because a large file arriving slowly has an old chunk map and an
+     *             open stream, and deleting its pending row would fail a transfer that is going
+     *             perfectly well.
      */
-    fun prune(keepHours: Int, keepMaxBytes: Long, keep: Set<String>) {
+    fun prune(keepHours: Int, keepMaxBytes: Long, keep: Set<String>, unlessFetching: (String, () -> Unit) -> Unit) {
         if (keepHours <= 0 && keepMaxBytes <= 0) return
         // Out of the index before the files go, so that nobody is told of a file about to be deleted.
         // The index is saved after, because a file still listed is tried again if this is cut short, while
@@ -286,7 +287,7 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
             storeSoon()
             Logger.i("prune: removed " + removed + " old file(s) from ClipSync folders")
         }
-        prunePartials(keepHours, keep)
+        prunePartials(keepHours, unlessFetching)
     }
 
     /** Does the file of `e` still hold `sha`? Read whole unless its mark says so. False when it is gone. */
@@ -316,7 +317,7 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
     }
 
     /** Interrupted transfers (the .json chunk maps in files/partial + their pending rows) older than keepHours. */
-    private fun prunePartials(keepHours: Int, keep: Set<String>) {
+    private fun prunePartials(keepHours: Int, unlessFetching: (String, () -> Unit) -> Unit) {
         if (keepHours <= 0) return
         val dir = File(ctx.filesDir, "partial")
         val maps = dir.listFiles() ?: return
@@ -331,16 +332,17 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
             }
             // The map is named for the hash it belongs to, which is the only handle this class has
             // on "is somebody still using it".
-            if (m.name.removeSuffix(".json") in keep) continue
-            try {
-                FileInputStream(m).use { inp ->
-                    val o = JSONObject(String(inp.readAllBytes(), StandardCharsets.UTF_8))
-                    ctx.contentResolver.delete(Uri.parse(o.getString("uri")), null, null)
+            unlessFetching(m.name.removeSuffix(".json")) {
+                try {
+                    FileInputStream(m).use { inp ->
+                        val o = JSONObject(String(inp.readAllBytes(), StandardCharsets.UTF_8))
+                        ctx.contentResolver.delete(Uri.parse(o.getString("uri")), null, null)
+                    }
+                } catch (ignored: Exception) {
                 }
-            } catch (ignored: Exception) {
+                m.delete()
+                Logger.i("prune: dropped stale partial " + m.name)
             }
-            m.delete()
-            Logger.i("prune: dropped stale partial " + m.name)
         }
     }
 }

@@ -33,7 +33,8 @@ import io.github.lcebot.clipsync.config.Config
  */
 internal class Link private constructor(
     private val owner: Owner,
-    target: String,
+    /** The target this link was dialled for: a listed address, or the mDNS service name. */
+    internal val target: String,
     private val conn: LinkConnection,
     hello: Hello,
 ) : AutoCloseable {
@@ -73,9 +74,6 @@ internal class Link private constructor(
 
     /** Held while a roster is read and queued on this link, see `PeerRegistry`. */
     internal val rosterLock = Any()
-
-    /** The target this link was dialled for: a listed address, or the mDNS service name. */
-    internal val target: String = target
 
     @Volatile
     private var open = true

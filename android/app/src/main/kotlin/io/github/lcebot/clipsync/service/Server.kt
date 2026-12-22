@@ -45,7 +45,11 @@ import java.util.concurrent.TimeUnit
  * else; that, and this pool being bounded, means a flood of sockets cannot become a flood of
  * threads.
  */
-internal class Server private constructor(ctx: Context, h: Handler, port: Int) : Closeable {
+internal class Server private constructor(
+    private val ctx: Context,
+    private val handler: Handler,
+    port: Int,
+) : Closeable {
     /** What the listener needs from the service, and what it hands back. */
     internal interface Handler {
         /**
@@ -75,8 +79,6 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
         fun activity(): ActivityClock
     }
 
-    private val ctx: Context = ctx
-    private val handler: Handler = h
     private val socket: ServerSocket
     private val workers: ThreadPoolExecutor
     private val slots = Semaphore(MAX_INBOUND)

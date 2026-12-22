@@ -17,6 +17,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -83,14 +84,14 @@ internal object Dialing {
         t.isDaemon = true
         t
     }
-    private const val RACE_STAGGER_MS = 250
+    private const val RACE_STAGGER_MS = 250L
 
     /**
-     * Happy-Eyeballs style: start a connect to each address in order, [RACE_STAGGER_MS]
-     * apart, return the first that succeeds and close the rest. The addresses are several routes
-     * to one peer, never several peers.
+     * Happy-Eyeballs style: start a connect to each address in order, the next one as soon as the
+     * last has failed or [RACE_STAGGER_MS] after it, return the first that succeeds and close the
+     * rest. The addresses are several routes to one peer, never several peers.
      *
-     * One deadline for the whole race, not one per address, so the total wait stays near the
+     * One deadline for the whole race, not one per address, so the total wait is at most about the
      * stagger times n plus the timeout: a deadline each would add up, and eight adapters on one PC
      * would block the dialler thread for most of a minute for a peer that is simply not there.
      */
@@ -99,23 +100,29 @@ internal object Dialing {
         if (addrs.size == 1) return connectTo(addrs[0], timeoutMs, net)
         val first = CompletableFuture<Socket>()
         val trying = AtomicInteger(addrs.size)
-        for ((i, addr) in addrs.withIndex()) {
-            RACE_POOL.execute {
-                try {
-                    Thread.sleep(i.toLong() * RACE_STAGGER_MS)
-                    if (!first.isDone) {
+        try {
+            for ((i, addr) in addrs.withIndex()) {
+                val failed = CompletableFuture<Unit>()
+                RACE_POOL.execute {
+                    try {
                         val s = connectTo(addr, timeoutMs, net)
                         // Late: don't leave a half-open client on the peer.
                         if (!first.complete(s)) s.close()
+                    } catch (e: Exception) {
+                        // The last failure ends the race, and is the one reported.
+                        if (trying.decrementAndGet() == 0) first.completeExceptionally(e)
+                        failed.complete(Unit)
                     }
-                } catch (e: Exception) {
-                    // The last failure ends the race, and is the one reported.
-                    if (trying.decrementAndGet() == 0) first.completeExceptionally(e)
                 }
+                if (i == addrs.lastIndex) break
+                try {
+                    CompletableFuture.anyOf(first, failed).get(RACE_STAGGER_MS, TimeUnit.MILLISECONDS)
+                } catch (e: TimeoutException) {
+                    // Still trying, and the next address tries beside it.
+                }
+                if (first.isDone) break
             }
-        }
-        try {
-            return first.get(RACE_STAGGER_MS.toLong() * addrs.size + timeoutMs + 1000, TimeUnit.MILLISECONDS)
+            return first.get(timeoutMs + 1000L, TimeUnit.MILLISECONDS)
         } catch (e: ExecutionException) {
             val cause = e.cause
             throw cause as? IOException ?: IOException(cause.toString(), cause)

@@ -36,10 +36,9 @@ class Partial private constructor(
     val name: String,
     val mime: String,
     val size: Long,
-    sha: String,
+    val sha256: String,
     private val map: File,
 ) {
-    val sha256: String = sha
     val n: Int = Wire.chunks(size)
     private val have: BitSet = BitSet(n)
     private var pfd: ParcelFileDescriptor? = null

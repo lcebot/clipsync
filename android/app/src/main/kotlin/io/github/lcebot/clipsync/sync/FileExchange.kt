@@ -23,6 +23,7 @@ import io.github.lcebot.clipsync.network.LinkConnection
 import io.github.lcebot.clipsync.network.PeerRegistry
 import io.github.lcebot.clipsync.security.Node
 import org.json.JSONObject
+import java.io.IOException
 
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -120,13 +121,14 @@ internal class FileExchange internal constructor(
         override fun arrived(f: Fetch, uri: Uri) = this@FileExchange.arrived(f, uri)
     })
 
-    /** The files on their way out over connections this device opens. */
+    /** The files on their way out. */
     private val pushes = Pushes(ctx, device, object : Pushes.Host {
         override fun currentShas(): Set<String> = clip.currentShas()
 
         // Done from our side, so it is unfinished no more, but still servable should the peer ask again
         // for a lost stream.
         override fun delivered(ref: FileRef, c: LinkConnection) {
+            c.unanswered.remove(ref.sha256)
             retire(ref)
             CopyProgress.settled(c.peerDevice, ref.sha256)
         }
@@ -142,7 +144,7 @@ internal class FileExchange internal constructor(
     })
 
     /** The data connections peers open to this device. */
-    internal val serving = Serving(ctx, fetches, relayServing, held)
+    internal val serving = Serving(ctx, fetches, relayServing, held, pushes)
 
     // ------------------------------------------------------------------ offering a file
 
@@ -177,6 +179,9 @@ internal class FileExchange internal constructor(
                     overLimit(c, amount, content.limitWaived) + ", and no relay can take it")
             return
         }
+        // What was offered before is older than this, and the peer lets go of it by itself.
+        c.unanswered.clear()
+        c.unanswered.addAll(files.map { it.sha256 })
         for ((i, f) in files.withIndex()) {
             held.offer(f)
             val place = if (content is Content.Group) Offer.Place(content.sha, i, amount.files, amount.bytes) else null
@@ -398,7 +403,7 @@ internal class FileExchange internal constructor(
         keep.addAll(groups.memberShas())
         if (just != null) keep.add(just)
         val cfg = device.config()
-        held.prune(cfg.keepHours, cfg.keepMaxBytes, keep)
+        held.prune(cfg.keepHours, cfg.keepMaxBytes, keep, fetches::unlessFetching)
     }
 
     // ------------------------------------------------------------------ receiving a group of files
@@ -567,14 +572,14 @@ internal class FileExchange internal constructor(
 
     internal fun onHave(c: LinkConnection, msg: JSONObject) {
         val sha = msg.optString("sha256")
-        val f = answered(sha)
+        val f = answered(c, sha)
         CopyProgress.settled(c.peerDevice, sha)
         Logger.i(c.peerInfo.label + " has " + (if (f != null) f.name else Frames.shortSha(sha)))
     }
 
     internal fun onSkip(c: LinkConnection, msg: JSONObject) {
         val sha = msg.optString("sha256")
-        val f = answered(sha)
+        val f = answered(c, sha)
         // Not coming to that device at all, so it is not one the copy is waiting for.
         CopyProgress.declined(c.peerDevice, sha)
         Logger.i("peer skipped " + (if (f != null) f.name else Frames.shortSha(sha)) + ": " + msg.optString("reason"))
@@ -584,7 +589,8 @@ internal class FileExchange internal constructor(
      * One peer answered an offer: it had the file, has it now, or will not take it. The file stays
      * servable, since the other peers fetch at their own pace and may still ask for it.
      */
-    private fun answered(sha: String): FileRef? {
+    private fun answered(c: LinkConnection, sha: String): FileRef? {
+        c.unanswered.remove(sha)
         val f = held.offerOf(sha)
         if (f != null) retire(f)
         return f
@@ -602,7 +608,7 @@ internal class FileExchange internal constructor(
         val c = l.connection()
         val reason = msg.optString("reason")
         // That peer's answer to the offer. The file stays servable to the others, as after HAVE or SKIP.
-        answered(sha)
+        answered(c, sha)
         pushes.peerAborted(sha, c, reason)
         relayServing.dropWaiter(sha, l)
         val waitEnded = relayWaits.originAborted(sha, l)
@@ -630,7 +636,8 @@ internal class FileExchange internal constructor(
 
     /**
      * The user copied something new: stop the transfer the new clip supersedes and withdraw every
-     * open offer, which is now about content nobody is going to ask for.
+     * open offer, which is now about content nobody is going to ask for. A peer that has yet to answer
+     * one is told, because it may be about to open its data connections, or be waiting for a relay.
      *
      * Groups still arriving are dropped too: the clip the user copied is newer than any of them.
      *
@@ -638,9 +645,23 @@ internal class FileExchange internal constructor(
      *             the new clip is the file that is already moving
      */
     internal fun supersede(keep: Set<String>) {
-        abortAll("superseded by a newer clip on the phone", keep)
+        val why = "superseded by a newer clip on the phone"
+        abortAll(why, keep)
+        for (l in peers.links()) withdraw(l.connection(), why, keep)
         held.withdrawOffers()
         groups.clear()
+    }
+
+    /** Call off what was offered on the link of `c` and not answered, except what [abortAll] has already told it. */
+    private fun withdraw(c: LinkConnection, reason: String, keep: Set<String>) {
+        for (sha in c.unanswered) {
+            if (sha in keep || !c.unanswered.remove(sha)) continue
+            try {
+                c.sendJson(Wire.T_ABORT, Frames.shaMsg(sha).put("reason", reason))
+            } catch (ignored: IOException) {
+                return      // the link is going, and its peer finds that out by itself
+            }
+        }
     }
 
     /** What there is still to come or to go, which decides how long a silence may last; see [outstanding]. */
@@ -648,9 +669,9 @@ internal class FileExchange internal constructor(
         NOTHING,
 
         /**
-         * A transfer in either direction, a stream a peer pulls from here, an offer nobody has answered, or
-         * a relay this device is. It can say so for longer than there is anything to wait for, because an
-         * offer whose peer has left is never answered.
+         * A transfer in either direction, an offer nobody has answered, or a relay this device is. It can
+         * say so for longer than there is anything to wait for, because an offer whose peer has left is
+         * never answered.
          */
         TRANSFER,
 
@@ -665,7 +686,7 @@ internal class FileExchange internal constructor(
 
     internal fun outstanding(): Outstanding = when {
         relayWaits.waiting() || fetches.awaited() || timer.verifying() -> Outstanding.PREPARING
-        fetches.busy() || pushes.busy() || relayServing.busy() || serving.busy() ||
+        fetches.busy() || pushes.busy() || relayServing.busy() ||
                 held.offers().isNotEmpty() -> Outstanding.TRANSFER
         else -> Outstanding.NOTHING
     }

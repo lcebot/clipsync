@@ -2,6 +2,7 @@ package io.github.lcebot.clipsync.sync
 
 import android.content.Context
 import io.github.lcebot.clipsync.base.Clock
+import io.github.lcebot.clipsync.base.FileRef
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.files.ChunkSource
@@ -10,6 +11,7 @@ import io.github.lcebot.clipsync.files.Partial
 import io.github.lcebot.clipsync.files.Ranges
 import io.github.lcebot.clipsync.network.Frames
 import io.github.lcebot.clipsync.network.Introduction
+import io.github.lcebot.clipsync.network.LinkConnection
 import io.github.lcebot.clipsync.network.PeerInfo
 import io.github.lcebot.clipsync.network.SecureChannel
 import org.json.JSONObject
@@ -18,22 +20,18 @@ import java.io.IOException
 /**
  * The data connections peers open to this device: what they push goes to the [Fetch] it belongs to, and
  * what they pull is read from a file here, or from one that is still arriving when this device relays
- * it.
+ * it, and counted among what goes out by [Pushes].
  */
 internal class Serving internal constructor(
     private val ctx: Context,
     private val fetches: Fetches,
     private val relay: RelayServing,
     private val held: HeldFiles,
+    private val pushes: Pushes,
 ) {
-    /** Connections a peer opened to pull a file from this device, and has not got all of yet. */
-    private val pulls = java.util.concurrent.atomic.AtomicInteger()
-
-    internal fun busy(): Boolean = pulls.get() > 0
-
-    /** Serve one such connection until it ends. */
-    internal fun serve(c: SecureChannel, who: Introduction) {
-        Inbound(c, who.info, who.hello.sha256).serve()
+    /** Serve one such connection until it ends. `over` is the link of the peer that opened it. */
+    internal fun serve(c: SecureChannel, who: Introduction, over: LinkConnection) {
+        Inbound(c, who.info, who.hello.sha256, over).serve()
     }
 
     /**
@@ -47,6 +45,7 @@ internal class Serving internal constructor(
      */
     private inner class Inbound(
         private val c: SecureChannel, private val from: PeerInfo, private val sha: String,
+        private val over: LinkConnection,
     ) : Frames.Data {
         /**
          * Set by the first CHUNK and by nothing else: this connection turned out to be a pusher, and
@@ -82,7 +81,7 @@ internal class Serving internal constructor(
 
         /**
          * A push this device called off stops before its next frame, even while the pusher
-         * keeps sending. Only a push: a puller of a file we hold is no transfer of ours.
+         * keeps sending. Only a push: a [Pull] is stopped between the chunks it is sent.
          */
         override fun stopped(): Boolean {
             return pushed?.calledOff != null
@@ -91,12 +90,7 @@ internal class Serving internal constructor(
         /** This end accepted the connection, so the peer is entitled to ask us for chunks. */
         override fun pull(c: SecureChannel, msg: JSONObject) {
             wasPull = true
-            pulls.incrementAndGet()
-            try {
-                servePull(c, from, sha, msg)
-            } finally {
-                pulls.decrementAndGet()
-            }
+            servePull(c, from, over, sha, msg)
         }
 
         /**
@@ -111,13 +105,14 @@ internal class Serving internal constructor(
     }
 
     /** Stream the chunks a peer asked for, then END: the far side of Transfer's pull worker. */
-    private fun servePull(c: SecureChannel, to: PeerInfo, sha: String, msg: JSONObject) {
+    private fun servePull(c: SecureChannel, to: PeerInfo, over: LinkConnection, sha: String, msg: JSONObject) {
         // Streaming relay: while the file is still arriving, serve chunks as they become available
         // rather than waiting for the complete file. One whose last chunk is in counts as arriving too:
         // until it is verified and filed, the lookup below does not know it.
         val arriving = fetches[sha]?.partial
         if (arriving != null && relay.relaying(sha)) {
-            serveRelayPull(c, to, sha, msg, arriving)
+            val pull = Pull(sha, null, over, c)
+            pushes.serve(pull) { serveRelayPull(pull, c, to, msg, arriving) }
             return
         }
         val f = held.find(sha)
@@ -126,16 +121,25 @@ internal class Serving internal constructor(
             c.sendJson(Wire.T_ABORT, Frames.shaMsg(sha).put("reason", "not available any more"))
             return
         }
+        val pull = Pull(sha, f, over, c)
+        pushes.serve(pull) { serveHeldPull(pull, c, msg, f) }
+    }
+
+    private fun serveHeldPull(pull: Pull, c: SecureChannel, msg: JSONObject, f: FileRef) {
         val buf = ByteArray(Wire.CHUNK)
         ChunkSource(ctx, f).use { src ->
             for (r in Ranges.of(msg.optJSONArray("ranges"), Wire.chunks(f.size)))
                 for (i in r[0] until r[1]) {
+                    if (pull.stopped) {
+                        c.sendJson(Wire.T_ABORT, Frames.shaMsg(pull.sha).put("reason", "aborted"))
+                        return
+                    }
                     val len = src.read(i, buf)
                     c.sendChunk(i, buf, len)
-                    CopyProgress.sent(c.peerDevice, sha, len.toLong())
+                    CopyProgress.sent(c.peerDevice, pull.sha, len.toLong())
                 }
         }
-        c.sendJson(Wire.T_END, Frames.shaMsg(sha))
+        c.sendJson(Wire.T_END, Frames.shaMsg(pull.sha))
     }
 
     /**
@@ -149,7 +153,8 @@ internal class Serving internal constructor(
      * when it is published, so chunks are read from the same place before and after that.
      */
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-    private fun serveRelayPull(c: SecureChannel, to: PeerInfo, sha: String, msg: JSONObject, p: Partial) {
+    private fun serveRelayPull(pull: Pull, c: SecureChannel, to: PeerInfo, msg: JSONObject, p: Partial) {
+        val sha = pull.sha
         val n = p.n
         val buf = ByteArray(Wire.CHUNK)
         var served = 0
@@ -166,7 +171,7 @@ internal class Serving internal constructor(
                     while (!p.hasChunk(i)) {
                         // This device's own fetch was called off or gave up, so the chunk is never
                         // coming. One that finished is over as well, but then no chunk is missing.
-                        if (fetches[sha].let { it == null || it.partial !== p || it.calledOff != null }) {
+                        if (pull.stopped || fetches[sha].let { it == null || it.partial !== p || it.calledOff != null }) {
                             calledOffHere = true
                             break
                         }
@@ -185,7 +190,7 @@ internal class Serving internal constructor(
                 // push threads are trying to store for this file, a slow reader on one relayed copy
                 // holding up the download itself. Nothing below needs the lock: the decision was
                 // made under it, and `calledOffHere` and `timedOut` carry it out.
-                if (calledOffHere) {
+                if (calledOffHere || pull.stopped) {
                     Logger.i("relay pull: " + Frames.shortSha(sha) + " was called off here, stopped serving " +
                         to.label)
                     c.sendJson(Wire.T_ABORT, Frames.shaMsg(sha).put("reason", "aborted"))

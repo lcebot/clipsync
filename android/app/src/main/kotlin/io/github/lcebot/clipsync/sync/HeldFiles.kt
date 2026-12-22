@@ -140,8 +140,9 @@ internal class HeldFiles internal constructor(
     }
 
     /** Apply the retention settings, see [FileCache.prune]. */
-    internal fun prune(keepHours: Int, keepMaxBytes: Long, keep: Set<String>) {
-        cache.prune(keepHours, keepMaxBytes, keep)
+    internal fun prune(keepHours: Int, keepMaxBytes: Long, keep: Set<String>,
+                       unlessFetching: (String, () -> Unit) -> Unit) {
+        cache.prune(keepHours, keepMaxBytes, keep, unlessFetching)
     }
 
     // ------------------------------------------------------------------ the offered files

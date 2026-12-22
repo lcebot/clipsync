@@ -27,9 +27,7 @@ import io.github.lcebot.clipsync.network.SecureChannel
  * [carriedBy] asks about the connection rather than about the peer, because a link closing
  * must abort what *that link* was carrying and not what a second link to the same device is.
  */
-internal class PeerRoute private constructor(c: LinkConnection) {
-    private val control: LinkConnection = c
-
+internal class PeerRoute private constructor(private val control: LinkConnection) {
     /**
      * Is this route the one riding `c`?
      *

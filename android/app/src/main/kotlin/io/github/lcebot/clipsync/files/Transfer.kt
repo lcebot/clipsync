@@ -19,38 +19,32 @@ import java.util.concurrent.atomic.AtomicInteger
  *
  * Upload: the peer's WANT names the missing chunk ranges; they are striped across N workers, each
  * opening its own data connection (HELLO role=data) and pushing CHUNK frames. Download: each worker
- * sends PULL for its stripe and writes the CHUNKs it gets into the shared [Partial].  [abort] stops every worker at the next chunk;
- * whatever was written stays on disk for a later resume.
+ * sends PULL for its stripe and writes the CHUNKs it gets into the shared [Partial]. [abort] stops
+ * every worker at the next chunk; whatever was written stays on disk for a later resume.
+ *
+ * @param route where this transfer's bytes are going, and how to reach that peer again.
+ *              [PeerRoute] exposes only the three things a transfer needs: open a data connection,
+ *              name the peer, and answer "is this the transfer that link was carrying?", and nothing
+ *              else, so a transfer cannot reach past its own job into a peer session.
  */
 class Transfer private constructor(
-    ctx: Context,
-    cfg: Config,
-    route: PeerRoute,
-    sha: String,
-    upload: Boolean,
-    ref: FileRef?,
-    partial: Partial?,
-    ranges: List<IntArray>,
-    done: Done?,
+    private val ctx: Context,
+    private val cfg: Config,
+    private val route: PeerRoute,
+    private val work: Work,
+    private val ranges: List<IntArray>,
+    private val done: Done,
 ) {
     fun interface Done { fun onDone(t: Transfer, complete: Boolean) }
 
-    val sha256: String = sha
-    val upload: Boolean = upload
-    val ref: FileRef? = ref              // upload
-    val partial: Partial? = partial  // download
-    private val ctx: Context = ctx
-    private val cfg: Config = cfg
-    /**
-     * Where this transfer's bytes are going, and how to reach that peer again.
-     *
-     * [PeerRoute] exposes only the three things a transfer needs: open a data connection, name the
-     * peer, and answer "is this the transfer that link was carrying?", and nothing else, so a
-     * transfer cannot reach past its own job into a peer session.
-     */
-    private val route: PeerRoute = route
-    private val ranges: List<IntArray> = ranges
-    private val done: Done? = done
+    /** Which way the bytes go, with what only that way needs. [verb] is what the log calls it. */
+    private sealed class Work(val sha256: String, val name: String, val size: Long, val verb: String)
+
+    private class Send(val ref: FileRef) : Work(ref.sha256, ref.name, ref.size, "upload")
+
+    private class Receive(val partial: Partial, val onFirstChunk: () -> Unit) :
+        Work(partial.sha256, partial.name, partial.size, "download")
+
     private val aborted = AtomicBoolean(false)
     private val alive = AtomicInteger()
     private val conns = ArrayList<SecureChannel>()
@@ -61,26 +55,6 @@ class Transfer private constructor(
     /** Which peer this transfer is with: the caller's handle for matching it and for aborting it. */
     internal fun route(): PeerRoute {
         return route
-    }
-
-    /**
-     * Called once, on whichever worker writes the first chunk of a download.
-     *
-     * It exists for the relay: a node that is forwarding a file offers it to its waiters as soon
-     * as the first chunk lands, so they pull while it is still receiving rather than after. When a
-     * peer *pushes* at us, the service performs that write itself and can see it directly; when
-     * this end drives the download instead, the write happens inside `Transfer`, out of the
-     * service's sight, so this callback is what surfaces the event to the relay.
-     *
-     * A bare Runnable rather than a handle on the service's state, because the only thing worth
-     * reporting up is that the event happened.
-     */
-    @Volatile
-    private var firstChunk: Runnable? = null
-
-    fun onFirstChunk(r: Runnable): Transfer {
-        this.firstChunk = r
-        return this
     }
 
     /** Chunk indexes named by `ranges`, dealt round-robin into at most `cfg.threads` stripes. */
@@ -97,7 +71,7 @@ class Transfer private constructor(
     fun start() {
         val parts = stripes()
         alive.set(parts.size)
-        Logger.i((if (upload) "uploading " else "downloading ") + name() + ": " + count() +
+        Logger.i(work.verb + "ing " + work.name + ": " + count() +
                 " chunk(s) over " + parts.size + " connection(s)")
         for (mine in parts) {
             val t = Thread({ worker(mine) }, "clipsync-xfer")
@@ -105,8 +79,6 @@ class Transfer private constructor(
             t.start()
         }
     }
-
-    private fun name() = if (upload) checkNotNull(ref).name else checkNotNull(partial).name
 
     private fun count(): Int {
         var c = 0
@@ -130,11 +102,14 @@ class Transfer private constructor(
             // Node.name(), not Build.MODEL: the same value today, but the name this device shows a
             // peer is Node's answer to give, and a second reader of the system property is a second
             // place to change when it stops being the property.
-            val opened = route.data(cfg, sha256, Node.name())
+            val opened = route.data(cfg, work.sha256, Node.name())
             c = opened
             synchronized(conns) { conns.add(opened) }
             if (aborted.get()) return
-            if (upload) push(opened, mine) else pull(opened, mine)
+            when (work) {
+                is Send -> push(opened, mine, work.ref)
+                is Receive -> pull(opened, mine, work)
+            }
         } catch (e: Exception) {
             if (!aborted.get()) {
                 failure = e.toString()
@@ -146,26 +121,26 @@ class Transfer private constructor(
         }
     }
 
-    private fun push(c: SecureChannel, mine: List<Int>) {
+    private fun push(c: SecureChannel, mine: List<Int>, ref: FileRef) {
         val buf = ByteArray(Wire.CHUNK)
-        ChunkSource(ctx, checkNotNull(ref)).use { src ->
+        ChunkSource(ctx, ref).use { src ->
             for (idx in mine) {
                 if (aborted.get()) return
                 val len = src.read(idx, buf)
                 c.sendChunk(idx, buf, len)
-                CopyProgress.sent(route.peerDevice(), sha256, len.toLong())
+                CopyProgress.sent(route.peerDevice(), ref.sha256, len.toLong())
             }
         }
-        c.sendJson(Wire.T_END, JSONObject().put("sha256", sha256))
+        c.sendJson(Wire.T_END, JSONObject().put("sha256", ref.sha256))
         // the PC may answer ABORT while we were pushing; a short wait drains it, EOF/timeout is fine
         c.setSoTimeout(500)
         try { c.recv() } catch (ignored: Exception) {}
     }
 
-    private fun pull(c: SecureChannel, mine: List<Int>) {
+    private fun pull(c: SecureChannel, mine: List<Int>, work: Receive) {
         val rs = JSONArray()
         for (idx in mine) rs.put(JSONArray().put(idx).put(idx + 1))
-        c.sendJson(Wire.T_PULL, JSONObject().put("sha256", sha256).put("ranges", rs))
+        c.sendJson(Wire.T_PULL, JSONObject().put("sha256", work.sha256).put("ranges", rs))
         // read until the peer's END (not just until our chunks are in): closing earlier makes its
         // final send fail with a reset and log a spurious "connection forcibly closed"
         Frames.dataLoop(c, object : Frames.Data {
@@ -182,11 +157,9 @@ class Transfer private constructor(
                 // field of this Transfer: the push side has the same rule to enforce and no Transfer
                 // to hang it on, and two implementations of one rule is how one side ends up with
                 // none.
-                val p = checkNotNull(partial)
-                val wasFirst = p.claimFirstChunk()
-                p.write(idx, payload, off, len)
-                val first = firstChunk
-                if (wasFirst && first != null) first.run()
+                val first = work.partial.claimFirstChunk()
+                work.partial.write(idx, payload, off, len)
+                if (first) work.onFirstChunk()
             }
 
             /**
@@ -211,30 +184,41 @@ class Transfer private constructor(
     }
 
     private fun finish() {
-        val complete = if (upload) !aborted.get() && failure == null else checkNotNull(partial).complete()
+        val complete = when (work) {
+            is Send -> !aborted.get() && failure == null
+            is Receive -> work.partial.complete()
+        }
         val ms = Math.max(1L, Clock.sinceBoot() - t0)
         if (complete) {
-            val bytes = if (upload) checkNotNull(ref).size else checkNotNull(partial).size
-            Logger.i((if (upload) "uploaded " else "downloaded ") + name() + " in " + ms / 1000.0 + " s (" +
-                    (bytes * 1000 / ms / 1024) + " KB/s)")
+            Logger.i(work.verb + "ed " + work.name + " in " + ms / 1000.0 + " s (" +
+                    (work.size * 1000 / ms / 1024) + " KB/s)")
         } else if (aborted.get()) {
-            Logger.i((if (upload) "upload" else "download") + " of " + name() + " stopped" +
-                    (if (upload) "" else " (" + partial + ", kept for resume)"))
+            Logger.i(work.verb + " of " + work.name + " stopped" +
+                    (if (work is Receive) " (" + work.partial + ", kept for resume)" else ""))
         } else {
-            Logger.i((if (upload) "upload" else "download") + " of " + name() + " incomplete: " +
-                    (if (failure != null) failure else partial.toString()))
+            // An upload is only ever incomplete for a reason; a download can also end short of chunks.
+            Logger.i(work.verb + " of " + work.name + " incomplete: " +
+                    (failure ?: (work as? Receive)?.partial.toString()))
         }
-        done?.onDone(this, complete)
+        done.onDone(this, complete)
     }
 
     companion object {
         internal fun upload(ctx: Context, cfg: Config, route: PeerRoute, ref: FileRef, ranges: List<IntArray>,
-                            done: Done?): Transfer {
-            return Transfer(ctx, cfg, route, ref.sha256, true, ref, null, ranges, done)
+                            done: Done): Transfer {
+            return Transfer(ctx, cfg, route, Send(ref), ranges, done)
         }
 
-        internal fun download(ctx: Context, cfg: Config, route: PeerRoute, p: Partial, done: Done?): Transfer {
-            return Transfer(ctx, cfg, route, p.sha256, false, null, p, p.missing(), done)
+        /**
+         * @param onFirstChunk called once, on whichever worker writes the first chunk. It exists for the
+         *   relay: a node that is forwarding a file offers it to its waiters as soon as the first chunk
+         *   lands, so they pull while it is still receiving rather than after. When a peer *pushes* at
+         *   us, the service performs that write itself and can see it directly; here the write happens
+         *   inside `Transfer`, out of the service's sight.
+         */
+        internal fun download(ctx: Context, cfg: Config, route: PeerRoute, p: Partial, onFirstChunk: () -> Unit,
+                              done: Done): Transfer {
+            return Transfer(ctx, cfg, route, Receive(p, onFirstChunk), p.missing(), done)
         }
     }
 }

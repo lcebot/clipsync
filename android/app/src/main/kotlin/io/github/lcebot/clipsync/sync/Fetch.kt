@@ -207,6 +207,14 @@ internal class Fetches internal constructor(
     /** The hashes being received, which retention must leave alone. */
     internal fun shas(): Set<String> = HashSet(fetches.keys)
 
+    /**
+     * Run `drop`, which deletes what is left of an earlier transfer of `sha`, unless a fetch is at work on
+     * it. Under the monitor, where a fetch takes it up again, so that none does in between.
+     */
+    internal fun unlessFetching(sha: String, drop: () -> Unit) {
+        synchronized(this) { if (fetches[sha] == null) drop() }
+    }
+
     internal fun busy(): Boolean = !fetches.isEmpty()
 
     /** Is a file asked for that nothing carries yet? */
@@ -266,10 +274,8 @@ internal class Fetches internal constructor(
             relayWaits.stopWaiting(gone.sha)
             sayStopped(gone, "something newer was offered")
         }
-        for (t in old) {
-            t.abort()
-            t.partial?.keep()
-        }
+        for (t in old) t.abort()
+        for (gone in superseded) gone.partial.keep()
         if (f == null) {
             c.sendJson(Wire.T_SKIP, Frames.shaMsg(sha).put("reason", "cannot open a file for it"))
             refused(sha)
@@ -345,12 +351,8 @@ internal class Fetches internal constructor(
      */
     private fun pull(f: Fetch, l: Link, attempt: Int) {
         val t = Transfer.download(ctx, device.config(), PeerRoute.of(l.connection()), f.partial,
-                Transfer.Done { over, complete -> pulled(f, l, over, complete, attempt) })
-        // Streaming relay: when this end drives the download, the writes happen inside Transfer, so
-        // this callback is how the first chunk is seen to land and the file can be offered to waiters
-        // immediately, rather than only once it is complete. The push direction gets the same signal
-        // directly, in [write].
-        t.onFirstChunk(Runnable { offerEarly(f) })
+                onFirstChunk = { offerEarly(f) },
+                done = { over, complete -> pulled(f, l, over, complete, attempt) })
         val old = ArrayList<Transfer>()
         val go = synchronized(this) {
             f.opening = false
@@ -663,12 +665,11 @@ internal class Fetches internal constructor(
      * only the pull over its link stops, and the fetch goes on where it can.
      */
     internal fun stopOver(sha: String, c: LinkConnection) {
-        val cut = synchronized(this) {
-            fetches[sha]?.transfers.orEmpty().filter { !it.isAborted() && it.route().carriedBy(c) }
-        }
+        val f = fetches[sha] ?: return
+        val cut = synchronized(this) { f.transfers.filter { !it.isAborted() && it.route().carriedBy(c) } }
         for (t in cut) {
             t.abort()
-            Logger.i("peer aborted download of " + t.partial?.name)
+            Logger.i("peer aborted download of " + f.partial.name)
         }
     }
 
@@ -729,17 +730,17 @@ internal class Fetches internal constructor(
      */
     internal fun linkGone(l: Link) {
         val c = l.connection()
-        val cut = ArrayList<Transfer>()
+        val cut = ArrayList<Pair<Transfer, Partial>>()
         val idle = ArrayList<Fetch>()
         synchronized(this) {
             for (f in fetches.values) {
-                f.transfers.filterTo(cut) { it.route().carriedBy(c) }
+                for (t in f.transfers) if (t.route().carriedBy(c)) cut.add(Pair(t, f.partial))
                 if (f.origin === l && !f.running() && !f.finishing) idle.add(f)
             }
         }
-        for (t in cut) {
+        for ((t, partial) in cut) {
             t.abort()
-            t.partial?.keep()
+            partial.keep()
         }
         for (f in idle) scheduleReask(f)
     }

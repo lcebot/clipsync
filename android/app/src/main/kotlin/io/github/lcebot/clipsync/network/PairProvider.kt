@@ -40,8 +40,22 @@ import java.net.SocketTimeoutException
  * as far as the third handshake message and no further: it fails to authenticate, which is the same
  * wall a wrong PSK meets on the ordinary port. That is what keeps the surface here to two short
  * JSON frames.
+ *
+ * @param currentKey reads the key to give away, as the configuration stores it. Asked when a device is
+ *   let in and not when the window opens: the service can rotate the key in between, and the one it
+ *   replaced lets in only devices that have connected with it before, which a new device has not.
+ * @param port the port the *service* listens on, not the pairing port, which is ephemeral. Handed over
+ *   with the key because it is the other half of being able to connect at all: two devices that agree
+ *   on the key and disagree on the port never meet. Everything else a peer needs it can discover or
+ *   negotiate; this one is a setting, and a setting the joiner has no way to guess if the provider is
+ *   not on the default.
  */
-class PairProvider(ctx: Context, currentKey: () -> String, port: Int, listener: Listener) : Closeable {
+class PairProvider(
+    private val ctx: Context,
+    private val currentKey: () -> String,
+    private val port: Int,
+    private val listener: Listener,
+) : Closeable {
     /** What the UI needs to show, and the only way out of this class. */
     interface Listener {
         /**
@@ -81,25 +95,6 @@ class PairProvider(ctx: Context, currentKey: () -> String, port: Int, listener: 
         fun onClosed(burned: Boolean)
     }
 
-    private val ctx: Context = ctx
-
-    /**
-     * Reads the key to give away, as the configuration stores it. Asked when a device is let in and not
-     * when the window opens: the service can rotate the key in between, and the one it replaced lets in
-     * only devices that have connected with it before, which a new device has not.
-     */
-    private val currentKey: () -> String = currentKey
-
-    /**
-     * The port the *service* listens on, not the pairing port, which is ephemeral.
-     *
-     * Handed over with the key because it is the other half of being able to connect at all: two
-     * devices that agree on the key and disagree on the port never meet. Everything else a peer
-     * needs it can discover or negotiate; this one is a setting, and a setting the joiner has no way
-     * to guess if the provider is not on the default.
-     */
-    private val port: Int = port
-    private val listener: Listener = listener
     private val socket: ServerSocket
 
     /** Published in the advertisement; each attempt's key is derived from it ([Pairing.channelKey]). */

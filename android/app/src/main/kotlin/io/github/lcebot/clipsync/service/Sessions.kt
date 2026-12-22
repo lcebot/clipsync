@@ -121,7 +121,7 @@ internal class Sessions internal constructor(
                         Node.shortId(c.peerDevice) + ", closed")
                 return
             }
-            host.files.serving.serve(c, who)
+            host.files.serving.serve(c, who, l.connection())
         }
 
         override fun era(): Int { return host.discovery.era }
