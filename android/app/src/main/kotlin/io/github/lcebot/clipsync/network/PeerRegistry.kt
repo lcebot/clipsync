@@ -168,22 +168,14 @@ internal class PeerRegistry(
     }
 
     /**
-     * Direct peers ∪ indirect peers: the full `to` set for OFFER and CLIP.
+     * The peers this device has a link to, which is what an OFFER or a CLIP of its own names in `to`.
      *
-     * Indirect ones matter because the `to` list is what stops a file being fetched twice
-     * and what a relay election is computed over: a node this device cannot reach but its peer can
-     * is still a node that is about to get this clip.
+     * A device known only from a roster is left out: this device sends it nothing, and naming it would
+     * keep the peer that does reach it from passing the clip on. A relay election loses nothing by
+     * that, because only a node with a link to the originator can be a relay.
      */
-    fun knownPeers(): Set<String> {
-        val result = mutableSetOf<String>()
-        for (peer in byPeer.values) {
-            if (peer.isOpen()) result.add(peer.peerDevice())
-        }
-        for (entries in rosters.values) {
-            for (e in entries) if (e.device.isNotEmpty()) result.add(e.device)
-        }
-        return result
-    }
+    fun directPeers(): Set<String> =
+        byPeer.values.filter { it.isOpen() }.mapTo(HashSet()) { it.peerDevice() }
 
     /** The limit of `via`'s link to `to`, from `via`'s roster, or null when it has no such link. */
     fun leg(via: String, to: String): Long? {
@@ -298,8 +290,8 @@ internal class PeerRegistry(
      * Send this node's direct-peer roster to one peer, excluding that peer.
      *
      * Every node telling each of its direct peers about its other direct peers is what gives the
-     * whole network a view two hops wide, which is exactly what an OFFER's `to` list and a
-     * relay election need and neither can work without.
+     * whole network a view two hops wide, which a relay election cannot work without: only
+     * a peer with a link to the originator can fetch a file from it.
      */
     private fun sendPeers(l: Link) {
         val c = l.connection()

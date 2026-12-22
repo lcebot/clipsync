@@ -129,7 +129,7 @@ T_KEYS = 5
 # offset for the *origin*; it has no connection to it, which is why the clip was forwarded at all.
 # Shifts compose, so the chain stays consistent at any depth.
 #
-# `to` is who the sender already sent this to, and a receiver forwards to exactly
+# `to` is who the sender sends this to, its direct peers and nobody else, and a receiver forwards to exactly
 # `my peers ∖ to`, the ones the origin could not reach itself.  Three rules keep that bounded:
 # a forwarded frame carries `forwarded: true` and is never forwarded again (so depth is at most two
 # hops and no TTL is needed); a frame is never sent back down the link it arrived on; and every node
@@ -246,11 +246,10 @@ T_RELAY_ASK, T_RELAY_OK, T_RELAY_NO = 17, 18, 19
 # after HELLO and again whenever a direct peer connects, disconnects or changes a relay-relevant
 # property.
 #
-# Each node otherwise knows only the peers it has a TCP connection to.  In a chain where A reaches B
-# over the internet and B reaches C over the LAN, neither A nor C knows the other exists, so the `to`
-# list A builds is {B}, and C, receiving B's re-announcement rather than A's original OFFER, cannot
-# make a sound relay decision from it.  The roster gives every node the 2-hop neighbourhood, which is
-# what the relay election needed all along.
+# Each node otherwise knows only the peers it has a TCP connection to, which is too little to elect a
+# relay: whether a LAN peer can fetch a file for this node depends on that peer's own link to the
+# originator and on what it takes.  The roster gives every node the 2-hop neighbourhood, and with it
+# those links.
 #
 # **One hop, no re-gossip**: a node reports only its own direct peers, never peers it learned from
 # others.  That is what makes it loop-free without sequence numbers, bounds the message count at
@@ -259,7 +258,8 @@ T_RELAY_ASK, T_RELAY_OK, T_RELAY_NO = 17, 18, 19
 # followed by a received one leaves the right state rather than a partial merge.
 #
 # It is informational and does not create a forwarding plane: A knows C exists, but it cannot send C
-# a frame through B.  The roster enriches `to` lists and the status display; it does not route.
+# a frame through B.  So C is not in the `to` of A's clip, and B, which finds it missing there, passes
+# the clip on.  The roster serves the relay election and the status display; it does not route.
 T_PEERS = 20
 # The handshake rejects anything that is not an exact match, and that is the design rather than
 # laziness: a capability list would allow mixed versions at the cost of a capability matrix to

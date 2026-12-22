@@ -174,7 +174,7 @@ internal class FileExchange internal constructor(
      * Two-step: the hash goes out first and the bytes only follow if the peer answers WANT.
      */
     internal fun offer(link: Link, c: Clip) {
-        announce(link, c.content, System.currentTimeMillis(), c.ts, Node.device(), peers.knownPeers(),
+        announce(link, c.content, System.currentTimeMillis(), c.ts, Node.device(), peers.directPeers(),
                 forwarded = false)
     }
 
@@ -559,7 +559,7 @@ internal class FileExchange internal constructor(
     private fun forward(from: Link, o: Offer, content: Content) {
         if (o.forwarded) return
         val has = o.to + o.from + Node.device()
-        val to = peers.knownPeers() + has
+        val to = peers.directPeers() + has
         for (peer in peers.links()) {
             if (!peer.isOpen() || peer === from || has.contains(peer.peerDevice())) continue
             try {

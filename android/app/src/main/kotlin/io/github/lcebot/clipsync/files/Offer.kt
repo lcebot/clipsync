@@ -21,7 +21,8 @@ import org.json.JSONObject
  *                  version has to follow each hop's clock and the seen-set key must not change at all.
  * @param from      the `device` the file is offered from, or for a forward, the
  *                  originator's. It is where a relay fetches the file.
- * @param to        the devices the sender knows of, which are about to have the clip
+ * @param to        the devices that have the clip or are sent it: the sender's direct peers, and for a
+ *                  forward also those the received OFFER named
  * @param forwarded false when the sender is passing on a clip of its own, true for a file it
  *                  received. The flag caps forwarding at one hop, exactly as the CLIP frame's does:
  *                  without it a file in a network that is not a tree comes back to a device that has

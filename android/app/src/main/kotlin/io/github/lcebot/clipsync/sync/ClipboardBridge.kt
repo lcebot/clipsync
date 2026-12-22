@@ -350,7 +350,7 @@ internal class ClipboardBridge internal constructor(
      * point.
      */
     internal fun sendText(link: Link, clip: Clip, text: Content.Text) {
-        val payload = frame(clip, text, peers.knownPeers(), false)
+        val payload = frame(clip, text, peers.directPeers(), false)
         if (tooLongFor(link, text, payload)) return
         link.connection().send(Wire.T_CLIP, payload)
         Logger.i("sent local clip to remote ($text)")

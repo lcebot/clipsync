@@ -40,19 +40,19 @@ class CurrentClip:
     def announce(self, clip: Clip, targets, *, forwarded=False, to=(), seq=0):
         """Push text, or offer a file or a group, at the clip's own version.
 
-        `to` names those who have it already, beyond the peers this node knows of. A forwarded file
+        `to` names those who have it already, beyond the peers this node has a link to. A forwarded file
         keeps its originator's `seq` and author; one this node offers itself, a copy of its own or a
         catch-up, names this node, because that is whom a relay would have to fetch it from.
         """
         item = clip.content
-        known = tuple(self.links.known_peers() | set(to))
+        covered = tuple(self.links.direct_peers() | set(to))
         text_size, frame, offers = 0, b'', []
         if item.kind == 'text':
             text_size = len(item.text.encode('utf-8'))
             msg = {
                 'ts': clip.ts,
                 'from': clip.author,
-                'to': list(known),
+                'to': list(covered),
                 'forwarded': forwarded,
                 'mime': 'text/plain',
                 'sha256': clip.sha,
@@ -66,7 +66,7 @@ class CurrentClip:
             # itself, so the offers only have to tell it what the group holds.
             seq = seq or int(time.time() * 1000)
             author = clip.author if forwarded else device()
-            offers = [Offer(m.sha256, m.name, m.mime, m.size, seq, clip.ts, author, known, forwarded,
+            offers = [Offer(m.sha256, m.name, m.mime, m.size, seq, clip.ts, author, covered, forwarded,
                             item.limit_waived) for m in item.files()]
             if item.kind == 'files':
                 offers = [dataclasses.replace(o, bundle=item.sha256, index=i, count=len(offers), total=item.size)

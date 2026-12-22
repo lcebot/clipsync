@@ -201,21 +201,15 @@ class Links:
             with self.lock:
                 self.idle_peers.discard(node)
 
-    def known_peers(self) -> set:
-        """Direct peers ∪ the peers they reported.  The full `to` set for OFFER and CLIP.
+    def direct_peers(self) -> set:
+        """The peers this node has a link to, which is what an OFFER or a CLIP of its own names in `to`.
 
-        Naming a device this node cannot reach is the point: it tells whoever *can* reach it that
-        the originator meant it to have the content, which is what lets a receiver two hops away
-        compute a sound relay decision instead of one based on the forwarder's own client list.
+        A device known only from a roster is left out: this node sends it nothing, and naming it would
+        keep the peer that does reach it from passing the clip on. A relay election loses nothing by
+        that, because only a node with a link to the originator can be a relay.
         """
         with self.lock:
-            result = {c.device for c in self.clients}
-            for entries in self.indirect.values():
-                for entry in entries:
-                    pid = entry.get('device')
-                    if pid:
-                        result.add(pid)
-        return result
+            return {c.device for c in self.clients}
 
     def online(self) -> int:
         with self.lock:
