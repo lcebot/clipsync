@@ -3,9 +3,11 @@
 
 package io.github.lcebot.clipsync.ui.common
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -24,6 +26,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.CoroutineScope
@@ -96,6 +100,13 @@ internal fun rememberSheetCloser(onClosed: () -> Unit): SheetCloser {
  * the status bar by the window's backdrop under the sheet's scrim, which is what shows above the
  * sheet, and the navigation bar by the sheet itself, which runs under it. A window opened over the
  * sheet, as a dialog from its content, sees the same under its bars.
+ *
+ * The content is drawn into a texture of its own, which the sheet moves and scales as one picture. A
+ * back gesture scales the sheet a little further with each move of the finger, and text drawn
+ * straight to the screen at each of those scales has every baseline rounded to a whole pixel, so the
+ * lines would jump up and down against each other. The system scales a whole activity's picture
+ * under the gesture in the same way. At rest the texture lies pixel on pixel and looks the same as
+ * content drawn directly. It ends at the content's bounds, so nothing may be drawn outside them.
  */
 @Composable
 internal fun ModalSheet(closer: SheetCloser, content: @Composable ColumnScope.() -> Unit) {
@@ -116,6 +127,11 @@ internal fun ModalSheet(closer: SheetCloser, content: @Composable ColumnScope.()
             isAppearanceLightStatusBars = darkStatus,
             isAppearanceLightNavigationBars = darkNavigation,
         ),
-        content = content,
-    )
+    ) {
+        // Inside every scale the sheet applies, including the one Material puts on its content.
+        Column(
+            modifier = Modifier.fillMaxWidth().graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen),
+            content = content,
+        )
+    }
 }
