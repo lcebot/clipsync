@@ -31,7 +31,7 @@ import java.nio.charset.StandardCharsets
 /**
  * This device's clipboard, and the whole of what the rest of the app is allowed to know about it.
  *
- * It owns five things that are really one subject:
+ * It owns four things that are really one subject:
  *
  * - **the system clipboard**: reading a [ClipData] down to one [Content], and writing an accepted
  *   remote clip back;
@@ -41,19 +41,18 @@ import java.nio.charset.StandardCharsets
  * - **the current clip**: one [Clip], replaced as a whole, with its version;
  * - **versioning**: `(ts, from)` compared lexicographically, read into the local clock through each
  *   link's measured offset, plus the bounded seen-set that makes a clip arriving twice by two routes
- *   harmless;
- * - **the pending slot**: what this device is still trying to hand to its peers, which is
- *   also what decides whether the radio may sleep.
+ *   harmless.
+ *
+ * What of that is still to be handed to the peers is in [pending], a [PendingClip].
  *
  * **What it does not do.** It sends nothing but a text's CLIP frame, it
  * knows nothing about chunks, offers or relays, and it does not decide when to dial. It holds no
- * link state: which peer has already been given a clip is [Link]'s answer, and the pending
- * slot deliberately does not track it.
+ * link state: which peer has already been given a clip is [Link]'s answer.
  *
  * **Locking.** The monitor is *not* this object's: it is the one `SyncService`
  * holds and every dialler waits on, passed in at construction. That is deliberate
  * and must not be "tidied" into a private lock. The gate a dialler sleeps on asks
- * `(!screenOn && !worthWaking()) || !hasNetwork`, and [worthWaking] reads the pending
+ * `(!screenOn && !worthWaking()) || !hasNetwork`, and [PendingClip.worthWaking] reads the pending
  * slot, so the state in here and the condition out there are one invariant, and waking the sleeper
  * requires notifying the monitor that guards what it is waiting for. Two monitors would be two
  * chances to publish a new clip to a thread that is asleep on the other one.
@@ -109,6 +108,9 @@ internal class ClipboardBridge internal constructor(
         fun clipReplaced()
     }
 
+    /** The clip still to be handed to the peers. Changed together with [current], under [lock]. */
+    internal val pending = PendingClip(lock, device, peers)
+
     // ------------------------------------------------------------------ the current clip
     /**
      * What this device holds, or null until the first clip. Replaced under [lock], and read without
@@ -132,7 +134,7 @@ internal class ClipboardBridge internal constructor(
     /** The files of the current clip and of the one still waiting to be sent. */
     internal fun heldFiles(): List<FileRef> {
         synchronized(lock) {
-            return listOfNotNull(current, pending?.clip).flatMap { it.content.files }
+            return listOfNotNull(current, pending.clip()).flatMap { it.content.files }
         }
     }
 
@@ -164,42 +166,6 @@ internal class ClipboardBridge internal constructor(
         synchronized(seenSet) {
             return seenSet.put(key, true) != null
         }
-    }
-
-    // ------------------------------------------------------------------ the pending slot
-    /**
-     * The newest local clip still to be delivered, or null.
-     *
-     * **Not consumed.** Taking the clip on the first flush would be wrong with more than one
-     * peer, since the first connection to send it would take it away from the rest. Instead each link
-     * records what it has delivered ([Link.hasDelivered]), so this stays put until a newer clip, from
-     * here or from a peer, replaces it, and a peer that connects a minute later still gets it.
-     */
-    @Volatile private var pending: Pending? = null
-
-    /** What was last let go of by [releasePending], so [requeue] can keep its [Pending.since]. */
-    private var released: Pending? = null
-
-    /** The clip already reported as stuck, so the diagnosis is one line per clip and not one per heartbeat. */
-    @Volatile private var staleReported: Clip? = null
-
-    /** The newest local clip, or null. Not consumed: every link delivers it once. */
-    internal fun pendingClip(): Clip? {
-        return pending?.clip
-    }
-
-    /** Is there a clip recent enough to justify waking the radio for it? See [PENDING_WAKE_MS]. */
-    internal fun worthWaking(): Boolean {
-        val p = pending ?: return false
-        return Clock.sinceBoot() - p.since < PENDING_WAKE_MS
-    }
-
-    /**
-     * The limits may be exactly what just changed, so a clip already reported as stuck
-     * deserves to be judged again rather than stay silently written off. Called on reload.
-     */
-    internal fun forgetStaleReport() {
-        staleReported = null
     }
 
     // ------------------------------------------------------------------ local clipboard to peers
@@ -300,7 +266,7 @@ internal class ClipboardBridge internal constructor(
                 val now = Clock.timeOfDay()
                 val c = Clip(content, now, Node.device())
                 current = c
-                pending = Pending(c, Clock.sinceBoot())
+                pending.put(c)
                 if (isShare) sh.adopted = true
             }
             Logger.i("clip ($source): $content")
@@ -520,7 +486,7 @@ internal class ClipboardBridge internal constructor(
             val news = newerLocked(clip.ts, clip.from)
             if (news) {
                 current = clip
-                pending = null
+                pending.clear()
             }
             news
         }
@@ -582,8 +548,7 @@ internal class ClipboardBridge internal constructor(
     internal fun requeue(sha: String) {
         synchronized(lock) {
             val c = current ?: return
-            if (pending != null || c.content.files.none { it.sha256 == sha }) return
-            pending = released?.takeIf { it.clip.sameVersion(c) } ?: Pending(c, Clock.sinceBoot())
+            if (c.content.files.any { it.sha256 == sha }) pending.putBack(c)
         }
     }
 
@@ -632,43 +597,6 @@ internal class ClipboardBridge internal constructor(
         return out
     }
 
-    /**
-     * Let go of the pending clip once every live link has it.
-     *
-     * **This is what keeps the radio asleep.** With the screen off, a dialer or a browse runs only
-     * while [worthWaking] says so (a `Discovery` dialer waits on `(!screenOn && !worthWaking()) || !hasNetwork`),
-     * and [worthWaking] is true while the slot holds a clip that entered it less than [PENDING_WAKE_MS] ago. This
-     * method is what empties it once delivery is actually done, rather than on the first
-     * flush, since the clip is a broadcast to every link and not something a single flush consumes.
-     * Without a release every copy would keep the radio waking for the whole of [PENDING_WAKE_MS]:
-     * screen off drops the links, the gate passes, each dialer reconnects, runs a burst, returns
-     * "success" so skips its back-off, and does it again, with the same clip re-sent every cycle
-     * because each new link starts having delivered nothing.
-     *
-     * Delivered to every live link is the condition, rather than "to one": a clip that has reached
-     * the PC but not the tablet is not delivered while both are connected. A peer that is not
-     * connected at all does not hold the slot: it catches up by version when it next connects
-     * ([catchUp]), and [PENDING_WAKE_MS] bounds how long an unreachable peer can keep the radio
-     * waking anyway. With no live link at all nothing is released, since nothing has been
-     * delivered.
-     */
-    internal fun releasePending(clip: Clip) {
-        var live = 0
-        for (l in peers.links()) {
-            if (!l.isOpen()) continue
-            live++
-            if (!l.hasDelivered(clip)) return
-        }
-        if (live == 0) return
-        synchronized(lock) {
-            val p = pending
-            if (p != null && p.clip.sameVersion(clip)) {
-                released = p
-                pending = null
-            }
-        }
-    }
-
     // ------------------------------------------------------------------ catch-up
 
     /**
@@ -704,7 +632,7 @@ internal class ClipboardBridge internal constructor(
     internal fun catchUp(l: Link) {
         val clip = current ?: return
         if (l.peerHello().clipSha == clip.sha) return
-        val waiting = pending?.clip
+        val waiting = pending.clip()
         if (waiting != null && waiting.sha == clip.sha && newsTo(l, waiting)) return
         if (!newsTo(l, clip)) return
         Logger.i("catching " + l.connection().peerInfo.label + " up with " + clip.content)
@@ -715,87 +643,7 @@ internal class ClipboardBridge internal constructor(
         }
     }
 
-    // ------------------------------------------------------------------ diagnosis
-
-    /**
-     * Say once, when a clip has been waiting long enough to stop justifying wake-ups, why it has not
-     * gone out.
-     *
-     * This diagnosis is easy to mistake for a frozen-process warning, so it is worth being clear
-     * about the distinction. A phone does not
-     * reach deep sleep until it has been locked for some time, so a clip still retrying by then is
-     * not evidence that the system is interfering; the system suspending an idle process is the
-     * system being right. It is evidence that **delivery is failing**, and the three ways it can
-     * fail want three different things from the user, which is why this branches rather than printing
-     * one line:
-     *
-     * - **no peer connected**: a reachability problem; the sheet already says why each target
-     *   is down, so this only points at it;
-     * - **connected, but the clip never went out**: sends are failing, and the log above this
-     *   line has the exception;
-     * - **connected and offered, and still here**: the transfer started and did not finish.
-     *   For a file this is almost always the interesting one: a link that drops before the file
-     *   is through will retry for as long as the clip is on the clipboard, and the fix is the
-     *   size limit, not the battery settings.
-     */
-    internal fun reportStalePending() {
-        val p = pending ?: return
-        val clip = p.clip
-        val age = Clock.sinceBoot() - p.since
-        if (age < PENDING_WAKE_MS) return
-        if (clip.sameVersion(staleReported)) return
-        staleReported = clip
-
-        val mins = Math.max(1L, age / 60_000)
-        var live = 0
-        var owing = 0
-        var limit = Long.MAX_VALUE
-        for (l in peers.links()) {
-            if (!l.isOpen()) continue
-            live++
-            limit = Math.min(limit, l.connection().fileLimit(device.config()).bytes)
-            if (!l.hasDelivered(clip)) owing++
-        }
-        val head = clip.content.toString() + " has not been delivered in $mins min"
-        if (live == 0) {
-            Logger.w(head + ": no peer has been connected. It stops waking the radio now and goes out" +
-                    " as soon as one is; open the app's peer list to see why each target is down.")
-        } else if (owing > 0) {
-            Logger.w(head + ": " + owing + " of " + live + " connected peer(s) never received it, so a" +
-                    " send is failing, and the reason is in the lines above this one.")
-        } else if (clip.content !is Content.Text) {
-            Logger.w(head + ": every peer was offered it and no transfer finished. A link that drops" +
-                    " before the whole file is through will keep retrying for as long as this file is" +
-                    " on the clipboard; the limit in use on these link(s) is " + mb(limit) + " MB, and" +
-                    " lowering it is what ends this. Not a battery-optimisation problem: a system" +
-                    " that suspends an idle app is behaving correctly.")
-        } else {
-            Logger.w(head + ": every peer took it, yet it is still queued. This should not happen;" +
-                    " please report it with the log.")
-        }
-    }
-
     internal companion object {
-        /**
-         * How long an undelivered clip may keep the radio awake with the screen off.
-         *
-         * Without a bound this is a permanent cost, not a transient one: the slot is released only
-         * when a live link has taken the clip, so with no peer reachable at all it never clears, the
-         * screen-off gate never closes, and every dialer goes on dialling, once a minute each once the
-         * back-off ladder tops out, for as long as the phone is locked. A peer that is simply switched
-         * off would otherwise drain the phone all night.
-         *
-         * The clip is **not** discarded when this expires. It stops being a reason to wake the
-         * radio, and is still delivered the moment a link comes up for any other reason, which is the
-         * honest split: undelivered is not the same as unwanted.
-         *
-         * It is also the moment the device has learned something worth saying, so it is where
-         * [reportStalePending] speaks. Measuring [Pending.since] from the clip's
-         * *first* entry into the slot, rather than each re-entry, is what makes this reachable even
-         * for a file that re-enters the slot on every failed transfer.
-         */
-        private const val PENDING_WAKE_MS: Long = 5 * 60_000L
-
         /** How much older than the last copy handled a delivery may be and still belong to an earlier one. */
         private const val LATE_DELIVERY_MS: Long = 5_000
 
@@ -815,9 +663,5 @@ internal class ClipboardBridge internal constructor(
          * ClipData the clipboard holds. A share-sheet clip has none, because that one is to be sent.
          */
         private const val FROM_PEER = "io.github.lcebot.clipsync.from_peer"
-
-        private fun mb(bytes: Long): Long {
-            return bytes / (1024 * 1024)
-        }
     }
 }

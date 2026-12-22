@@ -13,9 +13,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
-import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
 import android.os.IBinder
 import android.os.PowerManager
 import io.github.lcebot.clipsync.base.Clip
@@ -40,6 +38,7 @@ import io.github.lcebot.clipsync.service.Dialer
 import io.github.lcebot.clipsync.service.Discovery
 import io.github.lcebot.clipsync.service.Heartbeat
 import io.github.lcebot.clipsync.service.Listener
+import io.github.lcebot.clipsync.service.NetworkWatch
 import io.github.lcebot.clipsync.service.Root
 import io.github.lcebot.clipsync.service.Server
 import io.github.lcebot.clipsync.service.ServiceControl
@@ -67,6 +66,7 @@ import java.util.concurrent.Executors
  * - [PeerRegistry]: the live link to each peer, the rosters they report, and letting a peer go;
  * - [KeyRotation]: the key schedule, and agreeing on it with every peer;
  * - [StatusPublisher]: what the UI is told, and when it is worth telling it again;
+ * - [NetworkWatch]: which network the device is on, and when that changes;
  * - [Listener]: the listening socket and its advertisement on the LAN;
  * - [Discovery]: the targets and the LAN browse, with one [Dialer] per target that has its own
  *   back-off;
@@ -76,8 +76,8 @@ import java.util.concurrent.Executors
  * - [Link]: one session.
  *
  * What remains is the service itself: the Android lifecycle, the assembly of those parts, the
- * things that are genuinely per-device because the device has exactly one of them, which are its
- * network and its screen; and the end of a link, which most of the parts have a stake in.
+ * one thing that is genuinely per-device because the device has exactly one of it, which is its
+ * screen; what follows from a change of network; and the end of a link, which most of the parts have a stake in.
  *
  * **The packages.** `base`, `config`, `security`, `network`, `files`, `sync` and `service`, each of which
  * imports only from those before it. This class stays outside them, because the system and the Xposed
@@ -147,7 +147,6 @@ class SyncService : Service() {
     private lateinit var cache: FileCache
     private lateinit var clipboard: ClipboardManager
     private lateinit var power: PowerManager
-    private lateinit var connectivity: ConnectivityManager
 
     /** What this device holds on its clipboard, and what it still owes its peers. */
     private lateinit var clip: ClipboardBridge
@@ -178,10 +177,6 @@ class SyncService : Service() {
     private var started = false
     @Volatile
     private var screenOn = true
-    @Volatile
-    private var hasNetwork = true  // default network validated (internet) or at least present
-    @Volatile
-    private var onLan = false      // active network is Wi-Fi or Ethernet
 
     // ------------------------------------------------------------------ lifecycle
     override fun onCreate() {
@@ -209,7 +204,6 @@ class SyncService : Service() {
         startupReport()
         clipboard = checkNotNull(getSystemService(ClipboardManager::class.java)) { "no ClipboardManager" }
         power = checkNotNull(getSystemService(PowerManager::class.java)) { "no PowerManager" }
-        connectivity = checkNotNull(getSystemService(ConnectivityManager::class.java)) { "no ConnectivityManager" }
 
         // Assembled before the clipboard listener is registered, because the listener's first fire
         // goes straight into ClipboardBridge.
@@ -229,18 +223,7 @@ class SyncService : Service() {
         registerReceiver(screenReceiver, f, Context.RECEIVER_NOT_EXPORTED)   // system broadcasts only
         screenOn = power.isInteractive
 
-        // The handle is seeded here, before the callback exists, and that ordering is the whole
-        // point. registerDefaultNetworkCallback delivers the current network immediately, so an
-        // unseeded netHandle (0) would make that first delivery look like a network change and
-        // trigger a re-advertisement on top of the one the listener just made. NsdManager's
-        // unregister is asynchronous, so the two registrations would race, mDNS would resolve the
-        // name collision by suffixing, and the device would end up advertising as both "NAME" and
-        // "NAME (2)", finding both, building a dialer for each, and recognising itself twice.
-        val active = connectivity.activeNetwork
-        netHandle = if (active == null) 0 else active.networkHandle
-        readNetwork(connectivity.getNetworkCapabilities(active))
-        connectivity.registerDefaultNetworkCallback(netCallback)
-
+        network.start()
         discovery.syncDialers()
         listener.start()
         heartbeat.start()
@@ -336,7 +319,7 @@ class SyncService : Service() {
             files.abortAll("configuration changed")
             // The limits may be exactly what just changed, so a clip already reported as stuck
             // deserves to be judged again rather than stay silently written off.
-            clip.forgetStaleReport()
+            clip.pending.forgetStaleReport()
             discovery.forget()
             closeLinks(null, Link::finish)   // the dialers reconnect with the new settings
             discovery.syncDialers()          // ... and the set of targets may itself have changed
@@ -355,7 +338,7 @@ class SyncService : Service() {
         if (started) {
             clipboard.removePrimaryClipChangedListener(clipListener)
             unregisterReceiver(screenReceiver)
-            try { connectivity.unregisterNetworkCallback(netCallback) } catch (ignored: Exception) {}
+            network.stop()
             discovery.cancelDialers()
             listener.stop()
             dropConnection()
@@ -408,54 +391,26 @@ class SyncService : Service() {
         }
     }
 
-    // ------------------------------------------------------------------ network state
-    /** Derive hasNetwork/onLan from the default network; returns true if the LAN-ness changed. */
-    private fun readNetwork(nc: NetworkCapabilities?): Boolean {
-        val lan = nc != null && (nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
-        val net = nc != null && nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        val changed = lan != onLan || net != hasNetwork
-        onLan = lan
-        hasNetwork = net
-        return changed
-    }
-
-    private val netCallback: ConnectivityManager.NetworkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onCapabilitiesChanged(n: Network, nc: NetworkCapabilities) {
-            // The handle, not the capabilities: this callback fires on signal strength and on
-            // metered-ness, several times a minute on a moving phone, and tearing down the mDNS
-            // registration that often would make the device invisible more than it made it visible.
-            // A different handle is a different network, which is the only thing that matters here.
-            //
-            // This fires once with the current network as soon as the callback is registered, so
-            // netHandle is seeded in onCreate before that happens: an unseeded 0 would make the very
-            // first delivery look like a move and trigger a duplicate advertisement.
-            val handle = n.networkHandle
-            val moved = handle != netHandle
-            netHandle = handle
-            if (moved) {
-                // Our advertisement belongs to the network it was registered on. Without this, a
-                // phone that changes Wi-Fi goes on browsing successfully and is never found by
-                // anybody again: no exception, no log line, nothing to notice.
-                listener.republish("after a network change")
-            }
-            if (readNetwork(nc) || moved) {
-                Logger.i("network: " + (if (onLan) "lan" else "mobile") + (if (hasNetwork) "" else " (no internet)"))
-                discovery.resetBackoff()   // a new network is a new chance for every target at once
-                // A different network is a different LAN with different peers on it, so what was
-                // discovered on the old one is not merely stale, it is about somewhere else. Before the
-                // links are dropped, so that one still being opened there is not kept either.
-                discovery.forget()
-                dropConnection()           // a session bound to the old network is dead anyway
-                discovery.rebrowse()
-                wake()
-            }
+    private val network: NetworkWatch = NetworkWatch(this, object : NetworkWatch.Host {
+        override fun moved() {
+            // Our advertisement belongs to the network it was registered on. Without this, a
+            // phone that changes Wi-Fi goes on browsing successfully and is never found by
+            // anybody again: no exception, no log line, nothing to notice.
+            listener.republish("after a network change")
         }
 
-        override fun onLost(n: Network) {
-            hasNetwork = false
-            onLan = false
-            Logger.i("network lost")
+        override fun changed() {
+            discovery.resetBackoff()   // a new network is a new chance for every target at once
+            // A different network is a different LAN with different peers on it, so what was
+            // discovered on the old one is not merely stale, it is about somewhere else. Before the
+            // links are dropped, so that one still being opened there is not kept either.
+            discovery.forget()
+            dropConnection()           // a session bound to the old network is dead anyway
+            discovery.rebrowse()
+            wake()
+        }
+
+        override fun lost(n: Network) {
             // Only the links that were on it. With several links, "the network went" and "this
             // connection is dead" are different statements, and a link riding a network that is
             // still up has no reason to be torn down. Sockets are bound to the network they were
@@ -468,11 +423,7 @@ class SyncService : Service() {
             dropConnection(n)
             status.refresh()
         }
-    }
-
-    /** The network the links and the advertisement currently belong to; 0 before there is one. */
-    @Volatile
-    private var netHandle: Long = 0
+    })
 
     // ------------------------------------------------------------------ the clipboard's thread
     // the clipboard listener runs on the main thread; reading a 10 MB image there would freeze
@@ -645,7 +596,7 @@ class SyncService : Service() {
 
         override fun currentClip(): Clip? { return clip.current() }
 
-        override fun pendingClip(): Clip? { return clip.pendingClip() }
+        override fun pendingClip(): Clip? { return clip.pending.clip() }
 
         override fun send(link: Link, clip: Clip) {
             // A file that waited while its peer copied something newer elsewhere. The two clocks are
@@ -660,7 +611,7 @@ class SyncService : Service() {
                     ": it holds a newer clip")
         }
 
-        override fun delivered(link: Link, clip: Clip) { this@SyncService.clip.releasePending(clip) }
+        override fun delivered(link: Link, clip: Clip) { this@SyncService.clip.pending.release(clip) }
 
         override fun isRunning(): Boolean { return running }
 
@@ -719,7 +670,7 @@ class SyncService : Service() {
 
         override fun isScreenOn(): Boolean { return screenOn }
 
-        override fun hasNetwork(): Boolean { return hasNetwork }
+        override fun hasNetwork(): Boolean { return network.hasNetwork }
     }
 
     /** Closes the links once the screen is off and nothing moves. */
@@ -740,13 +691,13 @@ class SyncService : Service() {
 
     private val discovery: Discovery = Discovery(this, lock, peers, linkOwner, device,
             object : Discovery.Host {
-        override fun onLan(): Boolean { return onLan }
+        override fun onLan(): Boolean { return network.onLan }
 
-        override fun activeNetwork(): Network? { return connectivity.activeNetwork }
+        override fun activeNetwork(): Network? { return network.active() }
 
         override fun advertiseIfAllowed() { listener.advertiseIfAllowed() }
 
-        override fun worthWaking(): Boolean { return clip.worthWaking() }
+        override fun worthWaking(): Boolean { return clip.pending.worthWaking() }
 
         override fun teardown(l: Link) { this@SyncService.teardown(l) }
 
@@ -812,7 +763,7 @@ class SyncService : Service() {
         /** On [Clock.sinceBoot]. */
         private var nextPrune = 0L
 
-        override fun onLan(): Boolean { return onLan }
+        override fun onLan(): Boolean { return network.onLan }
 
         override fun frozen() { status.noteFrozen() }
 
@@ -821,7 +772,7 @@ class SyncService : Service() {
             // lapsing is the *absence* of an event. The heartbeat notices within one interval, in
             // practice on the first tick after the phone wakes, which is when someone is there to read
             // the log.
-            clip.reportStalePending()
+            clip.pending.reportStale()
             status.refresh()
             background(keys::checkRotation)
             val now = Clock.sinceBoot()

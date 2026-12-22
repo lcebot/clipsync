@@ -42,7 +42,7 @@ internal class Dialer(
         /** Is the active network Wi-Fi or Ethernet? Chooses the back-off cap. */
         fun onLan(): Boolean
 
-        /** Is a clip still waiting to go out? See `ClipboardBridge.worthWaking`. */
+        /** Is a clip still waiting to go out? See `PendingClip.worthWaking`. */
         fun worthWaking(): Boolean
 
         /** Everything that has to happen once a link's owner is done with it. */
