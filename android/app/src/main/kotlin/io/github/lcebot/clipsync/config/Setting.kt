@@ -1,11 +1,25 @@
 package io.github.lcebot.clipsync.config
 
+import io.github.lcebot.clipsync.base.Amount
+
 import java.util.Properties
 
 /**
- * One value of the configuration file: its name there, what it is when the file does not say, and how
- * its text reads. The one place each of the three is written, for the service, the settings page and
- * the share sheet alike.
+ * What a number in the file may be, both ends included, in [unit]. The settings page counts in [shown]
+ * instead, each of which is [factor] of the file's.
+ */
+internal class SettingRange(
+    val min: Long,
+    val max: Long,
+    val unit: String = "",
+    val factor: Long = 1,
+    val shown: String = unit,
+)
+
+/**
+ * One value of the configuration file: its name there, what it is when the file does not say, how its
+ * text reads, and what a number may be. The one place each of these is written, for the service, the
+ * settings page and the share sheet alike.
  *
  * Reading never fails. Whether a value makes sense is what [Config.from] checks, on the text, before
  * anything runs on it; until then the settings page has to show a file that holds nonsense, and shows
@@ -15,6 +29,7 @@ internal class Setting<T : Any> private constructor(
     val key: String,
     val default: String,
     private val read: (String) -> T?,
+    val range: SettingRange? = null,
 ) {
     /** The text as stored. */
     fun text(p: Properties): String = p.getProperty(key, default)
@@ -31,6 +46,10 @@ internal class Setting<T : Any> private constructor(
         // Superseded keys are a comma list like the addresses, because Properties holds strings and this
         // is the shape the file already uses for one.
         private val LIST: (String) -> List<String>? = { ConfigChecks.peerList(it) }
+
+        private const val KIB = 1024L
+        private const val MIB = 1024L * KIB
+        private val FILE_SIZE = SettingRange(MIB, Amount.MOST.bytes, "bytes", MIB, "MB")
 
         val PEERS = Setting("peers", "", LIST)
         val DIRECT = Setting("direct", "false", FLAG)                   // nothing to dial until the user adds an address
@@ -50,15 +69,16 @@ internal class Setting<T : Any> private constructor(
         val PSK_AGREED = Setting("psk_agreed", "0", LONG)
         /** Superseded keys, newest first, still accepted. */
         val PSK_OLD = Setting("psk_old", "", LIST)
-        val MDNS_TIMEOUT_MS = Setting("mdns_timeout_ms", "4000", INT)
-        val THREADS = Setting("threads", "8", INT)
-        val MAX_BYTES = Setting("max_bytes", "1048576", INT)
-        val MAX_FILE_BYTES = Setting("max_file_bytes", "10485760", LONG)
-        val MAX_FILE_BYTES_LOCAL = Setting("max_file_bytes_local", "104857600", LONG)
-        val MAX_FILES = Setting("max_files", "10", INT)
+        val MDNS_TIMEOUT_MS = Setting("mdns_timeout_ms", "4000", INT, SettingRange(500, 60_000, "ms"))
+        val THREADS = Setting("threads", "8", INT, SettingRange(1, 32))
+        val MAX_BYTES = Setting("max_bytes", "1048576", INT, SettingRange(KIB, 64 * MIB, "bytes", KIB, "KB"))
+        val MAX_FILE_BYTES = Setting("max_file_bytes", "10485760", LONG, FILE_SIZE)
+        val MAX_FILE_BYTES_LOCAL = Setting("max_file_bytes_local", "104857600", LONG, FILE_SIZE)
+        val MAX_FILES = Setting("max_files", "10", INT, SettingRange(1, Amount.MOST.files.toLong()))
         val FILES_DIR = Setting("files_dir", "/storage/emulated/0/Download/ClipSync", TEXT)
-        val KEEP_HOURS = Setting("keep_hours", "2", INT)
-        val KEEP_MAX_MB = Setting("keep_max_mb", "256", INT)
+        /** 0 is no limit, here and in the next. */
+        val KEEP_HOURS = Setting("keep_hours", "2", INT, SettingRange(0, 8760, "h"))
+        val KEEP_MAX_MB = Setting("keep_max_mb", "256", INT, SettingRange(0, 1024L * 1024, "MB"))
 
         val ALL: List<Setting<*>> = listOf(
             PEERS, DIRECT, DISCOVERY, PORT, PSK, PSK_ROTATE, RELAY_OPT_OUT, PSK_SINCE, PSK_NEXT,

@@ -180,6 +180,19 @@ def check_range(s: str, low, high, unit: str = ''):
     return None
 
 
+# What each number in the file may be: the least, the most and the unit. The settings window checks
+# against the same table.
+RANGES = {
+    'max_bytes': (1024, 64 * 1024 * 1024, 'bytes'),
+    'max_file_bytes': (1024 * 1024, MOST.size, 'bytes'),
+    'max_file_bytes_local': (1024 * 1024, MOST.size, 'bytes'),
+    'max_files': (1, MOST.count, ''),
+    'keep_hours': (0, 8760, 'h'),
+    'keep_max_mb': (0, 1024 * 1024, 'MB'),
+    'start_delay': (0, 3600, 's'),
+}
+
+
 def check_port(s: str):
     return check_range(s, 1, 65535)
 
@@ -233,14 +246,8 @@ def check_all(raw: dict, *, discovery: bool = None, direct: bool = None) -> dict
     problems = {
         'port': check_port(raw.get('port', '')),
         'psk': check_psk(raw.get('psk', '')),
-        'max_bytes': check_range(raw.get('max_bytes', ''), 1024, 64 * 1024 * 1024, 'bytes'),
-        'max_file_bytes': check_range(raw.get('max_file_bytes', ''), 1024 * 1024, MOST.size, 'bytes'),
-        'max_file_bytes_local': check_range(raw.get('max_file_bytes_local', ''), 1024 * 1024, MOST.size, 'bytes'),
-        'max_files': check_range(raw.get('max_files', ''), 1, MOST.count),
+        **{key: check_range(raw.get(key, ''), *limits) for key, limits in RANGES.items()},
         'files_dir': _check_files_dir(raw.get('files_dir', '')),
-        'keep_hours': check_range(raw.get('keep_hours', ''), 0, 8760, 'h'),
-        'keep_max_mb': check_range(raw.get('keep_max_mb', ''), 0, 1024 * 1024, 'MB'),
-        'start_delay': check_range(raw.get('start_delay', ''), 0, 3600, 's'),
         # The list is not used while direct connections are off, and a form that hides it then could not
         # show what is wrong in it.
         'peers': _check_list(peers) if direct else None,

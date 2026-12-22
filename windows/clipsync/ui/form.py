@@ -5,8 +5,8 @@ import os
 import tkinter as tk
 from tkinter import ttk
 
-from clipsync.config.checks import (Problem, ProblemKind, as_bool, as_list, check_addresses, check_all, check_psk,
-                                    check_range)
+from clipsync.config.checks import (RANGES, Problem, ProblemKind, as_bool, as_list, check_addresses, check_all,
+                                    check_psk, check_range)
 from clipsync.config.paths import CONFIG_PATH
 from clipsync.config.schedule import now_ms
 from clipsync.config.settings import DEFAULTS, key_text, read_config
@@ -20,7 +20,7 @@ from clipsync.ui.widgets import AddressList, Field, Rows
 # The fields whose empty value means "none": nothing kept forever, no size cap, no delay. The file
 # stores 0 for that, which is what the service reads; the window shows it as an empty field with a
 # greyed word, the same as the Android page. Any number typed has to be at least 1.
-_BLANK_IS_ZERO = {'keep_hours': 8760, 'keep_max_mb': 1024 * 1024, 'start_delay': 3600}
+_BLANK_IS_ZERO = ('keep_hours', 'keep_max_mb', 'start_delay')
 
 # Byte counts in the file, KB or MB in the window; the same trade the app makes.
 _UNITS = {'max_bytes': 1024, 'max_file_bytes': 1024 * 1024, 'max_file_bytes_local': 1024 * 1024}
@@ -313,9 +313,9 @@ class SettingsForm:
             return True
         raw = self.collect()
         problems = check_all(raw, discovery=self.discovery.get(), direct=self.direct.get())
-        for key, high in _BLANK_IS_ZERO.items():
+        for key in _BLANK_IS_ZERO:
             text = self.fields[key].get()
-            problems[key] = None if not text else check_range(text, 1, high)
+            problems[key] = None if not text else check_range(text, 1, RANGES[key][1])
         texts = {key: problem_text(problems.get(key), _UNITS.get(key, 1)) for key in self.fields}
 
         ok = True

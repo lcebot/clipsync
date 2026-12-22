@@ -124,18 +124,14 @@ class Config private constructor(p: Properties) {
             // only skipped later.
             check(Setting.PSK_NEXT, p) { ConfigChecks.checkPskOrEmpty(it) }
             check(Setting.PSK_OLD, p) { ring -> ConfigChecks.peerList(ring).firstNotNullOfOrNull { ConfigChecks.checkPsk(it) } }
-            check(Setting.MDNS_TIMEOUT_MS, p) { ConfigChecks.checkRange(it, 500, 60000, "ms") }
-            check(Setting.THREADS, p) { ConfigChecks.checkRange(it, 1, 32, "") }
-            check(Setting.MAX_BYTES, p) { ConfigChecks.checkRange(it, 1024, 65536L * 1024, "bytes") }
-            check(Setting.MAX_FILE_BYTES, p) { ConfigChecks.checkRange(it, 1024L * 1024, Amount.MOST.bytes, "bytes") }
-            check(Setting.MAX_FILE_BYTES_LOCAL, p) {
-                ConfigChecks.checkRange(it, 1024L * 1024, Amount.MOST.bytes, "bytes") ?:
-                        ConfigChecks.checkLanLimit(Setting.MAX_FILE_BYTES_LOCAL.of(p), Setting.MAX_FILE_BYTES.of(p))
+            for (s in Setting.ALL) {
+                val r = s.range ?: continue
+                check(s, p) { ConfigChecks.checkRange(it, r.min, r.max, r.unit) }
             }
-            check(Setting.MAX_FILES, p) { ConfigChecks.checkRange(it, 1, Amount.MOST.files.toLong(), "") }
+            check(Setting.MAX_FILE_BYTES_LOCAL, p) {
+                ConfigChecks.checkLanLimit(Setting.MAX_FILE_BYTES_LOCAL.of(p), Setting.MAX_FILE_BYTES.of(p))
+            }
             check(Setting.FILES_DIR, p) { ConfigChecks.checkPath(it) }
-            check(Setting.KEEP_HOURS, p) { ConfigChecks.checkRange(it, 0, 8760, "h") }
-            check(Setting.KEEP_MAX_MB, p) { ConfigChecks.checkRange(it, 0, 1024L * 1024, "MB") }
             return Config(p)
         }
 

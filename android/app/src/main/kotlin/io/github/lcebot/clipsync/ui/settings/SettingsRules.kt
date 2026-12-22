@@ -1,12 +1,12 @@
 package io.github.lcebot.clipsync.ui.settings
 
 import androidx.compose.runtime.Immutable
-import io.github.lcebot.clipsync.base.Amount
 import io.github.lcebot.clipsync.config.ConfigChecks
 import io.github.lcebot.clipsync.config.ConfigFile
 import io.github.lcebot.clipsync.config.ConfigProblem
 import io.github.lcebot.clipsync.config.Keys
 import io.github.lcebot.clipsync.config.Setting
+import io.github.lcebot.clipsync.config.SettingRange
 import java.util.Properties
 
 /**
@@ -91,9 +91,9 @@ object SettingsRules {
             psk = Setting.PSK.text(p),
             pskRotate = Setting.PSK_ROTATE.of(p),
             relayOptOut = Setting.RELAY_OPT_OUT.of(p),
-            textKb = (Setting.MAX_BYTES.of(p) / 1024).toString(),
-            fileMb = (Setting.MAX_FILE_BYTES.of(p) / MIB).toString(),
-            fileMbLocal = (Setting.MAX_FILE_BYTES_LOCAL.of(p) / MIB).toString(),
+            textKb = shown(Setting.MAX_BYTES, Setting.MAX_BYTES.of(p).toLong()),
+            fileMb = shown(Setting.MAX_FILE_BYTES, Setting.MAX_FILE_BYTES.of(p)),
+            fileMbLocal = shown(Setting.MAX_FILE_BYTES_LOCAL, Setting.MAX_FILE_BYTES_LOCAL.of(p)),
             files = Setting.MAX_FILES.text(p),
             path = Setting.FILES_DIR.text(p),
             keepHours = unlimitedAsBlank(Setting.KEEP_HOURS.of(p)),
@@ -123,9 +123,9 @@ object SettingsRules {
         if (keyEdited(v.psk, loadedPsk)) Keys.freshKey(p, v.psk)
         p.setProperty(Setting.MDNS_TIMEOUT_MS.key, snap(ConfigChecks.BROWSE_STEPS_MS, v.browseIndex).toString())
         p.setProperty(Setting.THREADS.key, snap(ConfigChecks.THREAD_STEPS, v.threadsIndex).toString())
-        p.setProperty(Setting.MAX_BYTES.key, scaled(v.textKb, 1024))
-        p.setProperty(Setting.MAX_FILE_BYTES.key, scaled(v.fileMb, MIB))
-        p.setProperty(Setting.MAX_FILE_BYTES_LOCAL.key, scaled(v.fileMbLocal, MIB))
+        p.setProperty(Setting.MAX_BYTES.key, stored(Setting.MAX_BYTES, v.textKb))
+        p.setProperty(Setting.MAX_FILE_BYTES.key, stored(Setting.MAX_FILE_BYTES, v.fileMb))
+        p.setProperty(Setting.MAX_FILE_BYTES_LOCAL.key, stored(Setting.MAX_FILE_BYTES_LOCAL, v.fileMbLocal))
         p.setProperty(Setting.MAX_FILES.key, v.files)
         p.setProperty(Setting.FILES_DIR.key, v.path)
         p.setProperty(Setting.KEEP_HOURS.key, blankAsUnlimited(v.keepHours))
@@ -140,13 +140,13 @@ object SettingsRules {
         return Validation(
             port = ConfigChecks.checkPort(v.port),
             psk = ConfigChecks.checkPsk(v.psk),
-            textKb = ConfigChecks.checkRange(v.textKb, 1, 65_536, "KB"),
-            fileMb = ConfigChecks.checkRange(v.fileMb, 1, MOST_MB, "MB"),
-            fileMbLocal = ConfigChecks.checkRange(v.fileMbLocal, 1, MOST_MB, "MB") ?: lanBelowInternet(v),
-            files = ConfigChecks.checkRange(v.files, 1, Amount.MOST.files.toLong(), ""),
+            textKb = check(Setting.MAX_BYTES, v.textKb),
+            fileMb = check(Setting.MAX_FILE_BYTES, v.fileMb),
+            fileMbLocal = check(Setting.MAX_FILE_BYTES_LOCAL, v.fileMbLocal) ?: lanBelowInternet(v),
+            files = check(Setting.MAX_FILES, v.files),
             path = ConfigChecks.checkPath(v.path),
-            keepHours = checkOptionalLimit(v.keepHours, 8760, "h"),
-            keepMb = checkOptionalLimit(v.keepMb, 1024L * 1024L, "MB"),
+            keepHours = checkOptionalLimit(Setting.KEEP_HOURS, v.keepHours),
+            keepMb = checkOptionalLimit(Setting.KEEP_MAX_MB, v.keepMb),
             peers = AddressRules.validate(v.peers, enabled = v.direct),
             noPath = !v.discovery && !v.direct,
         )
@@ -154,10 +154,10 @@ object SettingsRules {
 
     /** The LAN limit under the internet one, once both are numbers in range. */
     private fun lanBelowInternet(v: SettingsValues): ConfigProblem? {
-        if (ConfigChecks.checkRange(v.fileMb, 1, MOST_MB, "MB") != null) return null
-        val internet = v.fileMb.trim().toLong()
-        val lan = v.fileMbLocal.trim().toLong()
-        return ConfigChecks.checkLanLimit(lan * MIB, internet * MIB)
+        if (check(Setting.MAX_FILE_BYTES, v.fileMb) != null) return null
+        return ConfigChecks.checkLanLimit(
+            stored(Setting.MAX_FILE_BYTES_LOCAL, v.fileMbLocal).toLong(), stored(Setting.MAX_FILE_BYTES, v.fileMb).toLong(),
+        )
     }
 
     /**
@@ -172,12 +172,20 @@ object SettingsRules {
     /** The slider position for a value, or the first one if no step matches. */
     fun indexOf(steps: IntArray, value: Int): Int = steps.indexOf(value).coerceAtLeast(0)
 
-    private const val MIB = 1024L * 1024L
-    private val MOST_MB = Amount.MOST.bytes / MIB
+    private fun rangeOf(s: Setting<*>): SettingRange = checkNotNull(s.range) { s.key }
 
-    /** A count of units in bytes; anything that is not a number is passed through for the check to name. */
-    private fun scaled(s: String, unit: Long): String =
-        s.trim().toLongOrNull()?.let { (it * unit).toString() } ?: s
+    /** What the page shows for a stored number. */
+    private fun shown(s: Setting<*>, value: Long): String = (value / rangeOf(s).factor).toString()
+
+    /** What the file stores for a number on the page; what is no number is passed through for the check to name. */
+    private fun stored(s: Setting<*>, text: String): String =
+        text.trim().toLongOrNull()?.let { (it * rangeOf(s).factor).toString() } ?: text
+
+    /** A number on the page against the range of `s`. It is at least 1, because a 0 has no field to be typed in. */
+    private fun check(s: Setting<*>, text: String): ConfigProblem? {
+        val r = rangeOf(s)
+        return ConfigChecks.checkRange(text, maxOf(1, r.min / r.factor), r.max / r.factor, r.shown)
+    }
 
     /**
      * The retention limits have no limit at 0 in the file, which the form shows as an empty field: a
@@ -190,8 +198,7 @@ object SettingsRules {
     private fun blankAsUnlimited(s: String): String = if (s.isBlank()) "0" else s
 
     /** Empty for no limit, or a limit of at least 1, so no limit has one way to be written. */
-    private fun checkOptionalLimit(s: String, max: Long, unit: String): ConfigProblem? =
-        if (s.isBlank()) null else ConfigChecks.checkRange(s, 1, max, unit)
+    private fun checkOptionalLimit(s: Setting<*>, text: String): ConfigProblem? = if (text.isBlank()) null else check(s, text)
 }
 
 /** The rules the address list follows, the same ones [ConfigChecks.checkAddresses] holds the file to. */
