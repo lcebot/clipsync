@@ -12,7 +12,7 @@ from clipsync.config.settings import Cfg
 from clipsync.files.transfer import close_quietly
 from clipsync.network.addresses import wait_while_self
 from clipsync.network.channel import BYE_IDLE, HANDSHAKE_READ_TIMEOUT, READ_TIMEOUT, T_HELLO, SecureChannel
-from clipsync.network.links import link_limit
+from clipsync.network.link import LinkConnection
 from clipsync.security.identity import identity, session_id, short_id
 from clipsync.service.link_loop import run_link
 from clipsync.sync.state import SyncState
@@ -58,7 +58,7 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
     would let any single dead target hold up everything else.
 
     A connection that comes up is an ordinary client of `state`, indistinguishable from an inbound
-    one from there on: the same SecureChannel, the same registry, the same broadcast. Only the
+    one from there on: the same LinkConnection, the same registry, the same broadcast. Only the
     handshake differs, and only in which half of it this end performs.
     """
     # Checked once, not each round: `own` is one of the fields of cfg that never changes while the
@@ -73,7 +73,7 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
     # who you reach.
     last_peer_session = None
     while True:
-        sock = ch = None
+        sock = channel = ch = None
         defer = None
         itself = False
         try:
@@ -81,18 +81,17 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
             sock.settimeout(HANDSHAKE_READ_TIMEOUT)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             lan = _on_lan(sock)
-            ch = SecureChannel(sock, identity(), cfg.max_frame, initiator=True, psk=state.keys.current())
+            channel = SecureChannel(sock, identity(), cfg.max_frame, initiator=True, psk=state.keys.current())
             # The dialler declares first and the accepter answers.
-            ch.send_json(T_HELLO, state.hello(lan=lan))
-            reply = ch.read_hello()
+            channel.send_json(T_HELLO, state.hello(lan=lan))
+            reply = channel.read_hello()
             sock.settimeout(READ_TIMEOUT)      # it has spoken; the short leash was for silence
-            if ch.session and ch.session == session_id():
+            if channel.session and channel.session == session_id():
                 itself = True
                 raise ConnectionError('that is this PC')
+            ch = LinkConnection(channel, reply, lan, cfg)
             last_peer_session = ch.session
             state.keys.note_link(ch)
-            ch.lan = lan
-            ch.limit = link_limit(cfg, ch)
             refusal = state.links.register(ch)
             if refusal is not None:
                 # This name reaches a peer another route already holds. Say so and defer below,
@@ -136,7 +135,7 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
                 state.link_gone(ch)
                 ch.close()
             else:
-                close_quietly(sock)         # there is no channel when the handshake failed
+                close_quietly(sock)         # there is no link when the handshake or the HELLO failed
         if itself:
             # The address was another device's when it was listed, and it may be again: a router hands
             # addresses round, and a name can be pointed elsewhere.

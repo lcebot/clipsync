@@ -43,6 +43,7 @@ from clipsync.files.offer import Offer
 from clipsync.files.partial import Partial, expand, nchunks, ranges_of
 from clipsync.network.channel import (HANDSHAKE_READ_TIMEOUT, PROTOCOL_VERSION, READ_TIMEOUT, T_ABORT, T_CHUNK, T_END,
                                       T_HAVE, T_HELLO, T_PING, T_PONG, T_PULL, T_SKIP, T_WANT, SecureChannel)
+from clipsync.network.link import LinkConnection
 from clipsync.network.key_rotation import KeyRotation
 from clipsync.network.links import Links
 from clipsync.security.identity import device, identity, node_name, session_id
@@ -81,7 +82,7 @@ class Fetch:
     __slots__ = ('sha', 'partial', 'offer', 'origin', 'streams', 'pulls', 'tries', 'reask_armed', 'finishing',
                  'over')
 
-    def __init__(self, partial: Partial, offer: Offer, origin: SecureChannel):
+    def __init__(self, partial: Partial, offer: Offer, origin: LinkConnection):
         self.sha = offer.sha
         self.partial = partial
         self.offer = offer                    # what the file is, and where it goes once it is here
@@ -145,7 +146,7 @@ class Transfers:
     Every file moving between this device and its peers.
 
     The bytes move over data connections (HELLO role=data) opened by whichever end
-    SecureChannel.drives_transfer() names; both ends can open them, so it is the dialler unless the
+    LinkConnection.drives_transfer() names; both ends can open them, so it is the dialler unless the
     other end says it cannot.  The end that opens them pushes CHUNK frames when it holds the file and
     sends PULL {ranges} when it wants them; the accepting end answers in Serving.
 
@@ -185,7 +186,7 @@ class Transfers:
                 f.offer = f.offer.at(offer)
 
     # -- the life of a fetch --
-    def want(self, offer: Offer, origin: SecureChannel):
+    def want(self, offer: Offer, origin: LinkConnection):
         """Fetch one file from `origin`: ask it for whatever is not here yet."""
         try:
             f = self._open(offer, origin)
@@ -223,7 +224,7 @@ class Transfers:
                 f.pulls += 1
             self._start_pull(f)
 
-    def _finish_and_answer(self, f: Fetch, origin: SecureChannel):
+    def _finish_and_answer(self, f: Fetch, origin: LinkConnection):
         """Verify a file an earlier transfer left complete, and answer the OFFER for it. On a thread of
         its own, because that reads the whole file and the link's has other frames to read, the PONG
         that keeps the link among them."""
@@ -232,7 +233,7 @@ class Transfers:
             origin.send_json(*(T_HAVE, {'sha256': f.sha}) if here
                              else (T_SKIP, {'sha256': f.sha, 'reason': 'what was here of it did not verify'}))
 
-    def _open(self, offer: Offer, origin: SecureChannel) -> Fetch:
+    def _open(self, offer: Offer, origin: LinkConnection) -> Fetch:
         """The fetch for this WANT, in the table: the one in place when it can go on, or a new one."""
         with self.opening:
             f, dropped = None, []
@@ -264,7 +265,7 @@ class Transfers:
                 self.fetches[offer.sha] = f
             return f
 
-    def end(self, f: Fetch, how: str, asked: SecureChannel | None = None) -> bool:
+    def end(self, f: Fetch, how: str, asked: LinkConnection | None = None) -> bool:
         """End a fetch, once: the first caller decides how, and the relay waiters hear it from here.
         A file whose every byte is here and being verified is past ending. `asked` is the link that
         gave the reason, which counts for nothing once the fetch has gone on over another one: a link
@@ -428,7 +429,7 @@ class Transfers:
                  sum(b - a for a, b in missing))
         origin.send_json(T_WANT, {'sha256': f.sha, 'ranges': missing}, failed=lambda: self.end(f, FAILED, origin))
 
-    def link_gone(self, ch: SecureChannel, held: bool, waiting):
+    def link_gone(self, ch: LinkConnection, held: bool, waiting):
         """
         A control link ended. `held` says that the peer went with it, rather than being on a newer
         link; `waiting(sha)` is the wait of a file a relay is being asked for, or None.
@@ -486,7 +487,7 @@ class Transfers:
             self.relay_serving.early_offer_to_waiters(f.sha, f)
 
     # -- data connections this end opens (one half of drives_transfer) --
-    def _connect(self, control: SecureChannel, sha: str) -> SecureChannel:
+    def _connect(self, control: LinkConnection, sha: str) -> SecureChannel:
         """One outbound data connection to the peer behind `control`, already past HELLO.
 
         Aimed at the peer's **declared listening port**, not at the control socket's remote port:
@@ -553,7 +554,7 @@ class Transfers:
         finally:
             self.left(f)
 
-    def _pull_worker(self, f: Fetch, control: SecureChannel, mine: list):
+    def _pull_worker(self, f: Fetch, control: LinkConnection, mine: list):
         ch = fh = None
         try:
             ch = self._connect(control, f.sha)
@@ -591,7 +592,7 @@ class Transfers:
             if ch is not None:
                 close_quietly(ch.sock)
 
-    def wanted(self, sha: str, ranges, control: SecureChannel):
+    def wanted(self, sha: str, ranges, control: LinkConnection):
         """A peer wants a file we offered (or that we have): whoever drives the link moves the
         bytes."""
         path = self.cache.get(sha)
@@ -629,7 +630,7 @@ class Transfers:
             threading.Thread(target=self._push_transfer, args=(p, key, path, ranges, control),
                              daemon=True, name='clipsync-push').start()
 
-    def _push_transfer(self, p: Push, key: tuple, path: str, ranges, control: SecureChannel):
+    def _push_transfer(self, p: Push, key: tuple, path: str, ranges, control: LinkConnection):
         """Send the chunks a peer asked for over data connections we open."""
         sha = key[0]
         try:
@@ -653,7 +654,7 @@ class Transfers:
                 if self.pushes.get(key) is p:
                     del self.pushes[key]
 
-    def _push_worker(self, p: Push, control: SecureChannel, sha: str, path: str, mine: list):
+    def _push_worker(self, p: Push, control: LinkConnection, sha: str, path: str, mine: list):
         ch = None
         try:
             ch = self._connect(control, sha)

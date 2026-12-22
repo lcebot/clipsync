@@ -29,7 +29,7 @@ import java.nio.charset.StandardCharsets
  */
 internal object Frames {
     /** A frame's payload as the JSON object every non-CHUNK frame in this protocol carries. */
-    internal fun json(f: Connection.Frame): JSONObject {
+    internal fun json(f: SecureChannel.Frame): JSONObject {
         return JSONObject(String(f.payload, StandardCharsets.UTF_8))
     }
 
@@ -54,7 +54,7 @@ internal object Frames {
      * from every loop that reads one, not an ArrayIndexOutOfBoundsException from whichever loop
      * forgot to check.
      */
-    internal fun chunkIndex(f: Connection.Frame): Int {
+    internal fun chunkIndex(f: SecureChannel.Frame): Int {
         if (f.payload.size < 4) throw IOException("truncated chunk")
         return ((f.payload[0].toInt() and 0xff) shl 24) or ((f.payload[1].toInt() and 0xff) shl 16) or
                 ((f.payload[2].toInt() and 0xff) shl 8) or (f.payload[3].toInt() and 0xff)
@@ -69,7 +69,7 @@ internal object Frames {
      * answers a bare PONG instead, because it carries no clip and compares no versions, so the stamps would
      * be measured and thrown away.
      */
-    internal fun pong(c: Connection, ping: JSONObject) {
+    internal fun pong(c: LinkConnection, ping: JSONObject) {
         val t2 = System.currentTimeMillis()
         val pong = JSONObject()
         pong.put("t1", ping.optLong("t1", 0L))
@@ -99,18 +99,18 @@ internal object Frames {
          * position: a stream this end opened is one this end is pulling on, so a PULL arriving there
          * would mean the peer had confused the two roles, and ignoring it is the honest answer.
          */
-        fun pull(c: Connection, msg: JSONObject) {
+        fun pull(c: SecureChannel, msg: JSONObject) {
         }
 
         /**
          * The peer gave up on this transfer. The frame rather than its parsed body, because one of
          * the two loops does not read the reason and must not fail on a malformed one.
          */
-        fun aborted(f: Connection.Frame) {
+        fun aborted(f: SecureChannel.Frame) {
         }
 
         /** Keep-alive. Answered where a stream may sit idle, ignored where it never can. */
-        fun ping(c: Connection) {
+        fun ping(c: SecureChannel) {
         }
     }
 
@@ -125,7 +125,7 @@ internal object Frames {
      * Unknown frame types are ignored rather than refused. A data connection is not a session and
      * has no business ending a transfer over a frame it does not recognise.
      */
-    internal fun dataLoop(c: Connection, d: Data) {
+    internal fun dataLoop(c: SecureChannel, d: Data) {
         while (true) {
             if (d.stopped()) return
             val f = c.recv()

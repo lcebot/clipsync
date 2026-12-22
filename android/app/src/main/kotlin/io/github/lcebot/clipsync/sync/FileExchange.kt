@@ -15,13 +15,12 @@ import io.github.lcebot.clipsync.files.Offer
 import io.github.lcebot.clipsync.files.Partial
 import io.github.lcebot.clipsync.files.Ranges
 import io.github.lcebot.clipsync.network.ActivityClock
-import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Frames
 import io.github.lcebot.clipsync.network.Link
+import io.github.lcebot.clipsync.network.LinkConnection
 import io.github.lcebot.clipsync.network.PeerRegistry
 import io.github.lcebot.clipsync.security.Node
-
 import org.json.JSONObject
 
 /**
@@ -127,7 +126,7 @@ internal class FileExchange internal constructor(
 
         // Done from our side, so it is unfinished no more, but still servable should the peer ask again
         // for a lost stream.
-        override fun delivered(ref: FileRef, c: Connection) {
+        override fun delivered(ref: FileRef, c: LinkConnection) {
             retire(ref)
             CopyProgress.settled(c.peerInfo.session, ref.sha256)
         }
@@ -212,7 +211,7 @@ internal class FileExchange internal constructor(
      * on the thread for that when a file has to be read to tell, because the user may have edited it. What
      * is asked of the cache then finds the answer noted there.
      */
-    private fun whenKnown(c: Connection, shas: Collection<String>, then: () -> Unit) {
+    private fun whenKnown(c: LinkConnection, shas: Collection<String>, then: () -> Unit) {
         if (shas.all { cache.settled(it) }) {
             then()
             return
@@ -343,7 +342,7 @@ internal class FileExchange internal constructor(
     }
 
     /** Answer an OFFER of a file that is here, which no relay has to bring then either. */
-    private fun have(c: Connection, sha: String) {
+    private fun have(c: LinkConnection, sha: String) {
         relayWaits.stopWaiting(sha)
         c.sendJson(Wire.T_HAVE, Frames.shaMsg(sha))
     }
@@ -534,15 +533,15 @@ internal class FileExchange internal constructor(
     // ------------------------------------------------------------------ serving a file
 
     /** The peer wants (part of) a file we offered, or one we still have: push the requested chunks. */
-    internal fun onWant(c: Connection, msg: JSONObject) {
+    internal fun onWant(c: LinkConnection, msg: JSONObject) {
         val sha = msg.optString("sha256")
         whenKnown(c, listOf(sha)) { serveWant(c, sha, msg) }
     }
 
     /** [onWant], once it is known whether the file is here. */
-    private fun serveWant(c: Connection, sha: String, msg: JSONObject) {
+    private fun serveWant(c: LinkConnection, sha: String, msg: JSONObject) {
         if (!c.drivesTransfer()) {
-            // The other end opens the streams on this link (Connection.drivesTransfer), so there is
+            // The other end opens the streams on this link (LinkConnection.drivesTransfer), so there is
             // nothing to start: it will PULL, and Serving answers. Exactly what the PC does in
             // this position, and for the same reason.
             Logger.i("want: " + Frames.shortSha(sha) + ", waiting for " + c.peerInfo.label + "'s data connections")
@@ -624,14 +623,14 @@ internal class FileExchange internal constructor(
 
     // ------------------------------------------------------------------ the peer's answers
 
-    internal fun onHave(c: Connection, msg: JSONObject) {
+    internal fun onHave(c: LinkConnection, msg: JSONObject) {
         val sha = msg.optString("sha256")
         val f = answered(sha)
         CopyProgress.settled(c.peerInfo.session, sha)
         Logger.i("peer already has " + (if (f != null) f.name else Frames.shortSha(sha)) + ", nothing transferred")
     }
 
-    internal fun onSkip(c: Connection, msg: JSONObject) {
+    internal fun onSkip(c: LinkConnection, msg: JSONObject) {
         val sha = msg.optString("sha256")
         val f = answered(sha)
         // Not coming to that device at all, so it is not one the copy is waiting for.

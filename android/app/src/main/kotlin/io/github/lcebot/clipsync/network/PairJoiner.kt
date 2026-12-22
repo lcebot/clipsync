@@ -103,7 +103,7 @@ object PairJoiner {
             // The stretched code, gone as soon as the attempt is over, whether it succeeded, was
             // refused, or never reached anyone. It is worth a line because it is the expensive half
             // of the secret: reaching it from the digits again costs another full scrypt, and this
-            // array is that payment sitting in the heap. The Connection it was handed to took its
+            // array is that payment sitting in the heap. The channel it was handed to took its
             // own transport keys from the handshake and is closed by now.
             key?.fill(0)
         }
@@ -133,8 +133,8 @@ object PairJoiner {
                 last = e
                 continue
             }
-            val c: Connection = try {
-                Connection.pairTo(ctx, s, key, net)
+            val c: SecureChannel = try {
+                Connections.pairTo(ctx, s, key, net)
             } catch (e: Exception) {
                 throw PairFailure.WrongCode(e)
             }

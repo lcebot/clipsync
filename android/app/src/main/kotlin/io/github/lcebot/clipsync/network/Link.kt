@@ -25,7 +25,7 @@ import io.github.lcebot.clipsync.config.Config
  * - **the end when the screen is off.** Whether anything still moves is a question about all links
  *   together, since a file that one of them asked for can be on its way to another.
  *
- * Nothing that sends on a link waits for the peer: every frame goes into the connection's [Outbox],
+ * Nothing that sends on a link waits for the peer: every frame goes into the [Outbox] of its [LinkConnection],
  * and one that the peer never takes ends the link, seen by the heartbeat.
  *
  * [delivered] is per link rather than shared across them: a clip has to reach every peer,
@@ -34,13 +34,13 @@ import io.github.lcebot.clipsync.config.Config
 internal class Link private constructor(
     private val owner: Owner,
     target: String,
-    private val conn: Connection,
+    private val conn: LinkConnection,
     hello: Hello,
 ) : AutoCloseable {
     /** What a session needs from the service. Shared state stays on the far side of this. */
     internal interface Owner {
         /** The clipboard is one device's, however many peers there are. */
-        fun onFrame(link: Link, frame: Connection.Frame)
+        fun onFrame(link: Link, frame: SecureChannel.Frame)
 
         fun onConnected(link: Link)
 
@@ -69,10 +69,6 @@ internal class Link private constructor(
         fun config(): Config
 
         fun activity(): ActivityClock
-    }
-
-    init {
-        conn.queueSends()
     }
 
     /** Held while a roster is read and queued on this link, see `PeerRegistry`. */
@@ -201,7 +197,7 @@ internal class Link private constructor(
         end = how
     }
 
-    internal fun connection(): Connection {
+    internal fun connection(): LinkConnection {
         return conn
     }
 
@@ -383,20 +379,20 @@ internal class Link private constructor(
         // ------------------------------------------------------------------ opening
 
         /** Completes the dialler's handshake, or throws having closed the socket it was given. */
-        private fun dialled(ctx: Context, o: Owner, target: String, c: Connection): Link {
-            val hello: Hello
+        private fun dialled(ctx: Context, o: Owner, target: String, c: SecureChannel): Link {
+            val who: Introduction
             val held = o.currentClip()
             try {
-                hello = c.hello(ctx, held?.ts ?: 0, held?.sha)
+                who = c.hello(ctx, o.config().port, held?.ts ?: 0, held?.sha)
             } catch (e: Exception) {
                 c.close()                     // the socket is ours from the moment we were handed it
                 throw e
             }
-            return Link(o, target, c, hello)
+            return Link(o, target, LinkConnection(c, who.info), who.hello)
         }
 
         fun toPeer(ctx: Context, o: Owner, peer: String, net: Network?): Link {
-            return dialled(ctx, o, peer, Connection.toPeer(ctx, o.config(), o.activity(), peer, net))
+            return dialled(ctx, o, peer, Connections.toPeer(ctx, o.config(), o.activity(), peer, net))
         }
 
         /**
@@ -408,16 +404,16 @@ internal class Link private constructor(
          * link's target is **what the peer calls itself**, which is what the sheet and the log should
          * show for a link nobody chose an address for.
          */
-        fun accepted(ctx: Context, o: Owner, c: Connection, hello: Hello): Link {
-            val target = c.peerInfo.label
+        fun accepted(ctx: Context, o: Owner, c: SecureChannel, who: Introduction): Link {
+            val target = who.info.label
             val held = o.currentClip()
             try {
-                c.sendHello(ctx, held?.ts ?: 0, held?.sha)
+                c.sendHello(ctx, o.config().port, held?.ts ?: 0, held?.sha)
             } catch (e: Exception) {
                 c.close()
                 throw e
             }
-            return Link(o, target, c, hello)
+            return Link(o, target, LinkConnection(c, who.info), who.hello)
         }
 
         /**
@@ -428,7 +424,7 @@ internal class Link private constructor(
          * @param inst   the advertisement this dialer was created for, with every address it named
          */
         fun viaMdns(ctx: Context, o: Owner, target: String, inst: Mdns.Instance, net: Network?): Link {
-            return dialled(ctx, o, target, Connection.toInstance(ctx, o.config(), o.activity(), inst, net))
+            return dialled(ctx, o, target, Connections.toInstance(ctx, o.config(), o.activity(), inst, net))
         }
 
         /**

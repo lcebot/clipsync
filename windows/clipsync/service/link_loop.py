@@ -8,12 +8,13 @@ import time
 from clipsync.clipboard.clip import Item
 from clipsync.config.settings import Cfg
 from clipsync.network.channel import *   # noqa: F403
+from clipsync.network.link import LinkConnection
 from clipsync.sync.state import SyncState
 
 log = logging.getLogger('clipsync')
 
 
-def _parse_clip(payload: bytes, cfg: Cfg, ch: SecureChannel):
+def _parse_clip(payload: bytes, cfg: Cfg, ch: LinkConnection):
     """(Item, frame) of a CLIP, or None for one this node does not take, which the log then names."""
     msg = json.loads(payload.decode('utf-8'))
     text = msg.get('data')
@@ -37,7 +38,7 @@ def _parse_clip(payload: bytes, cfg: Cfg, ch: SecureChannel):
     return item, msg
 
 
-def _serve(ch: SecureChannel, state: SyncState):
+def _serve(ch: LinkConnection, state: SyncState):
     """
     The frame loop of one control connection, whichever end opened it.
 
@@ -103,7 +104,7 @@ def _serve(ch: SecureChannel, state: SyncState):
             log.warning('unknown frame type %d', typ)
 
 
-def run_link(ch: SecureChannel, hello: dict, state: SyncState):
+def run_link(ch: LinkConnection, hello: dict, state: SyncState):
     """
     Everything a registered link does until it ends. `hello` is the peer's. The caller owns
     registration and cleanup.

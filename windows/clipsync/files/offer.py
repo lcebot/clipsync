@@ -7,7 +7,7 @@ import mimetypes
 import os
 import re
 
-from clipsync.network.channel import SecureChannel
+from clipsync.network.link import LinkConnection
 
 
 _MIME = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
@@ -88,7 +88,7 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def local_ts(ts: int, ch: SecureChannel) -> int:
+def local_ts(ts: int, ch: LinkConnection) -> int:
     """A version stamped in the clock of the peer at the other end of `ch`, in this node's clock.
 
     The one conversion for text, files, groups and the version in a HELLO, so that all are compared
@@ -138,7 +138,7 @@ class Offer:
     total: int = 0
 
     @staticmethod
-    def read(msg: dict, origin: SecureChannel) -> 'Offer':
+    def read(msg: dict, origin: LinkConnection) -> 'Offer':
         """The OFFER a peer sent. Raises ValueError when it makes no sense."""
         try:
             name = _safe_name(str(msg['name']))

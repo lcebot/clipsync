@@ -6,9 +6,9 @@ import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.files.PeerRoute
 import io.github.lcebot.clipsync.files.Transfer
-import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Frames
+import io.github.lcebot.clipsync.network.LinkConnection
 
 /**
  * One file this device pushes to one peer over data connections it opens: what the peer's WANT asked
@@ -16,7 +16,7 @@ import io.github.lcebot.clipsync.network.Frames
  *
  * @param c the control connection the WANT came over, where an ABORT for it has to go
  */
-internal class Push(val ref: FileRef, val ranges: List<IntArray>, val c: Connection) {
+internal class Push(val ref: FileRef, val ranges: List<IntArray>, val c: LinkConnection) {
     val sha: String get() = ref.sha256
 
     @Volatile private var stopped = false
@@ -63,7 +63,7 @@ internal class Pushes internal constructor(
         fun currentShas(): Set<String>
 
         /** Every chunk that was asked for went out. */
-        fun delivered(ref: FileRef, c: Connection)
+        fun delivered(ref: FileRef, c: LinkConnection)
     }
 
     /** The push in flight. Never one that was stopped: whoever stops it moves the next one up. */
@@ -80,11 +80,11 @@ internal class Pushes internal constructor(
     }
 
     /** Is `sha` on its way over this very link already? Then a WANT for it asks for nothing new. */
-    internal fun carries(sha: String, c: Connection): Boolean {
+    internal fun carries(sha: String, c: LinkConnection): Boolean {
         synchronized(this) { return carriesLocked(sha, c) }
     }
 
-    private fun carriesLocked(sha: String, c: Connection): Boolean {
+    private fun carriesLocked(sha: String, c: LinkConnection): Boolean {
         val r = running ?: return false
         return r.sha == sha && r.c === c
     }
@@ -173,7 +173,7 @@ internal class Pushes internal constructor(
     }
 
     /** The peer at the other end of `c` wants no more of `sha`. */
-    internal fun peerAborted(sha: String, c: Connection, reason: String) {
+    internal fun peerAborted(sha: String, c: LinkConnection, reason: String) {
         for (p in end { it.sha == sha && it.c.peerInfo.session == c.peerInfo.session })
             Logger.i("peer aborted upload of " + p.ref.name + ": " + reason)
     }
@@ -183,7 +183,7 @@ internal class Pushes internal constructor(
      *
      * @return the files whose push it cut short, which their peer never got an answer about
      */
-    internal fun linkGone(c: Connection): List<String> {
+    internal fun linkGone(c: LinkConnection): List<String> {
         return end { it.c === c }.map { it.sha }
     }
 

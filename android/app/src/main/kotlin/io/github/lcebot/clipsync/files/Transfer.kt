@@ -5,8 +5,8 @@ import io.github.lcebot.clipsync.base.FileRef
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
-import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.Frames
+import io.github.lcebot.clipsync.network.SecureChannel
 import io.github.lcebot.clipsync.security.Node
 import org.json.JSONArray
 import org.json.JSONObject
@@ -53,7 +53,7 @@ class Transfer private constructor(
     private val done: Done? = done
     private val aborted = AtomicBoolean(false)
     private val alive = AtomicInteger()
-    private val conns = ArrayList<Connection>()
+    private val conns = ArrayList<SecureChannel>()
     private val t0 = System.currentTimeMillis()
     @Volatile
     private var failure: String? = null
@@ -125,7 +125,7 @@ class Transfer private constructor(
     }
 
     private fun worker(mine: List<Int>) {
-        var c: Connection? = null
+        var c: SecureChannel? = null
         try {
             // Node.name(), not Build.MODEL: the same value today, but the name this device shows a
             // peer is Node's answer to give, and a second reader of the system property is a second
@@ -146,7 +146,7 @@ class Transfer private constructor(
         }
     }
 
-    private fun push(c: Connection, mine: List<Int>) {
+    private fun push(c: SecureChannel, mine: List<Int>) {
         val buf = ByteArray(Wire.CHUNK)
         ChunkSource(ctx, checkNotNull(ref)).use { src ->
             for (idx in mine) {
@@ -162,7 +162,7 @@ class Transfer private constructor(
         try { c.recv() } catch (ignored: Exception) {}
     }
 
-    private fun pull(c: Connection, mine: List<Int>) {
+    private fun pull(c: SecureChannel, mine: List<Int>) {
         val rs = JSONArray()
         for (idx in mine) rs.put(JSONArray().put(idx).put(idx + 1))
         c.sendJson(Wire.T_PULL, JSONObject().put("sha256", sha256).put("ranges", rs))
@@ -193,7 +193,7 @@ class Transfer private constructor(
              * The peer gave up. Recorded as well as logged: this worker is one of several, and the
              * flag is what stops the others asking for the rest of their stripes.
              */
-            override fun aborted(f: Connection.Frame) {
+            override fun aborted(f: SecureChannel.Frame) {
                 this@Transfer.aborted.set(true)
                 val why: String = try {
                     Frames.json(f).optString("reason")

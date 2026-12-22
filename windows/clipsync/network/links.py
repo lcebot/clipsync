@@ -5,8 +5,8 @@ import logging
 import threading
 import time
 
-from clipsync.config.settings import Cfg
-from clipsync.network.channel import BYE_IDLE, T_PEERS, SecureChannel
+from clipsync.network.channel import BYE_IDLE, T_PEERS
+from clipsync.network.link import LinkConnection
 from clipsync.security.identity import session_id, short_id
 
 log = logging.getLogger('clipsync')
@@ -15,14 +15,6 @@ log = logging.getLogger('clipsync')
 # place, matching Android's PROBE_MS. Several round trips on a slow mobile link, and short enough
 # that a peer coming back from another network is not kept waiting.
 _PROBE_TIMEOUT_S = 2
-
-
-def link_limit(cfg: Cfg, ch: SecureChannel) -> int:
-    """The file limit on one link: the smaller of what this node and the peer each keep for that kind
-    of link. Both ends compute the same number, so a sender only offers what the receiver will take."""
-    if ch.lan:
-        return min(cfg.max_file_bytes_local, ch.peer_max_file_local)
-    return min(cfg.max_file_bytes, ch.peer_max_file)
 
 
 class Links:
@@ -37,11 +29,11 @@ class Links:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.clients: set[SecureChannel] = set()
+        self.clients: set[LinkConnection] = set()
         # The live links, keyed by the peer's session. Keyed by session and not by address because
         # that is what makes a duplicate visible: two names can be two names for one machine, and the
         # only moment that becomes knowable is when a second handshake returns a session already held.
-        self.by_peer: dict[str, SecureChannel] = {}
+        self.by_peer: dict[str, LinkConnection] = {}
         # What each direct peer told us about *its* direct peers, so this node knows the two-hop
         # neighbourhood and can build an OFFER `to` list naming devices it has no connection to.
         # A full snapshot, replaced entirely on each T_PEERS; dropped when the sender disconnects.
@@ -81,7 +73,7 @@ class Links:
     # Rule 3 is not an afterthought: several names for one host is a supported configuration, and
     # without it the rule set is undefined for the case it creates.
     @staticmethod
-    def _duplicate_loser(old: SecureChannel, new: SecureChannel) -> SecureChannel:
+    def _duplicate_loser(old: LinkConnection, new: LinkConnection) -> LinkConnection:
         """
         Which of two links to one peer has to go.
 
@@ -107,7 +99,7 @@ class Links:
         # traffic, and `new` is the newer by construction, having registered second.
         return new
 
-    def register(self, ch: SecureChannel):
+    def register(self, ch: LinkConnection):
         """
         Claim the peer behind `ch`, or arbitrate against the link that already holds it.
 
@@ -118,7 +110,6 @@ class Links:
             # HELLO requires one, and without it none of the rules above can be applied: an
             # anonymous peer cannot be recognised as a duplicate, or as this PC.
             return 'no session'
-        ch.queue_sends()
         dead = None                        # a link that did not answer, see _answers
         while True:
             with self.lock:
@@ -153,7 +144,7 @@ class Links:
         other.bye('duplicate')
         return None
 
-    def _answers(self, ch: SecureChannel) -> bool:
+    def _answers(self, ch: LinkConnection) -> bool:
         """
         Does the peer at the other end of this registered link answer a PING in time?
 
@@ -172,14 +163,13 @@ class Links:
             time.sleep(0.02)
         return False
 
-    def unregister(self, ch: SecureChannel) -> bool:
+    def unregister(self, ch: LinkConnection) -> bool:
         """Conditional on still being the registered link: a replacement may already have taken it.
         True when `ch` was the link that held its peer."""
         with self.lock:
-            # Only the link that holds the peer counts. A data connection ends here after every
-            # transfer, and so does a link that lost a duplicate race, while the peer is still
-            # connected; taking either for the peer leaving would drop its roster and walk away
-            # from a relay that is still there.
+            # Only the link that holds the peer counts. One that lost a duplicate race ends here as well,
+            # while the peer is still connected; taking that for the peer leaving would drop its roster
+            # and walk away from a relay that is still there.
             held = bool(ch.session) and self.by_peer.get(ch.session) is ch
             self.clients.discard(ch)
             if held:
@@ -194,7 +184,7 @@ class Links:
         with self.lock:
             return node in self.by_peer
 
-    def note_bye(self, ch: SecureChannel, reason):
+    def note_bye(self, ch: LinkConnection, reason):
         """Record an idle goodbye against the peer, whichever link it arrived on.
 
         Called from both ends of every control connection, the accepting one as well as the
@@ -235,12 +225,12 @@ class Links:
         with self.lock:
             return len(self.clients)
 
-    def is_live(self, ch: SecureChannel) -> bool:
+    def is_live(self, ch: LinkConnection) -> bool:
         with self.lock:
             return ch in self.clients
 
     # -- rosters --
-    def _roster(self, ch: SecureChannel) -> dict:
+    def _roster(self, ch: LinkConnection) -> dict:
         """This node's direct-peer roster as one peer is told it, excluding that peer.
 
         Excluded because telling B that we are connected to B is noise, and one hop only: we report the
@@ -273,7 +263,7 @@ class Links:
             # Built when its turn comes, so that the last roster a peer gets is the latest one.
             c.send_json(T_PEERS, lambda c=c: self._roster(c))
 
-    def on_roster(self, ch: SecureChannel, msg: dict):
+    def on_roster(self, ch: LinkConnection, msg: dict):
         """A peer reported its direct-peer roster. Replace our record for that sender.
 
         Replaced entirely and never merged: the frame is a full snapshot, so a dropped one followed
@@ -304,7 +294,7 @@ class Links:
                 return int(e.get('limit', 0))
         return None
 
-    def relay_route(self, ch: SecureChannel, size: int):
+    def relay_route(self, ch: LinkConnection, size: int):
         """
         A LAN peer of `ch` that could fetch a file of `size` from this node and pass it on: one of
         our own peers, on `ch`'s LAN by `ch`'s roster, whose link to us and to `ch` both take it.

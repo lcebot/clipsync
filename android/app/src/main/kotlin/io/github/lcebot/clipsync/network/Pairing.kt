@@ -199,7 +199,7 @@ object Pairing {
      *   exactly what hashcat mode 8900 benchmarks, so the attacker-side number in the class
      *   comment is a measurement divided by p rather than an extrapolation.
      *
-     * [DK_BITS] is 256 because that is what [Connection] wants where the PSK would
+     * [DK_BITS] is 256 because that is what [SecureChannel] wants where the PSK would
      * go; nothing about scrypt suggests it.
      *
      * **Both ends must agree bit for bit**, and so must [CODE_DIGITS]: all of it feeds

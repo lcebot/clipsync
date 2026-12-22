@@ -319,7 +319,7 @@ internal class PeerRegistry(
         }
     }
 
-    private fun rosterFor(c: Connection): List<RosterEntry> {
+    private fun rosterFor(c: LinkConnection): List<RosterEntry> {
         val entries = ArrayList<RosterEntry>()
         for (peer in byPeer.values) {
             val pc = peer.connection()

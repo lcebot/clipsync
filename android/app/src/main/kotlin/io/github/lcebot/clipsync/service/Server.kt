@@ -6,8 +6,12 @@ import android.net.Network
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.Config
 import io.github.lcebot.clipsync.network.ActivityClock
-import io.github.lcebot.clipsync.network.Connection
+import io.github.lcebot.clipsync.network.Connections
 import io.github.lcebot.clipsync.network.Hello
+import io.github.lcebot.clipsync.network.Introduction
+import io.github.lcebot.clipsync.network.SecureChannel
+import io.github.lcebot.clipsync.network.readHello
+import io.github.lcebot.clipsync.network.sendHello
 import io.github.lcebot.clipsync.security.TrustList
 import java.io.Closeable
 import java.io.IOException
@@ -32,7 +36,7 @@ import java.util.concurrent.TimeUnit
  * What arrives here is either a **control** connection, which becomes an ordinary peer link
  * indistinguishable from one we dialled, or a **data** connection, which is one stream of one
  * file transfer. Which it is, is in the HELLO, so this reads it before dispatching, which is why
- * the handshake is split in two ([Connection.readHello] / [Connection.sendHello]):
+ * the handshake is split in two ([readHello] / [sendHello]):
  * the accepter has to know who is calling before it can answer.
  *
  * The tradeoff, accepted deliberately: the attack surface is one open port per device rather than
@@ -48,17 +52,17 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
          * A control connection whose HELLO has been read and answered for. Runs the whole session;
          * returning ends it.
          *
-         * @param hello what the peer declared. Passed on rather than dropped because the accepting
+         * @param who   what the peer declared. Passed on rather than dropped because the accepting
          *              end needs `clipTs` / `clipSha` for the same reason the dialling
          *              end does: they say whether the peer's clipboard is behind ours, and a peer
          *              that reconnects after our pending slot was released has no other way to be
          *              told what it missed.
          * @param era   the [era] the connection was accepted in
          */
-        fun onControl(c: Connection, hello: Hello, era: Int)
+        fun onControl(c: SecureChannel, who: Introduction, era: Int)
 
         /** One data connection of one transfer: the peer will push chunks or pull them. */
-        fun onData(c: Connection, hello: Hello)
+        fun onData(c: SecureChannel, who: Introduction)
 
         /** Which network and configuration this is; see [Discovery.era]. */
         fun era(): Int
@@ -166,26 +170,27 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
     private fun serve(s: Socket) {
         val remote: java.net.SocketAddress? = s.remoteSocketAddress
         val from = remote.toString()
-        var c: Connection? = null
+        var c: SecureChannel? = null
         try {
             val era = handler.era()        // before the configuration and the network are read
             val cm = ctx.getSystemService(ConnectivityManager::class.java)
             val net: Network? = cm?.activeNetwork
-            c = Connection.accept(ctx, handler.config(), handler.trust(), handler.activity(), s, net)
-            val hello = c.readHello()
+            c = Connections.accept(ctx, handler.config(), handler.trust(), handler.activity(), s, net)
+            val who = c.readHello()
+            val hello = who.hello
             if (Hello.ROLE_DATA == hello.role) {
-                handler.onData(c, hello)
+                handler.onData(c, who)
             } else if (!hello.role.isEmpty()) {
                 // A role this port does not serve, rather than "anything that is not data is a peer".
-                // Connection.readHello lets a declared role past the "peer sent no session" check,
+                // readHello lets a declared role past the "peer sent no session" check,
                 // because a pairing caller legitimately has none, so a `role=pair` HELLO arriving
                 // here would be handed to onControl and register() would key the peer map on null.
                 // Pairing has its own ephemeral listener (PairProvider); it never belongs on this port.
                 throw IOException("role '" + hello.role + "' is not served on this port")
             } else {
-                handler.onControl(c, hello, era)
+                handler.onControl(c, who, era)
             }
-        } catch (e: Connection.SelfConnection) {
+        } catch (e: Introduction.SelfConnection) {
             // Reached ourselves, most often our own mDNS advertisement, since a device browses the
             // same LAN it advertises on.
             //
@@ -195,16 +200,16 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
             // peer that crashed. One frame on a connection that is about to die is enough, and it
             // keeps the self-check where it belongs: with whichever end is reading a session.
             try {
-                if (c != null) c.sendHello(ctx, 0, "")
+                if (c != null) c.sendHello(ctx, handler.config().port, 0, "")
             } catch (ignored: Exception) {
                 // it is closing regardless; the dialler falls back to its own timeout
             }
             Logger.i("inbound $from: that is this device")
-        } catch (e: Connection.OtherVersion) {
+        } catch (e: Introduction.OtherVersion) {
             // Answered for the same reason: the dialler reads our version from it and says that the two
             // differ. Closed without a word, it would take the silence for a key we do not accept.
             try {
-                if (c != null) c.sendHello(ctx, 0, "")
+                if (c != null) c.sendHello(ctx, handler.config().port, 0, "")
             } catch (ignored: Exception) {
                 // it is closing regardless
             }

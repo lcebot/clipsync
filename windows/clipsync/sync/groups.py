@@ -2,14 +2,14 @@
 ClipSync - the groups of files on their way here, each of which becomes one clip.
 """
 from clipsync.files.offer import Offer
-from clipsync.network.channel import SecureChannel
+from clipsync.network.link import LinkConnection
 from clipsync.network.links import Links
 
 
 class GroupFetch:
     """A group of files being received: what its OFFERs said, and which members are here."""
 
-    def __init__(self, offer: Offer, origin: SecureChannel):
+    def __init__(self, offer: Offer, origin: LinkConnection):
         self.id, self.count, self.total = offer.bundle, offer.count, offer.total
         self.origin = origin
         self.offer = offer     # the newest version it was offered at
@@ -37,7 +37,7 @@ class Groups:
         # only once every member is here (see advance).
         self.groups: dict[str, GroupFetch] = {}
 
-    def add(self, offer: Offer, origin: SecureChannel) -> tuple[GroupFetch, bool, bool]:
+    def add(self, offer: Offer, origin: LinkConnection) -> tuple[GroupFetch, bool, bool]:
         """
         A member of a group was offered, and the group is taken.
 
@@ -99,7 +99,7 @@ class Groups:
         for g in waiting:
             self.advance(g)
 
-    def drop_older_locked(self, origin: SecureChannel, ts: int):
+    def drop_older_locked(self, origin: LinkConnection, ts: int):
         """Something offered by `origin` at `ts` replaces the older groups it was still giving us."""
         for bid in [k for k, v in self.groups.items() if v.origin is origin and v.offer.ts <= ts]:
             del self.groups[bid]

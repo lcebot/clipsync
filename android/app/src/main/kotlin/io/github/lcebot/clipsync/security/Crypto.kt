@@ -154,7 +154,7 @@ object Crypto {
      *
      * **Thread confinement is the caller's job and it is a real obligation.** The counter is a
      * plain `long` and the [Cipher] is shared between calls, so a Sealer must be used by
-     * one thread at a time; `Connection` holds every call inside its send lock, which is what
+     * one thread at a time; `SecureChannel` holds every call inside its send lock, which is what
      * makes that true there. It is not an `AtomicLong` because atomicity of the counter alone
      * would not be enough anyway: the increment and the encryption have to be one indivisible step
      * or two threads could still seal different frames under the same nonce.
@@ -185,7 +185,7 @@ object Crypto {
          * frames in flight, and the array-returning form above copies the payload once into a
          * plaintext buffer, once into the cipher's own output, and once more into the framed buffer.
          * Writing through the caller's array removes two of the three, which is megabytes of garbage
-         * per file rather than a micro-optimisation. `Connection` keeps both arrays for the
+         * per file rather than a micro-optimisation. `SecureChannel` keeps both arrays for the
          * life of the connection; this is what they are for.
          *
          * **The overload is supported here, checked against the implementation.**
@@ -202,7 +202,7 @@ object Crypto {
          *   ChaCha20-Poly1305 encryption `getOutputSizeForFinal` is `inputLen + 16`
          *   exactly, with no padding and no block rounding, so `Cipher.getOutputSize()` is an
          *   exact figure here rather than the upper bound it is for block ciphers.
-         *   `Connection.sendChunk` sizes its frame buffer to fit the largest chunk with
+         *   `SecureChannel.sendChunk` sizes its frame buffer to fit the largest chunk with
          *   nothing to spare, which is why that arithmetic must stay in step with this.
          * - **`pt` and `out` may be the same array**: BoringSSL forbids
          *   overlapping input and output, and Conscrypt handles it for us by copying the input
@@ -223,7 +223,7 @@ object Crypto {
     /**
      * The receiving half: frames opened in the order they were sealed.
      *
-     * Same thread rule as [Sealer]: `Connection` reads on one thread and that is the
+     * Same thread rule as [Sealer]: `SecureChannel` reads on one thread and that is the
      * whole of what keeps this safe.
      *
      * The counter advances **only on success**: a failed decryption has consumed no nonce because
@@ -249,7 +249,7 @@ object Crypto {
         /**
          * Open `len` bytes of `ct` at `off` straight into `out` at `outOff`.
          *
-         * Write-through for the same reason as [Sealer.sealInto]: `Connection` reads every frame
+         * Write-through for the same reason as [Sealer.sealInto]: `SecureChannel` reads every frame
          * into one buffer and opens it into another, both held for the life of the connection, so
          * a 512 KiB chunk costs no ciphertext or plaintext array of its own. The same
          * `OpenSSLAeadCipher.engineDoFinal` override serves decryption, and its space check is

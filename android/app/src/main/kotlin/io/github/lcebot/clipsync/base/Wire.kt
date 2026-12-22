@@ -2,7 +2,7 @@ package io.github.lcebot.clipsync.base
 
 /**
  * What both ends of the protocol have to agree on by number or by name: the frame types, the protocol
- * version and the size of a chunk. How a frame is sealed and laid out is `Connection`'s.
+ * version and the size of a chunk. How a frame is sealed and laid out is `SecureChannel`'s.
  */
 object Wire {
     // ---- frame types, grouped and numbered by purpose.

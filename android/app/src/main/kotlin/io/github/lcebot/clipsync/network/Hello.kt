@@ -13,7 +13,7 @@ import java.util.TreeSet
  * The first frame of every connection after its handshake: what a node declares about itself, in
  * both directions.
  *
- * Kept separate from [Connection] because the two are different things: Connection is the
+ * Kept separate from [SecureChannel] because the two are different things: SecureChannel is the
  * transport (a socket, a handshake, a frame codec) and HELLO is the protocol's vocabulary.
  * Keeping the semantics here, off the live socket, is what lets a field like `lan` be read
  * and written against one typed object instead of an `optString` at each call site. It also
@@ -57,14 +57,14 @@ import java.util.TreeSet
  *
  * Immutable, and parsed with `opt*` throughout: a HELLO arrives from the network, so a
  * missing or mistyped field is a peer bug, not an exception path. The one field whose absence is
- * fatal (`session` on a peer link) is checked by [Connection.readHello], because what to
+ * fatal (`session` on a peer link) is checked by [readHello], because what to
  * do about it is a connection decision.
  */
 class Hello private constructor(
     @JvmField val v: Int,
-    /** Null when the peer sent none; that is the one absence [Connection] refuses a peer link for. */
+    /** Null when the peer sent none; that is the one absence [readHello] refuses a peer link for. */
     @JvmField val session: String?,
-    /** Null when the peer sent none, which [Connection] refuses on a peer link or a data connection. */
+    /** Null when the peer sent none, which [readHello] refuses on a peer link or a data connection. */
     @JvmField val device: String?,
     /** "" when absent; the caller falls back to the address it dialled. */
     @JvmField val name: String,
@@ -339,7 +339,7 @@ class Hello private constructor(
          * The Windows side's HELLO_OPTIONAL has a fourth entry, `sha256`. It needs it because
          * its HELLO_READ lists `sha256`, because the PC reads the field on a data connection through the
          * same contract, while this end's [HELLO_READ] does not: a data connection is answered
-         * before the audit runs (see [Connection.readHello]), so `sha256` can never be
+         * before the audit runs (see [readHello]), so `sha256` can never be
          * missing from anything audited here. Listing it would declare a rule this end has no use for.
          */
         internal val HELLO_OPTIONAL: Set<String> = java.util.Set.of(K_ROLE, K_CLIP_SHA, K_LAN)

@@ -358,7 +358,7 @@ class Config private constructor(p: Properties) {
             check(Setting.PSK, p) { checkPsk(it) }
             // The successor and the ring are checked here for the same reason `psk` is: all three are
             // parsed on every inbound connection, and an authenticated peer can write to psk_next and
-            // psk_old through T_KEYS. Connection skips a ring entry that fails to parse rather than
+            // psk_old through T_KEYS. TrustList skips a ring entry that fails to parse rather than
             // failing the whole accept, but this is still the point where a bad value can be refused
             // outright and the user actually told about it, instead of it being silently written and
             // only skipped later.

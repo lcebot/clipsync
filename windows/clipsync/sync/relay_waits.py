@@ -10,7 +10,8 @@ import time
 from clipsync.config.settings import Cfg
 from clipsync.files.offer import Offer
 from clipsync.files.transfer import ABORTED, same_peer
-from clipsync.network.channel import T_RELAY_ASK, SecureChannel
+from clipsync.network.channel import T_RELAY_ASK
+from clipsync.network.link import LinkConnection
 from clipsync.network.links import Links
 from clipsync.security.identity import session_id, short_id
 
@@ -67,7 +68,7 @@ class RelayWait:
     def __init__(self, offer: Offer, origin, candidates: list, size: int, waived: bool, direct: bool):
         self.sha = offer.sha
         self.offer = offer             # the newest one, see RelayWaits.renew
-        self.origin = origin           # SecureChannel of the originator
+        self.origin = origin           # LinkConnection of the originator
         self.source = offer.author     # whom a relay fetches from, which is what `candidates` is for
         self.candidates = candidates   # priority-sorted sessions
         # What the candidates were chosen for: the size the limits are checked against (a group's
@@ -115,7 +116,7 @@ class RelayWaits:
         self.waits[wait.sha] = wait
         self.ask(wait)
 
-    def renew(self, offer: Offer, origin: SecureChannel) -> bool:
+    def renew(self, offer: Offer, origin: LinkConnection) -> bool:
         """The file was offered again by an originator. True when a relay is being asked for it
         already, and the wait then goes on at the newer of the two versions."""
         with self.lock:
@@ -135,7 +136,7 @@ class RelayWaits:
                     rw.offer = offer
         return rw is not None
 
-    def candidates(self, offer_from: str, origin_ch: SecureChannel, recipients: set,
+    def candidates(self, offer_from: str, origin_ch: LinkConnection, recipients: set,
                    size: int, waived: bool) -> list:
         """Compute the candidate list for relay election, sorted by priority (best first).
 
@@ -226,7 +227,7 @@ class RelayWaits:
         t.daemon = True
         t.start()
 
-    def _put_question(self, rw: RelayWait, cid: str, relay: SecureChannel):
+    def _put_question(self, rw: RelayWait, cid: str, relay: LinkConnection):
         """Send RELAY_ASK to the current candidate, whose clock runs already. A link that dies before the
         question is out moves the walk on at once.
 
@@ -286,7 +287,7 @@ class RelayWaits:
             rw.fetching = True
         return again
 
-    def leg_stopped(self, rw: RelayWait, relay: SecureChannel):
+    def leg_stopped(self, rw: RelayWait, relay: LinkConnection):
         """`relay` stopped passing a file on to this device, or our fetch from it failed, while the
         wait goes on. When it is the current relay and the file was on its way, the start clock runs
         again: a RELAY_NO decides if one comes, and the walk moves on if none does, because a relay
@@ -305,7 +306,7 @@ class RelayWaits:
             del self.waits[rw.sha]
         self.files.abort(rw.sha, reason, how=ABORTED)
 
-    def link_gone(self, ch: SecureChannel, held: bool):
+    def link_gone(self, ch: LinkConnection, held: bool):
         """`ch` is no longer registered; `held` says whether it was the link of its peer. Every wait
         that depended on it goes on another way."""
         if held:
@@ -326,7 +327,7 @@ class RelayWaits:
                         and f is not None and f.origin is ch:
                     self.ask(rw)
 
-    def on_ok(self, msg: dict, origin: SecureChannel):
+    def on_ok(self, msg: dict, origin: LinkConnection):
         """Relay accepted our request; wait for its OFFER."""
         sha = str(msg.get('sha256', ''))
         with self.lock:
@@ -338,7 +339,7 @@ class RelayWaits:
             self._arm_locked(rw, origin.session, _RELAY_START_TIMEOUT_S)
         log.info('relay: %s accepted relay for %s', short_id(origin.session), sha[:12])
 
-    def on_no(self, msg: dict, origin: SecureChannel):
+    def on_no(self, msg: dict, origin: LinkConnection):
         """The relay we are asking declined, or its own fetch of the file failed: walk to the next
         candidate, in whatever stage the wait is. Only the current relay can move the walk; a late
         answer from one already passed over says nothing about the step in place.

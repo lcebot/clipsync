@@ -2,12 +2,12 @@ package io.github.lcebot.clipsync.network
 
 /**
  * What a peer declared about itself in its HELLO, as this end takes it: fixed for the life of the
- * connection it came over, and there only once the HELLO is ([Connection.peerInfo]).
+ * connection it came over, and there only once the HELLO is ([Introduction]).
  *
- * The peer's `device` is not among it, because the handshake proves that one ([Connection.peerDevice]).
+ * The peer's `device` is not among it, because the handshake proves that one ([SecureChannel.peerDevice]).
  *
  * @param session      The key for link dedup, OFFER recipients and priority tie-breaks. Never empty on a
- *                     peer link, since [Connection.readHello] refuses one that names none.
+ *                     peer link, since [readHello] refuses one that names none.
  * @param label        what the peer calls itself, or the address it was reached at when it says nothing
  * @param type         `pc` | `tablet` | `phone`
  * @param persistent   whether the peer can hold a connection while idle, a capability it declares, not a
@@ -24,7 +24,7 @@ package io.github.lcebot.clipsync.network
  * @param dataOut      Whether the peer can open data connections of its own. A file's bytes move over
  *                     separate connections, and **exactly one** of the two nodes must open them: both
  *                     opening transfers the file twice, neither opening transfers it not at all. Both
- *                     ends of this app declare `true`, and [Connection.drivesTransfer] settles it by who
+ *                     ends of this app declare `true`, and [LinkConnection.drivesTransfer] settles it by who
  *                     dialled. An end that cannot dial out says so, and the other one takes the job.
  * @param maxText      The largest text the peer takes, in bytes. Its frame limit follows from the same
  *                     setting, so a larger text sent anyway would cost the link.

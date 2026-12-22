@@ -5,7 +5,7 @@ This module is deliberately free of side effects, because the settings window pa
 channel the service links over.  It takes a logger by name rather than configuring one, so the
 service's handlers apply in the service and nothing is emitted in the settings window.
 
-The Android side of all of this is Wire.kt and Connection.kt; the files are read together, and between
+The Android side of all of this is Wire.kt and SecureChannel.kt; the files are read together, and between
 them they are the protocol's only specification, because there is no separate document to consult, so a
 rule that is not written down here or there is not written down anywhere.
 
@@ -35,7 +35,6 @@ The shape of the thing, once, so the constants below have somewhere to hang:
   declared field; one end declaring something the other never reads is a silent asymmetry, which
   is what `audit_hello_sent` / `_audit_hello` below exist to catch.
 """
-import collections
 import json
 import logging
 import socket
@@ -282,7 +281,7 @@ READ_TIMEOUT = 90          # seconds without any frame before the client is drop
 # per-read timeout is no defence against a caller that sends one byte every 14 seconds: each read
 # succeeds, and the worker is held forever.  A pairing handshake spends a key derivation on each
 # side inside it, about two seconds on a slow phone, which this leaves ample room for.  Matches
-# Connection.HANDSHAKE_TIMEOUT_MS.
+# SecureChannel.HANDSHAKE_TIMEOUT_MS.
 HANDSHAKE_TIMEOUT = 15
 # A connection that has not finished its handshake gets a much shorter leash than READ_TIMEOUT: a
 # peer that has said nothing at all is not a peer yet, and 90 seconds of silence per read is 90
@@ -375,115 +374,17 @@ class VersionMismatch(ConnectionError):
     is why a pairing provider tells this apart from every other ending."""
 
 
-def _close_socket(sock: socket.socket):
-    try:
-        sock.close()
-    except OSError:
-        pass
-
-
-# How long a goodbye may take, with everything queued before it, until the socket is closed regardless.
-# Matches Android's Connection.
-_LEAVE_TIMEOUT_S = 2.0
 # The pieces a queued frame is written in. A text of many megabytes takes a slow link minutes, so what
 # tells a link that is gone from one that is slow is whether a piece has gone out lately.
 _PIECE = 32 * 1024
 
 
-class _Outbox:
-    """
-    What a link has yet to send: its frames in the order they were given, written by one thread, which
-    lives for as long as there is something to write.
-
-    A peer that has gone without closing blocks a write as soon as the link's buffer is full, for as
-    long as READ_TIMEOUT. That must hold up neither the other peers nor the thread that reads the
-    clipboard, nor the one that reads this link, so nothing but this thread ever waits for a peer.
-
-    A frame that cannot be written ends the link, and so does the heartbeat when `stuck` says so: the
-    socket is closed, which is what makes the link's own thread, blocked in recv(), let go of it. Every
-    frame that was still to go, or is given later, then has its `failed` called, on this thread, for a
-    caller whose next step would otherwise wait for an answer that cannot come.
-    """
-
-    def __init__(self, ch: 'SecureChannel'):
-        self._ch = ch
-        self._lock = threading.Lock()
-        self._queue = collections.deque()      # (type, function that builds the payload, failed)
-        self._running = False                  # whether the thread lives, which is while _queue is not empty
-        self._moved_at = None                  # monotonic time the frame being written last made progress
-        self._closer: threading.Timer | None = None    # closes the socket if the goodbye takes too long
-        self.over = threading.Event()          # the socket is closed, and nothing more goes out
-
-    @property
-    def leaving(self) -> bool:
-        return self._closer is not None
-
-    def put(self, typ: int, build, failed=None):
-        with self._lock:
-            self._queue.append((typ, build, failed))
-            if self._running:
-                return
-            self._running = True
-        threading.Thread(target=self._run, daemon=True, name='clipsync-send').start()
-
-    def _run(self):
-        while True:
-            with self._lock:
-                if not self._queue:
-                    self._running = False
-                    return
-                typ, build, failed = self._queue.popleft()
-            try:
-                if not self.over.is_set():
-                    self._moved()
-                    self._ch.write(typ, build(), self._moved)
-                    if typ == T_BYE:
-                        self.end()
-                    continue
-            except Exception as e:
-                if not self.over.is_set():
-                    log.info('send to %s failed: %s', self._ch.name, e)
-                    self.end()
-            finally:
-                self._moved_at = None
-            if failed is not None:
-                try:
-                    failed()
-                except Exception:
-                    log.exception('after a failed send to %s', self._ch.name)
-
-    def _moved(self):
-        self._moved_at = time.monotonic()
-
-    def stuck(self, seconds: float) -> bool:
-        moved = self._moved_at
-        return moved is not None and time.monotonic() - moved > seconds
-
-    def leave(self, reason: str):
-        """Send a goodbye after everything queued, then close, both within _LEAVE_TIMEOUT_S. What is
-        given to the _Outbox after this never goes out."""
-        with self._lock:
-            if self._closer is not None or self.over.is_set():
-                return
-            self._closer = threading.Timer(_LEAVE_TIMEOUT_S, self.end)
-            self._closer.daemon = True
-            self._closer.start()
-        self.put(T_BYE, lambda: json.dumps({'reason': reason}).encode('utf-8'))
-
-    def end(self):
-        """Close the socket now."""
-        with self._lock:
-            if self.over.is_set():
-                return
-            self.over.set()
-            if self._closer is not None:
-                self._closer.cancel()
-        _close_socket(self._ch.sock)
-
-
 class SecureChannel:
     """
-    One TCP connection, opened with the Noise handshake and then carrying AEAD frames.
+    One TCP connection, opened with the Noise handshake and then carrying AEAD frames, whatever it is for.
+
+    Data and pairing connections are used as they are: each has a thread of its own, whose pace the peer is
+    meant to set. A link is a LinkConnection over one (clipsync.network.link).
 
     `initiator` is the end that opened the socket, and it takes the initiator's half of the
     handshake (clipsync.security.noise.Handshake). Exactly one of three ways of keying it is given:
@@ -513,44 +414,11 @@ class SecureChannel:
         self.sock = sock
         self.max_frame = max_frame
         self.initiator = initiator
+        # What the peer calls itself, its session and what kind of device it is, set from its HELLO. The
+        # rest of what it declares concerns a link alone, see clipsync.network.link.
         self.name = '?'
-        self.session = None            # the peer's session, set from HELLO
+        self.session = None
         self.node_type = '?'
-        self.persistent = False
-        self.battery = 'medium'
-        self.lan = False
-        # The peer's *listening* port and whether it can open data connections of its own. Both come
-        # from HELLO because neither is observable: an accepted socket's remote port is the peer's
-        # ephemeral source port and reaches nothing, and "can you dial out?" is a capability, not a
-        # property of the socket. Together they decide which end opens data connections; see
-        # drives_transfer().
-        self.peer_port = 0
-        self.peer_data_out = False
-        self.limit = 0                 # file size limit on this link (set after HELLO, see link_limit)
-        # The limits the peer keeps for itself, from its HELLO, in bytes.
-        self.peer_max_file = 0
-        self.peer_max_file_local = 0
-        self.peer_max_text = 0
-        # Set when this link lost a duplicate tiebreak and was closed from another thread. The owning
-        # thread sees only a closed socket, which is indistinguishable from the peer going away,
-        # and a dialler that cannot tell those apart redials into the link it just lost.
-        self.superseded = False
-        # Offset to the peer's clock in ms: peer_clock = my_clock + offset, used to normalise an
-        # incoming clip's version into this node's own clock domain before comparing it.
-        #
-        # Measured with a round trip and not a single reading: `peer clock − my clock` taken on
-        # arrival is wrong by about half the round-trip time, while the NTP form
-        # `((t2 − t1) + (t3 − t4)) / 2` costs the same two messages. Re-measured continuously,
-        # because phones jump when NTP corrects them; PING/PONG is already a round trip on a timer,
-        # so carrying the four timestamps on it makes this nearly free.
-        #
-        # The peer's HELLO gives the first value, low by the time that frame was under way, because
-        # versions are compared as soon as the handshake is done, before any PING has been answered.
-        self.clock_offset = 0
-        # PONGs received, which is how Links._answers sees the peer reply to its PING.
-        self.pongs = 0
-        self._ping_waits = False       # a PING is queued and its turn has not come, see ping()
-        self._outbox: _Outbox | None = None     # see queue_sends()
         self._write_lock = threading.Lock()
         self.rx_ctr = 0
         self.tx_ctr = 0
@@ -623,30 +491,8 @@ class SecureChannel:
         self.name = str(hello.get('name', '?'))
         self.session = hello.get('session')
         self.node_type = str(hello.get('type', '?'))
-        self.persistent = bool(hello.get('persistent', False))
-        self.battery = str(hello.get('battery', 'medium'))
-        self.peer_port = int(hello.get('port', 0) or 0)
-        self.peer_data_out = bool(hello.get('data_out', False))
-        self.peer_max_file = int(hello.get('max_file', 0) or 0)
-        self.peer_max_file_local = int(hello.get('max_file_local', 0) or 0)
-        self.peer_max_text = int(hello.get('max_text', 0) or 0)
-        if hello.get('clock'):                 # not in the short HELLO of a data or pairing connection
-            self.clock_offset = int(hello['clock']) - int(time.time() * 1000)
         _audit_hello(self, hello)
         return hello
-
-    def drives_transfer(self) -> bool:
-        """Does this end open the data connections for files on this link?
-
-        Exactly one of the two must: both opening moves every file twice, neither opening leaves a
-        WANT unanswered forever. If the peer cannot open them we do, whoever dialled; otherwise the
-        node that dialled does, because it has already proved it can reach the other's listening
-        port, which is precisely what a data connection needs. Both ends decide from the same two
-        facts and therefore agree.
-
-        Mirrors Connection.drivesTransfer(), whose `!inbound` is this end's `initiator`.
-        """
-        return (not self.peer_data_out) or self.initiator
 
     def _recv_exact(self, n: int) -> bytes:
         buf = bytearray()
@@ -693,30 +539,12 @@ class SecureChannel:
         self.rx_ctr += 1
         return pt[0], pt[1:]
 
-    def send(self, typ: int, payload: bytes = b'', failed=None):
+    def send(self, typ: int, payload: bytes = b'', moved=None):
         """
-        Send one frame. On a registered link it is queued, so this neither blocks nor raises, and
-        `failed`, if given, is called when the frame turns out not to go out (see _Outbox). On any other
-        channel it is written here and now, and what goes wrong is raised.
-        """
-        self._submit(typ, lambda: payload, failed)
+        Encrypt one frame and put it on the wire, on this thread and at the peer's pace. `moved`, if given,
+        is called after every piece of it, which tells a slow peer from one that is gone.
 
-    def send_json(self, typ: int, obj, failed=None):
-        """`send` with a JSON payload. `obj` may be a function that returns it, called when the frame's
-        turn has come, for what has to be as true as possible when it leaves."""
-        self._submit(typ, lambda: json.dumps(obj() if callable(obj) else obj, ensure_ascii=False).encode('utf-8'),
-                     failed)
-
-    def _submit(self, typ: int, build, failed):
-        if self._outbox is None:
-            self.write(typ, build())
-        else:
-            self._outbox.put(typ, build, failed)
-
-    def write(self, typ: int, payload: bytes, moved=None):
-        """
-        Encrypt one frame and put it on the wire, for `send` and the _Outbox only. `moved` is called after
-        every piece of it. The lock keeps the nonce counter and the order on the wire together.
+        The lock keeps the nonce counter and the order on the wire together.
         """
         with self._write_lock:
             ct = self.tx.encrypt(self._nonce(self.tx_ctr), bytes([typ]) + payload, None)
@@ -729,56 +557,11 @@ class SecureChannel:
                 self.sock.sendall(frame[at:at + _PIECE])
                 moved()
 
-    def queue_sends(self):
-        """From here on every frame goes through an _Outbox. Links does this as it registers the link,
-        before anybody else can reach it, so that nothing that sends to a peer has to choose."""
-        if self._outbox is None:
-            self._outbox = _Outbox(self)
-
-    def stuck(self, seconds: float) -> bool:
-        """Has the frame on its way out made no progress for this long?"""
-        return self._outbox is not None and self._outbox.stuck(seconds)
-
-    def ping(self):
-        """Send a PING, unless one is still waiting for its turn."""
-        if self._ping_waits:
-            return
-        self._ping_waits = True
-
-        def now():
-            self._ping_waits = False
-            return {'t1': int(time.time() * 1000)}
-
-        self.send_json(T_PING, now)
-
-    def bye(self, reason: str):
-        """
-        Close deliberately, telling the peer why first. Returns at once: the goodbye is the last frame
-        of the _Outbox, which closes the socket after it.
-
-        The BYE is the whole point: a close without one becomes a loop. The far side would see only
-        a disconnect, reconnect, and rebuild exactly the link that was discarded.
-
-        Closing the socket is what ends the link; the owning thread is blocked in `recv()` and
-        unwinds through its own `finally`, so this is safe to call from another thread and needs no
-        co-operation from the one that owns the channel.
-        """
-        self.queue_sends()
-        self._outbox.leave(reason)
-
-    @property
-    def leaving(self) -> bool:
-        """Has this end said goodbye? What the peer still sends is then of no use."""
-        return self._outbox is not None and self._outbox.leaving
+    def send_json(self, typ: int, obj: dict):
+        self.send(typ, json.dumps(obj, ensure_ascii=False).encode('utf-8'))
 
     def close(self):
-        """Close at once, unless a goodbye is on its way out, which closes the socket by itself."""
-        if self._outbox is None:
-            _close_socket(self.sock)
-        elif not self._outbox.leaving:
-            self._outbox.end()
-
-    def wait_closed(self, timeout: float):
-        """Wait for a goodbye to be out, or given up."""
-        if self._outbox is not None:
-            self._outbox.over.wait(timeout)
+        try:
+            self.sock.close()
+        except OSError:
+            pass

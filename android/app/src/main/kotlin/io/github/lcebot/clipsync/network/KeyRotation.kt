@@ -139,7 +139,7 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
      * still has a [Keys.Schedule] with a possibly non-empty ring, and a peer needs to hear
      * that to align its own.
      */
-    fun sendKeys(c: Connection) {
+    fun sendKeys(c: LinkConnection) {
         val s = device.config().keys
         if (s.psk.isEmpty()) return       // no key yet, nothing to tell
         try {

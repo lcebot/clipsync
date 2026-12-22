@@ -10,8 +10,8 @@ import android.system.OsConstants
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.Config
-import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.DeviceState
+import io.github.lcebot.clipsync.network.Introduction
 import io.github.lcebot.clipsync.network.Link
 import io.github.lcebot.clipsync.network.LocalNetwork
 import io.github.lcebot.clipsync.network.Mdns
@@ -134,8 +134,8 @@ internal class Discovery(
          * is in the log.
          */
         private fun failureText(e: Exception): Int = when (e) {
-            is Connection.OtherVersion -> R.string.peer_other_version
-            is Connection.OtherKey -> R.string.peer_other_key
+            is Introduction.OtherVersion -> R.string.peer_other_version
+            is Introduction.OtherKey -> R.string.peer_other_key
             is UnknownHostException -> R.string.peer_unknown_host
             // A machine that is off does not answer on the LAN either, which arrives as no route to it.
             is SocketTimeoutException, is NoRouteToHostException -> R.string.peer_timeout
@@ -538,7 +538,7 @@ internal class Discovery(
                         backoff = backoffMax()
                         Logger.i(target + ": deferring to " + winner.target + " while that link is open")
                     }
-                } catch (e: Connection.SelfConnection) {
+                } catch (e: Introduction.SelfConnection) {
                     // One rule for both kinds of target. A listed address that is this device stays so
                     // on this network; and an advertisement that is this device is *our own*, which no
                     // amount of retrying will change either, because the device advertises on the same

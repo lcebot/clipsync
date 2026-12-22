@@ -6,15 +6,13 @@ import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.files.FileTimer
 import io.github.lcebot.clipsync.files.Offer
-import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Frames
 import io.github.lcebot.clipsync.network.Link
+import io.github.lcebot.clipsync.network.LinkConnection
 import io.github.lcebot.clipsync.network.PeerRegistry
 import io.github.lcebot.clipsync.security.Node
-
 import org.json.JSONObject
-
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -135,7 +133,7 @@ internal class RelayWaits internal constructor(
      * and its link to us both do. A peer whose roster names no link to the origin cannot fetch from
      * it, so it is no candidate at all. With the limits lifted, every one of them can.
      */
-    internal fun buildCandidateList(offerFrom: String, originConn: Connection, recipients: Set<String>,
+    internal fun buildCandidateList(offerFrom: String, originConn: LinkConnection, recipients: Set<String>,
                                     size: Long, waived: Boolean): List<String> {
         val cfg = device.config()
         val direct = waived || size <= originConn.fileLimit(cfg)

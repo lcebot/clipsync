@@ -13,7 +13,7 @@ from clipsync.files.transfer import close_quietly
 from clipsync.network.addresses import exclusive_bind
 from clipsync.network.channel import (HANDSHAKE_READ_TIMEOUT, READ_TIMEOUT, T_HELLO, SecureChannel,
                                       VersionMismatch)
-from clipsync.network.links import link_limit
+from clipsync.network.link import LinkConnection
 from clipsync.security.identity import identity, session_id, short_id
 from clipsync.service.link_loop import run_link
 from clipsync.sync.state import SyncState
@@ -36,15 +36,16 @@ def _client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
     # inside SecureChannel bounds the handshake as a whole, and this bounds each read within it.
     sock.settimeout(HANDSHAKE_READ_TIMEOUT)
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    ch = None
+    channel = ch = None
     try:
-        ch = SecureChannel(sock, identity(), cfg.max_frame, psks=lambda hs: state.keys.candidates(hs.remote_static))
+        channel = SecureChannel(sock, identity(), cfg.max_frame,
+                                psks=lambda hs: state.keys.candidates(hs.remote_static))
         try:
-            hello = ch.read_hello()
+            hello = channel.read_hello()
         except VersionMismatch:
             # Answered before the close, because a dialler that reads nothing takes this for another key,
             # while from our HELLO it learns the version and can say what is wrong.
-            ch.send_json(T_HELLO, state.hello())
+            channel.send_json(T_HELLO, state.hello())
             raise
         sock.settimeout(READ_TIMEOUT)          # it has spoken; the short leash was for silence
         role = hello.get('role')
@@ -55,10 +56,10 @@ def _client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
             # A data connection belongs to a link: its session has to be one we hold, held by the
             # same device, or a device admitted on one key could open streams in another's name.
             with state.links.lock:
-                link = state.links.by_peer.get(ch.session or '')
-            if link is None or link.remote_static != ch.remote_static:
+                link = state.links.by_peer.get(channel.session or '')
+            if link is None or link.remote_static != channel.remote_static:
                 raise ConnectionError('a data connection for no link of this device')
-            state.files.serving.serve_data(ch, str(hello.get('sha256', '')))
+            state.files.serving.serve_data(channel, str(hello.get('sha256', '')))
             return
         # Refuse to talk to ourselves. Both ends hold the same PSK, so the handshake succeeds and the
         # node would enrol itself as a peer, broadcasting to itself and comparing versions against
@@ -68,22 +69,21 @@ def _client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
         # knows for certain. It is easy to arrange by accident, such as the same config copied onto a
         # second PC, a LAN address typed on the machine that owns it, or a name that resolves home,
         # and a device browsing the LAN it advertises on finds itself every single time.
-        if ch.session and ch.session == session_id():
+        if channel.session and channel.session == session_id():
             # Answer the handshake anyway, then close. The dialler is this same process, and the
             # only way it can discover that is to read back a session it recognises. Closing without
             # replying left it blocked in its own read until the timeout, where an EOF is
             # indistinguishable from a peer that crashed, so it redialled itself forever on the
             # back-off ladder and reported the LAN as failing.
             try:
-                ch.send_json(T_HELLO, state.hello())
+                channel.send_json(T_HELLO, state.hello())
             except Exception:
                 pass                           # it is closing regardless
             raise ConnectionError('that is this device')
-        state.keys.note_link(ch)
-        ch.lan = bool(hello.get('lan', False))
         # The accepter answers with its own declaration, so both ends know who they are talking to.
-        ch.send_json(T_HELLO, state.hello())
-        ch.limit = link_limit(cfg, ch)
+        channel.send_json(T_HELLO, state.hello())
+        ch = LinkConnection(channel, hello, bool(hello.get('lan', False)), cfg)
+        state.keys.note_link(ch)
         refusal = state.links.register(ch)
         if refusal is not None:
             # Announced, not just dropped: the peer dialled us, and a silent close is the thing its
@@ -96,7 +96,7 @@ def _client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
                  ch.limit // (1024 * 1024), state.links.online())
         run_link(ch, hello, state)
     except Exception as e:
-        log.info('client %s (%s) dropped: %s', addr[0], ch.name if ch else '?', e)
+        log.info('client %s (%s) dropped: %s', addr[0], channel.name if channel else '?', e)
     finally:
         if ch:
             state.link_gone(ch)

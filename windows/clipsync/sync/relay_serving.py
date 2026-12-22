@@ -9,7 +9,8 @@ from clipsync.clipboard.clip import Item
 from clipsync.config.settings import Cfg
 from clipsync.files.offer import Offer
 from clipsync.files.transfer import FAILED, same_peer
-from clipsync.network.channel import T_OFFER, T_RELAY_NO, T_RELAY_OK, SecureChannel
+from clipsync.network.channel import T_OFFER, T_RELAY_NO, T_RELAY_OK
+from clipsync.network.link import LinkConnection
 from clipsync.network.links import Links
 from clipsync.security.identity import session_id
 from clipsync.sync.relay_waits import RelayWaits
@@ -35,14 +36,14 @@ class RelayServing:
     def __init__(self, cfg: Cfg, links: Links, relay_waits: RelayWaits, files):
         self.cfg, self.links, self.relay_waits, self.files = cfg, links, relay_waits, files
         self.lock = links.lock
-        self.accepted = {}     # maps a sha to the set of SecureChannel waiters we accepted
+        self.accepted = {}     # maps a sha to the set of LinkConnection waiters we accepted
         self.waived = set()    # shas we relay with the limits lifted, which our offers pass on
 
     def relaying(self, sha: str) -> bool:
         """Is some peer waiting for us to pass this file on?"""
         return sha in self.accepted
 
-    def _refusal(self, sha: str, msg: dict, waived: bool, origin: SecureChannel) -> _Refusal | None:
+    def _refusal(self, sha: str, msg: dict, waived: bool, origin: LinkConnection) -> _Refusal | None:
         """Why this RELAY_ASK of `origin` is declined, or None to accept it."""
         # Relay opt-out, second layer. The first is the `persistent: false` this node declares in
         # HELLO, which takes it out of everyone's election before they ask; this catches the peers
@@ -73,7 +74,7 @@ class RelayServing:
             return _Refusal('busy', 'busy')
         return None
 
-    def on_ask(self, msg: dict, origin: SecureChannel):
+    def on_ask(self, msg: dict, origin: LinkConnection):
         """A peer asks us to relay a file.  Accept unless there is a reason to decline."""
         sha = str(msg.get('sha256', ''))
         waived = bool(msg.get('limit_waived', False))
@@ -99,7 +100,7 @@ class RelayServing:
         if f is not None and f.partial.have:
             self.early_offer_to_waiters(sha, f, [origin])
 
-    def drop_waiter(self, sha: str, ch: SecureChannel):
+    def drop_waiter(self, sha: str, ch: LinkConnection):
         """The peer behind `ch` has stopped fetching this file from us."""
         with self.lock:
             waiters = self.accepted.get(sha)
@@ -109,7 +110,7 @@ class RelayServing:
                     del self.accepted[sha]
                     self.waived.discard(sha)
 
-    def drop_link(self, ch: SecureChannel):
+    def drop_link(self, ch: LinkConnection):
         """Remove a link that is gone from every set of waiters, and a set it leaves empty with it: a
         sha in `accepted` is what sends a pull down the streaming path."""
         with self.lock:

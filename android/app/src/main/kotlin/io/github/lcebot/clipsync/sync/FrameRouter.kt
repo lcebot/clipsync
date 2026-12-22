@@ -2,11 +2,11 @@ package io.github.lcebot.clipsync.sync
 
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
-import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.Frames
 import io.github.lcebot.clipsync.network.KeyRotation
 import io.github.lcebot.clipsync.network.Link
 import io.github.lcebot.clipsync.network.PeerRegistry
+import io.github.lcebot.clipsync.network.SecureChannel
 
 /**
  * One place for every frame type on a control connection, and the only one that knows them all.
@@ -29,7 +29,7 @@ internal class FrameRouter(
     private val rosterChanged: () -> Unit,
 ) {
     /** Act on one frame. On the thread that reads `l`, so a frame is dealt with before the next is read. */
-    fun handle(l: Link, f: Connection.Frame) {
+    fun handle(l: Link, f: SecureChannel.Frame) {
         val c = l.connection()
         when (f.type) {
             Wire.T_CLIP -> clip.onRemoteClip(l, Frames.json(f))

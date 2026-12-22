@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * A connected socket to a peer: which addresses to try, in which order, on which network, and for how
- * long. What is said over it is [Connection]'s.
+ * long. What is said over it is [SecureChannel]'s.
  */
 internal object Dialing {
     private const val CONNECT_TIMEOUT_MS = 10_000
@@ -38,7 +38,7 @@ internal object Dialing {
     }
 
     /** The port the peer at the other end of `control` listens on, over the network that link rides. */
-    fun toPort(control: Connection): Socket {
+    fun toPort(control: LinkConnection): Socket {
         // The peer's LISTENING port, not the port of the control socket. On a connection we opened
         // they are the same number; on one we accepted, the control socket's is the ephemeral source
         // port of the peer's dial and connecting to it reaches nothing at all.
@@ -47,7 +47,7 @@ internal object Dialing {
     }
 
     /**
-     * The joiner's connect, apart from the handshake of [Connection.pairTo]: only this half may be retried on
+     * The joiner's connect, apart from the handshake of [Connections.pairTo]: only this half may be retried on
      * another address, because a handshake that fails has spent one of the provider's tries.
      * Bound to the network the browse ran on, like every other connect here: the address came
      * from a LAN advertisement, and a phone whose default route is cellular would otherwise send
@@ -129,7 +129,7 @@ internal object Dialing {
 
     /**
      * @param net the network to pin this socket to, or null to use the default route. Binding must
-     *            happen before the connect, which is why it is here and not left to [Connection].
+     *            happen before the connect, which is why it is here and not left to [SecureChannel].
      */
     private fun connectTo(addr: InetSocketAddress, timeoutMs: Int, net: Network?): Socket {
         val s = Socket()

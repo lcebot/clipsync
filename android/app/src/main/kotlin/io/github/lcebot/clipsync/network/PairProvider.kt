@@ -240,15 +240,16 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
     }
 
     private fun serve(s: Socket): Outcome {
-        var c: Connection? = null
+        var c: SecureChannel? = null
         var key: ByteArray? = null
         try {
             // One scrypt per caller, after its first handshake message and from the ephemeral key in
             // it, which is what keeps a fake provider from precomputing anything (see Pairing). The
             // cost to this device is bounded by the callers being served one at a time.
-            c = Connection.pairAccept(ctx, s) { e -> Pairing.channelKey(code, salt, e).also { key = it } }
-            val hello = c.readHello()
-            if (Hello.ROLE_PAIR != hello.role) throw IllegalStateException("not a pairing client")
+            c = Connections.pairAccept(ctx, s) { e -> Pairing.channelKey(code, salt, e).also { key = it } }
+            val who = c.readHello()
+            val caller = who.info
+            if (Hello.ROLE_PAIR != who.hello.role) throw IllegalStateException("not a pairing client")
             // readHello raises the timeout to the session one, ninety seconds, which is right for a
             // peer that will be quiet between heartbeats and wrong for this, where callers are served
             // one at a time and a silent one is standing in front of the person actually pairing.
@@ -263,14 +264,14 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
             // The socket read timeout is untouched on purpose: it is a per-read timeout, and no read
             // is in flight while we are asking. The listener's own timeout bounds the question, and
             // the check below makes the window's deadline and close() bound the answer.
-            if (!listener.onAskUser(c.peerInfo.label, c.peerInfo.type)) {
-                Logger.i("pairing: the user declined " + c.peerInfo.label + " (" + c.peerInfo.type + ")")
+            if (!listener.onAskUser(caller.label, caller.type)) {
+                Logger.i("pairing: the user declined " + caller.label + " (" + caller.type + ")")
                 return Outcome.DECLINED
             }
             // The Answer row: a yes counts only while the window is still open, so the window's
             // deadline and close() are checked again after the person answered.
             if (closed || System.currentTimeMillis() >= closesAt) {
-                Logger.i("pairing: the window closed before the answer for " + c.peerInfo.label)
+                Logger.i("pairing: the window closed before the answer for " + caller.label)
                 return Outcome.DECLINED
             }
 
@@ -282,11 +283,11 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
                     .put("name", Node.name())
                     .put("type", Node.type(ctx)),
             )
-            Logger.i("pairing: key given to " + c.peerInfo.label + " (" + c.peerInfo.type + "), device " +
+            Logger.i("pairing: key given to " + caller.label + " (" + caller.type + "), device " +
                 Node.shortId(c.peerDevice))
-            listener.onPaired(c.peerInfo.label, c.peerInfo.type)
+            listener.onPaired(caller.label, caller.type)
             return Outcome.PAIRED
-        } catch (ignored: Connection.Unauthenticated) {
+        } catch (ignored: SecureChannel.Unauthenticated) {
             Logger.i("pairing: wrong code (" + (failures + 1) + " of " + Pairing.MAX_TRIES + ")")
             return Outcome.WRONG_CODE
         } catch (e: Exception) {

@@ -9,7 +9,8 @@ from clipsync.files.cache import FileCache
 from clipsync.files.offer import Offer
 from clipsync.files.serving import Serving
 from clipsync.files.transfer import ABORTED, FAILED, Transfers, same_peer
-from clipsync.network.channel import T_ABORT, T_HAVE, T_SKIP, SecureChannel
+from clipsync.network.channel import T_ABORT, T_HAVE, T_SKIP
+from clipsync.network.link import LinkConnection
 from clipsync.network.key_rotation import KeyRotation
 from clipsync.network.links import Links
 from clipsync.security.identity import session_id, short_id
@@ -43,7 +44,7 @@ class FileExchange:
         self.serving = Serving(cache, self.transfers, self.relay_serving)
 
     # -- how a fetch ended --
-    def fetch_ended(self, sha: str, how: str, source: SecureChannel):
+    def fetch_ended(self, sha: str, how: str, source: LinkConnection):
         """Our own fetch of `sha` from `source` ended without the file. When `source` is a relay this
         device waits on, the wait goes on without it."""
         self.relay_serving.tell_waiters(sha, how)
@@ -94,7 +95,7 @@ class FileExchange:
         if self.transfers.fetching(sha) is None:
             self.relay_serving.tell_waiters(sha, how)
 
-    def on_abort(self, sha: str, reason: str, ch: 'SecureChannel'):
+    def on_abort(self, sha: str, reason: str, ch: 'LinkConnection'):
         """
         An ABORT speaks for the transfers between `ch` and this device, and for nothing else. What
         we send that peer stops. A waiter that stopped pulling leaves the waiter list while our own
@@ -143,7 +144,7 @@ class FileExchange:
                 relay = self.links.by_peer.get(self.relay_waits.current_for(rw))
                 self.abort(rw.sha, 'superseded by a newer clip on the PC', notify=[relay] if relay else ())
 
-    def link_gone(self, ch: SecureChannel, held: bool):
+    def link_gone(self, ch: LinkConnection, held: bool):
         """`ch` is no longer registered; `held` says whether it was the link of its peer."""
         self.relay_waits.link_gone(ch, held)
         self.transfers.link_gone(ch, held, self.relay_waits.waiting)
@@ -157,7 +158,7 @@ class FileExchange:
             return keep | self.groups.paths_locked()
 
     # -- a peer offers a file --
-    def on_offer(self, msg: dict, origin: SecureChannel):
+    def on_offer(self, msg: dict, origin: LinkConnection):
         try:
             offer = Offer.read(msg, origin)
         except ValueError as e:
@@ -238,7 +239,7 @@ class FileExchange:
             return
         self.fetch(offer, origin, offer.size, offer.limit_waived)
 
-    def fetch(self, offer: Offer, origin: SecureChannel, size: int, waived: bool):
+    def fetch(self, offer: Offer, origin: LinkConnection, size: int, waived: bool):
         """
         Get one offered file: from the origin, or through the relay the election names. `size` is
         what the limits are checked against, the group's total for a file of a group.
@@ -261,7 +262,7 @@ class FileExchange:
         else:
             self.skip_over_limit(origin, offer, size)
 
-    def want(self, offer: Offer, origin: SecureChannel):
+    def want(self, offer: Offer, origin: LinkConnection):
         """Fetch a file from this one peer."""
         # A new offer from this device supersedes what it was still to send us, but its links also
         # carry files it relays, so the later offer need not be the newer clip.
@@ -270,20 +271,20 @@ class FileExchange:
                 self.abort(f.sha, f'{origin.name} offered something newer', notify=[origin])
         self.transfers.want(offer, origin)
 
-    def skip_over_limit(self, origin: SecureChannel, offer: Offer, size: int):
+    def skip_over_limit(self, origin: LinkConnection, offer: Offer, size: int):
         link = 'lan' if origin.lan else 'internet'
         origin.send_json(T_SKIP, {'sha256': offer.sha, 'reason': f'{size} bytes > {origin.limit} ({link} link)'})
         log.info('offer from %s: %s (%d bytes) skipped, over the %s limit and no relay can take it',
                  origin.name, offer.name, size, link)
         self.relay_serving.tell_waiters(offer.sha, FAILED)
 
-    def _adopt_file(self, path: str, offer: Offer, origin: SecureChannel):
+    def _adopt_file(self, path: str, offer: Offer, origin: LinkConnection):
         item = Item.from_path(path, offer.mime, offer.sha)
         item.limit_waived = offer.limit_waived
         self._show(Clip(item, offer.ts, offer.author), origin, forwarded=offer.forwarded, to=offer.to, seq=offer.seq)
 
     # -- a peer offers a group of files --
-    def _on_group_offer(self, offer: Offer, origin: SecureChannel):
+    def _on_group_offer(self, offer: Offer, origin: LinkConnection):
         """
         One member of a group. The group is decided on as a whole: its total against this link's
         limit, unless its originator lifted the limit; its identity against the clip this node
@@ -335,7 +336,7 @@ class FileExchange:
         self._show(Clip(item, g.offer.ts, g.offer.author), g.origin, forwarded=g.offer.forwarded,
                    to=g.offer.to, seq=g.offer.seq)
 
-    def _show(self, clip: Clip, origin: SecureChannel, *, forwarded: bool, to, seq: int):
+    def _show(self, clip: Clip, origin: LinkConnection, *, forwarded: bool, to, seq: int):
         """A clip of files is here in full. Once it is the current one, the folder may have files over
         its limits that were kept for the clip before."""
         if self.current.adopt(clip, origin, forwarded=forwarded, to=to, seq=seq):

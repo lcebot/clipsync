@@ -9,7 +9,8 @@ from clipsync.config import paths
 from clipsync.config.checks import check_psk
 from clipsync.config.schedule import EXTEND_MS, Schedule, random_psk_hex, short_key
 from clipsync.config.settings import Cfg, KeyReplaced, save_schedule
-from clipsync.network.channel import T_KEYS, SecureChannel
+from clipsync.network.channel import T_KEYS
+from clipsync.network.link import LinkConnection
 from clipsync.network.links import Links
 from clipsync.security.identity import device, short_id
 from clipsync.security.trust import TrustList
@@ -70,7 +71,7 @@ class KeyRotation:
         self.trust.prune(sched)
         return True
 
-    def note_link(self, ch: SecureChannel):
+    def note_link(self, ch: LinkConnection):
         """A control link's HELLO is in, its `device` matching its handshake: put it on the trust
         list of the key that handshake used, on whichever end dialled."""
         if ch.device == device():
@@ -90,7 +91,7 @@ class KeyRotation:
         successor for anyone, an old key only for a device on its trust list."""
         return self.trust.candidates(self.schedule, remote_static)
 
-    def send(self, ch: SecureChannel):
+    def send(self, ch: LinkConnection):
         """Send this device's key schedule to a peer."""
         s = self.schedule
         if not s.psk:
@@ -122,7 +123,7 @@ class KeyRotation:
         for c in targets:
             self.send(c)
 
-    def on_keys(self, ch: SecureChannel, msg: dict):
+    def on_keys(self, ch: LinkConnection, msg: dict):
         """A peer reported its key schedule. Reconcile, persist if changed, and reply with ours."""
         their_psk = str(msg.get('psk', '')).strip().lower()
         their_next = str(msg.get('next', '')).strip().lower()

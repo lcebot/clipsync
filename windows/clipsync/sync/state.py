@@ -8,7 +8,8 @@ from clipsync.clipboard.clip import Clip, Item
 from clipsync.clipboard.local import LocalClipboard
 from clipsync.config.settings import Cfg
 from clipsync.files.cache import FileCache
-from clipsync.network.channel import PROTOCOL_VERSION, SecureChannel
+from clipsync.network.channel import PROTOCOL_VERSION
+from clipsync.network.link import LinkConnection
 from clipsync.network.key_rotation import KeyRotation
 from clipsync.network.links import Links
 from clipsync.security.identity import declaration, session_id
@@ -48,7 +49,7 @@ class SyncState:
                 **declaration(self.cfg), **more}
 
 
-    def link_gone(self, ch: SecureChannel):
+    def link_gone(self, ch: LinkConnection):
         """The thread of a link has ended, whether or not it still was the link of its peer."""
         held = self.links.unregister(ch)
         if held:

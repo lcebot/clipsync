@@ -16,10 +16,10 @@ The subpackages, each of which imports only from those above it:
   ui         the settings window, a process of its own, which starts in ui.window
 
 Inbound and outbound connections are the same thing once the handshake is over: the same
-SecureChannel, the same registry in clipsync.network.links, the same broadcast.  Only the handshake
+LinkConnection, the same registry in clipsync.network.links, the same broadcast.  Only the handshake
 role differs, by which end opened the socket.
 
-Protocol (must match the Android side, see Wire.kt / Connection.kt):
+Protocol (must match the Android side, see Wire.kt / SecureChannel.kt):
   handshake : Noise_XXpsk3_25519_ChaChaPoly_SHA256 (clipsync.security.noise), the dialler as initiator,
               prologue "clipsync link" ("clipsync pair" for pairing); each message is u32 BE len ||
               message, with empty payloads, so 48, 112 and 64 bytes
@@ -41,7 +41,7 @@ Text goes as CLIP (JSON, <= max_bytes; sha256 is always over the LF-normalised t
 platforms agree about a clip that came from a CRLF clipboard).  Files: an OFFER is answered with
 HAVE, SKIP, or WANT {ranges of missing chunks}; the bytes then move over up to N parallel data
 connections that *one* of the two ends opens (HELLO role=data), whichever
-SecureChannel.drives_transfer() names, which is the dialler when both ends can open them.  The opener
+LinkConnection.drives_transfer() names, which is the dialler when both ends can open them.  The opener
 pushes CHUNKs when it holds the file and sends PULL {ranges} when it wants them.  Chunks are written
 in place into a pre-sized partial file with a persisted chunk map, so a lost connection, a restart or
 an ABORT (a newer clip superseded the transfer) leaves a resumable partial and the next OFFER/WANT

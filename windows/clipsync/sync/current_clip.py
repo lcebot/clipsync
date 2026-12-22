@@ -10,7 +10,8 @@ from clipsync.clipboard.clip import Clip, Item
 from clipsync.clipboard.local import LocalClipboard
 from clipsync.config.settings import frame_limit
 from clipsync.files.offer import Offer, local_ts
-from clipsync.network.channel import FRAME_OVERHEAD, T_CLIP, T_OFFER, SecureChannel
+from clipsync.network.channel import FRAME_OVERHEAD, T_CLIP, T_OFFER
+from clipsync.network.link import LinkConnection
 from clipsync.network.links import Links
 from clipsync.security.identity import session_id
 
@@ -93,7 +94,7 @@ class CurrentClip:
                 log.info('offered %s to %s%s', item if item.kind == 'files' else item.name, c.name,
                          ' (forwarded)' if forwarded else '')
 
-    def catch_up(self, ch: SecureChannel, peer_clip_ts: int, peer_clip_sha: str):
+    def catch_up(self, ch: LinkConnection, peer_clip_ts: int, peer_clip_sha: str):
         """Send our clip if it is newer than the peer's.
 
         There is no hub: each side states its `(version, sha256)` in HELLO and the one holding the
@@ -166,7 +167,7 @@ class CurrentClip:
         return (item.sensitive and not held.sensitive
                 or [f.path for f in item.files()] != [f.path for f in held.files()])
 
-    def adopt(self, clip: Clip, origin: SecureChannel, *, forwarded: bool, to, seq: int = 0) -> bool:
+    def adopt(self, clip: Clip, origin: LinkConnection, *, forwarded: bool, to, seq: int = 0) -> bool:
         """Apply a received clip whose content is here in full, and forward it, if it is newer than
         the current one.
 
@@ -201,7 +202,7 @@ class CurrentClip:
             self.announce(clip, targets, forwarded=True, to=covered, seq=seq)
         return True
 
-    def on_remote_text(self, item: Item, origin: SecureChannel, msg: dict):
+    def on_remote_text(self, item: Item, origin: LinkConnection, msg: dict):
         if not self.seen(msg['ts'], msg['from'], item.sha256):
             self.adopt(Clip(item, local_ts(msg['ts'], origin), msg['from']), origin,
                        forwarded=bool(msg.get('forwarded')), to=msg['to'])

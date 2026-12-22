@@ -10,11 +10,12 @@ import io.github.lcebot.clipsync.files.Partial
 import io.github.lcebot.clipsync.files.PeerRoute
 import io.github.lcebot.clipsync.files.Ranges
 import io.github.lcebot.clipsync.files.Transfer
-import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Frames
 import io.github.lcebot.clipsync.network.Link
-
+import io.github.lcebot.clipsync.network.LinkConnection
+import io.github.lcebot.clipsync.network.PeerInfo
+import io.github.lcebot.clipsync.network.SecureChannel
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
@@ -91,7 +92,7 @@ internal class Fetch(val partial: Partial, offer: Offer, origin: Link, private v
      * A connection that opens to push and dies *before* that disk read is not in here
      * either, and nothing would ever have noticed it: that is what [Fetches.streamGone] is for.
      */
-    val streams: MutableSet<Connection> = HashSet()
+    val streams: MutableSet<SecureChannel> = HashSet()
 
     /** The pulls of ours not wound down yet. At most one of them is not aborted. */
     val transfers: MutableSet<Transfer> = LinkedHashSet()
@@ -292,7 +293,7 @@ internal class Fetches internal constructor(
         }
         Logger.i("offer: " + p.name + " (" + p.size + " bytes), want " +
                 (if (p.haveCount() == 0) "all" else (p.n - p.haveCount()).toString() + "/" + p.n + " chunks (resume)"))
-        // Only one end opens the data connections (Connection.drivesTransfer). When it is not this
+        // Only one end opens the data connections (LinkConnection.drivesTransfer). When it is not this
         // one, the WANT above is not quite the whole of our part: the peer pushes the chunks over
         // connections it opens and Serving receives them, and if those end with the
         // file still incomplete, the debounced re-ask asks for the rest.
@@ -393,7 +394,7 @@ internal class Fetches internal constructor(
      *
      * @throws IOException when the file is not being fetched, or this device has called it off
      */
-    internal fun join(sha: String, c: Connection): Fetch {
+    internal fun join(sha: String, c: SecureChannel): Fetch {
         synchronized(this) {
             val f = fetches[sha]
             if (f == null || f.finishing) throw IOException("no transfer in progress for " + Frames.shortSha(sha))
@@ -419,7 +420,7 @@ internal class Fetches internal constructor(
     }
 
     /** A stream that pushed chunks of `f` ended, cleanly or not. */
-    internal fun leave(f: Fetch, c: Connection) {
+    internal fun leave(f: Fetch, c: SecureChannel) {
         synchronized(this) { f.streams.remove(c) }
         wound(f)
     }
@@ -444,12 +445,12 @@ internal class Fetches internal constructor(
      * resolves it by re-asking: a stray WANT to a peer that is already pushing costs one log line,
      * while not asking costs the transfer.
      */
-    internal fun streamGone(sha: String, c: Connection) {
+    internal fun streamGone(sha: String, from: PeerInfo) {
         val f = synchronized(this) {
             fetches[sha]?.takeIf { !it.running() && !it.finishing && it.calledOff == null }
         }
         if (f == null || f.partial.complete()) return
-        Logger.i(c.peerInfo.label + " opened a data connection for " + Frames.shortSha(sha) +
+        Logger.i(from.label + " opened a data connection for " + Frames.shortSha(sha) +
                 " and closed it before the first chunk; re-asking")
         f.partial.keep()
         scheduleReask(f)
@@ -648,7 +649,7 @@ internal class Fetches internal constructor(
      * One peer stopped passing `sha` on to us, which says nothing about whether the file still exists:
      * only the pull over its link stops, and the fetch goes on where it can.
      */
-    internal fun stopOver(sha: String, c: Connection) {
+    internal fun stopOver(sha: String, c: LinkConnection) {
         val cut = synchronized(this) {
             fetches[sha]?.transfers.orEmpty().filter { !it.isAborted() && it.route().carriedBy(c) }
         }
@@ -669,7 +670,7 @@ internal class Fetches internal constructor(
      */
     private fun callOff(f: Fetch, how: Fetch.End): Boolean {
         val pulls = ArrayList<Transfer>()
-        val pushes = ArrayList<Connection>()
+        val pushes = ArrayList<SecureChannel>()
         val asked = synchronized(this) {
             if (f.finishing || fetches[f.sha] !== f) return false
             f.callOff(how)

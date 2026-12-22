@@ -163,7 +163,7 @@ def declaration(cfg) -> dict:
     two nodes must open them: both opening means the file is transferred twice, while neither opening
     means it is not transferred at all.  This PC opens them as well as accepting them, so it says
     true, and the rule is the symmetric one: **the node that dialled opens them**, which both ends
-    work out from the same two facts (see SecureChannel.drives_transfer).  Getting this field wrong
+    work out from the same two facts (see LinkConnection.drives_transfer).  Getting this field wrong
     between two PCs, with both saying false, is not merely inefficient: neither end would open
     anything, so every WANT would go unanswered and the transfer would simply hang.
 

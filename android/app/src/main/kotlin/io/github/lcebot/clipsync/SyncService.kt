@@ -28,12 +28,12 @@ import io.github.lcebot.clipsync.files.CopyProgress
 import io.github.lcebot.clipsync.files.FileCache
 import io.github.lcebot.clipsync.files.FileTimer
 import io.github.lcebot.clipsync.network.ActivityClock
-import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.DeviceState
-import io.github.lcebot.clipsync.network.Hello
+import io.github.lcebot.clipsync.network.Introduction
 import io.github.lcebot.clipsync.network.KeyRotation
 import io.github.lcebot.clipsync.network.Link
 import io.github.lcebot.clipsync.network.PeerRegistry
+import io.github.lcebot.clipsync.network.SecureChannel
 import io.github.lcebot.clipsync.security.Node
 import io.github.lcebot.clipsync.security.TrustList
 import io.github.lcebot.clipsync.service.Discovery
@@ -47,7 +47,6 @@ import io.github.lcebot.clipsync.service.StatusPublisher
 import io.github.lcebot.clipsync.sync.ClipboardBridge
 import io.github.lcebot.clipsync.sync.FileExchange
 import io.github.lcebot.clipsync.sync.FrameRouter
-
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -461,7 +460,7 @@ class SyncService : Service() {
             // Only the links that were on it. With several links, "the network went" and "this
             // connection is dead" are different statements, and a link riding a network that is
             // still up has no reason to be torn down. Sockets are bound to the network they were
-            // dialled on (Connection.network), which is what makes the question answerable at all.
+            // dialled on (LinkConnection.network), which is what makes the question answerable at all.
             //
             // Forget first, so that a link still being opened there is not kept once it is up. Publish
             // last: "no network" beside a peer list that is about to be emptied lists dead peers as live
@@ -618,7 +617,7 @@ class SyncService : Service() {
 
     /** What a [Link] may ask of the service: state that belongs to the device, not to a peer. */
     private val linkOwner: Link.Owner = object : Link.Owner {
-        override fun onFrame(link: Link, frame: Connection.Frame) {
+        override fun onFrame(link: Link, frame: SecureChannel.Frame) {
             frames.handle(link, frame)
         }
 
@@ -676,18 +675,18 @@ class SyncService : Service() {
     }
 
     private val serverHandler: Server.Handler = object : Server.Handler {
-        override fun onControl(c: Connection, hello: Hello, era: Int) { serveInbound(c, hello, era) }
+        override fun onControl(c: SecureChannel, who: Introduction, era: Int) { serveInbound(c, who, era) }
 
-        override fun onData(c: Connection, hello: Hello) {
+        override fun onData(c: SecureChannel, who: Introduction) {
             // A data connection rides on a live link: the session it names has to be one, and the
             // identity it proved has to be that link's. Server closes it on return.
-            val l = peers.linkTo(hello.session)
+            val l = peers.linkTo(who.info.session)
             if (l == null || !l.isOpen() || !l.connection().remoteStatic.contentEquals(c.remoteStatic)) {
                 Logger.i("data connection from " + c.peer + " names no live link of device " +
                         Node.shortId(c.peerDevice) + ", closed")
                 return
             }
-            files.serving.serve(c, hello)
+            files.serving.serve(c, who)
         }
 
         override fun era(): Int { return discovery.era }
@@ -768,8 +767,8 @@ class SyncService : Service() {
      * broadcast, which is the
      * property that makes a peer a peer regardless of who reached whom.
      */
-    private fun serveInbound(c: Connection, hello: Hello, era: Int) {
-        val l = Link.accepted(this, linkOwner, c, hello)
+    private fun serveInbound(c: SecureChannel, who: Introduction, era: Int) {
+        val l = Link.accepted(this, linkOwner, c, who)
         try {
             val winner = peers.register(l)
             if (winner != null) return      // a duplicate; register() has already said goodbye

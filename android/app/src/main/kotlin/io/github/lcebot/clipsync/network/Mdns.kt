@@ -53,7 +53,7 @@ object Mdns {
      * its protocol version here as `v`, and nobody reads it: neither end has any code that looks at a
      * peer's TXT record on `_clipsync._tcp`. Matching it would look like a version
      * filter without being one, and a real one is not worth having here, because the version gate
-     * belongs in the handshake (`Connection.readHello`) where both ends have said who they
+     * belongs in the handshake (`SecureChannel.readHello`) where both ends have said who they
      * are. A pre-dial filter would trade one avoided connection to a peer that cannot talk to us,
      * costing a single failed handshake nobody is watching, for the risk of silently skipping a
      * good peer whose advertisement was cached, truncated or merely missing.
