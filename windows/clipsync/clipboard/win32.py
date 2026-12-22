@@ -10,7 +10,7 @@ import re
 import struct
 import time
 
-from clipsync.clipboard.clip import Item
+from clipsync.clipboard.clip import Item, whole_characters
 from clipsync.clipboard.image import bmp_to_png, png_and_dib
 from clipsync.config.settings import Cfg
 from clipsync.files.cache import FileCache
@@ -236,7 +236,7 @@ def read(cfg: Cfg, cache: FileCache):
         files = []
         for path in data:
             if os.path.isfile(path):
-                files.append(Item.from_path(path, sha=cache.digest_of(path)))
+                files.append(Item.from_path(path, digest_of=cache.digest_of))
             else:
                 log.info('skip %s: not a file', path)
         if files:
@@ -254,10 +254,7 @@ def read(cfg: Cfg, cache: FileCache):
     # 2. text
     if fmt == _CF_UNICODETEXT:
         text, sensitive = data
-        # A program that cuts text by UTF-16 unit can leave half an emoji behind, which UTF-8 has no
-        # bytes for. The rest of the text still has to travel.
-        text = text.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace')
-        return Item('text', text=text.replace('\r\n', '\n'), sensitive=sensitive)
+        return Item('text', text=whole_characters(text).replace('\r\n', '\n'), sensitive=sensitive)
     # 3. an image (screenshot tool, browser "copy image", ...)
     if fmt == _CF_PNG:
         return _save_capture(cache, data, '.png', 'image/png')

@@ -18,6 +18,12 @@ def _group_id(shas) -> str:
     return hashlib.sha256('\n'.join(shas).encode('ascii')).hexdigest()
 
 
+def whole_characters(text: str) -> str:
+    """`text` with half a surrogate pair replaced. A program that cuts by UTF-16 unit leaves one behind, a
+    file name may hold one as well, and UTF-8 has no bytes for it, so nothing around it could travel."""
+    return text.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace')
+
+
 class Item:
     """
     One clipboard content.  kind 'text': text.  kind 'file': name, mime, size, sha256, path;
@@ -33,11 +39,12 @@ class Item:
     """
 
     def __init__(self, kind, text=None, name=None, mime=None, path=None, size=0, sha256=None,
-                 members=None, limit_waived=False, sensitive=False):
+                 members=None, limit_waived=False, sensitive=False, stamp=None):
         self.kind, self.text, self.name, self.mime, self.path, self.size = kind, text, name, mime, path, size
         self.members = members or []
         self.limit_waived = limit_waived
         self.sensitive = sensitive
+        self.stamp = stamp           # (size, mtime_ns) of a file as it was found, see FileCache.put
         self._sha = sha256
 
     @property
@@ -61,9 +68,15 @@ class Item:
         return self.members if self.kind == 'files' else [self] if self.kind == 'file' else []
 
     @staticmethod
-    def from_path(path: str, mime=None, sha=None):
-        return Item('file', name=os.path.basename(path), mime=mime or guess_mime(path), path=path,
-                    size=os.path.getsize(path), sha256=sha)
+    def from_path(path: str, mime=None, sha=None, digest_of=None):
+        """The file at `path`. Its digest is `sha`, or what `digest_of(path, stamp)` knows, or is computed when
+        it is first asked for."""
+        st = os.stat(path)
+        stamp = st.st_size, st.st_mtime_ns
+        if sha is None and digest_of is not None:
+            sha = digest_of(path, stamp)
+        return Item('file', name=whole_characters(os.path.basename(path)), mime=mime or guess_mime(path), path=path,
+                    size=st.st_size, sha256=sha, stamp=stamp)
 
     def __str__(self):
         # What the log shows, and so never a word of a text: it may be a password, marked or not.

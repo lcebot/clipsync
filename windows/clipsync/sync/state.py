@@ -93,6 +93,6 @@ class SyncState:
         for m in item.files():
             # "local": this is a file the user copied here, or a screenshot we just wrote. prune
             # must not delete it out from under a peer that is about to ask for it.
-            self.cache.put(m.sha256, m.path, origin='local')
+            self.cache.put(m.sha256, m.path, origin='local', stamp=m.stamp)
         log.info('sent local clip to remote (%s)', item)
         self.current.announce(clip, targets)

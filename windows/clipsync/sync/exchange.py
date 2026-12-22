@@ -42,6 +42,7 @@ class FileExchange:
         self.relay_serving = RelayServing(cfg, links, self.relay_waits, self)
         self.transfers = Transfers(cfg, cache, links, keys, self.relay_serving, self)
         self.serving = Serving(cache, self.transfers, self.relay_serving)
+        self._judged_group = None       # ((bundle, seq, author), whether it is on the clipboard), see _holds_group
 
     # -- how a fetch ended --
     def fetch_ended(self, sha: str, how: str, source: LinkConnection):
@@ -298,13 +299,13 @@ class FileExchange:
         """
         sha, total, waived = offer.sha, offer.total, offer.limit_waived
         link = 'lan' if origin.lan else 'internet'
-        held = self.current.clip
-        # Not when the user has edited one of its files: the clipboard then does not hold what is offered.
-        known = (held is not None and held.sha == offer.bundle
-                 and all(self.cache.get(m.sha256) is not None for m in held.content.files()))
+        known = self._holds_group(offer)
         if known:
             with self.lock:
-                self.current.judge_locked(offer.bundle, offer.ts, offer.author)
+                clip = self.current.clip
+                known = clip is not None and clip.sha == offer.bundle      # or it has been replaced since
+                if known:
+                    self.current.judge_locked(offer.bundle, offer.ts, offer.author)
         if known:
             origin.send_json(T_HAVE, {'sha256': sha})
             return
@@ -326,6 +327,28 @@ class FileExchange:
             self.groups.on_disk(g, offer.index, path)
             origin.send_json(T_HAVE, {'sha256': sha})
         self.groups.advance(g, again)
+
+    def _holds_group(self, offer: Offer) -> bool:
+        """
+        Is the group of this OFFER on the clipboard, with its files as they were? If the user has edited
+        one, the clipboard does not hold what is offered, also when the cache has another copy of that file.
+
+        One answer for every OFFER of an announcement, each of which names one file of the group: the
+        answer must not change half way, when a file that had to be fetched has come in, or the files named
+        after that would never be added to the group.
+        """
+        clip = self.current.clip
+        if clip is None or clip.sha != offer.bundle:
+            return False
+        announcement = offer.bundle, offer.seq, offer.author
+        judged = self._judged_group
+        if judged is None or judged[0] != announcement:
+            paths = {}                          # by digest, because a group may hold one content twice
+            for m in clip.content.files():
+                paths.setdefault(m.sha256, set()).add(m.path)
+            judged = announcement, all(self.cache.get(sha) in held for sha, held in paths.items())
+            self._judged_group = judged
+        return judged[1]
 
     def apply_group(self, g: GroupFetch):
         """Every member of a group is here: put them all on the clipboard, and forward the group

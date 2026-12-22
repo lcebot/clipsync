@@ -242,11 +242,16 @@ class FileCache:
         name = os.path.normcase(name)
         return any(os.path.normcase(os.path.basename(p)) == name and self._inside(p) for p in paths)
 
-    def put(self, sha: str, path: str, origin: str = 'local'):
-        """Record content we hold. `origin` says whether we received it, which is what prune asks."""
+    def put(self, sha: str, path: str, origin: str = 'local', stamp: tuple = None):
+        """Record content we hold. `origin` says whether we received it, which is what prune asks. `stamp` is
+        the (size, mtime_ns) the file had before it was digested: a file that was written to meanwhile is
+        not recorded, or the digest of its old content would pass for that of the new."""
         try:
             st = os.stat(path)
         except OSError:
+            return
+        if stamp is not None and stamp != (st.st_size, st.st_mtime_ns):
+            log.info('%s changed while it was being read, not kept', path)
             return
         inside = self._inside(path)
         with self.lock:
@@ -274,17 +279,13 @@ class FileCache:
             del self.by_sha[sha]
             return None
 
-    def digest_of(self, path: str):
-        """The digest of this file if it is known and the file is still what was digested, else None.
-        Copying a large file again is how a user resends it, and that should not read it all again."""
-        try:
-            st = os.stat(path)
-        except OSError:
-            return None
+    def digest_of(self, path: str, stamp: tuple):
+        """The digest of the file that has this (size, mtime_ns), if it is known, else None. Copying a large
+        file again is how a user resends it, and that should not read it all again."""
         name = os.path.normcase(path)
         with self.lock:
             for sha, (held, size, mtime) in self.by_sha.items():
-                if (size, mtime) == (st.st_size, st.st_mtime_ns) and os.path.normcase(held) == name:
+                if (size, mtime) == stamp and os.path.normcase(held) == name:
                     return sha
         return None
 

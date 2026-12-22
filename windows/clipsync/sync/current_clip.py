@@ -160,9 +160,9 @@ class CurrentClip:
 
     def _adds_locked(self, item: Item) -> bool:
         """Has this item, of the current clip's content, something that the clipboard lacks? A text may be
-        marked sensitive now, which the other nodes have to hear of as well. And files that had to be
-        fetched are here under other paths, because those the clipboard names have been changed or deleted
-        since."""
+        marked sensitive while the one held is not, which the other nodes have to hear of as well. And
+        files that had to be fetched are here under other paths, because those the clipboard names have been
+        changed or deleted since."""
         held = self.clip.content
         return (item.sensitive and not held.sensitive
                 or [f.path for f in item.files()] != [f.path for f in held.files()])

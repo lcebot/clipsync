@@ -21,6 +21,9 @@ PART_SUFFIX = '.clipsync-part'
 
 _DIGEST = re.compile('[0-9a-f]{64}')
 
+# What is trimmed from the ends of a name: every character up to the space, as Java's trim() does.
+_BLANK = ''.join(map(chr, range(33)))
+
 # The longest name a received file gets, in characters and in bytes of UTF-8, and the longest ending,
 # dot included, that counts as its extension.
 _MAX_NAME, _MAX_NAME_BYTES, _MAX_EXT = 150, 200, 16
@@ -39,19 +42,21 @@ def _safe_name(name: str) -> str:
     """A peer's file name reduced to something that can only land inside files_dir.
 
     `\\` is folded to `/` first because the name came from another platform, where it may not be a
-    separator at all; basename then drops every directory part. The character filter is the set
+    separator at all; what is before the last one is then dropped. The character filter is the set
     Windows refuses.
 
     A long name loses the end of its stem and keeps its extension, because that is what says which
     program opens the file. The cap in characters is well under MAX_PATH's share for a name, and the one
     in bytes leaves room for PART_SUFFIX and the like in the 255 bytes Android's filesystem allows.
 
-    `.` and `..` survive all of that: basename returns them unchanged, they contain no filtered
+    `.` and `..` survive all of that: neither has a directory part, they contain no filtered
     character and they are short, and joining `..` to files_dir writes to its *parent*. They are
     the one pair that has to be named. Android's safeName() applies the same rules to the same
     inputs; the two are meant to produce the same string for any name.
     """
-    name = os.path.basename(name.replace('\\', '/')).strip() or 'clip'
+    # By hand, because os.path.basename also drops what looks like a drive, and strip() also takes the
+    # spaces of other scripts, neither of which Android does.
+    name = name.replace('\\', '/').rpartition('/')[2].strip(_BLANK) or 'clip'
     if name in ('.', '..'):
         name = 'clip'
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', name)

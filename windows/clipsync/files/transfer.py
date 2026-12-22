@@ -206,7 +206,7 @@ class Transfers:
             with self.lock:
                 idle = not f.running               # or else its last connection finishes it
             if idle:
-                threading.Thread(target=self._finish_and_answer, args=(f, origin), daemon=True,
+                threading.Thread(target=self._finish_and_answer, args=(f,), daemon=True,
                                  name='clipsync-verify').start()
             return
 
@@ -224,14 +224,15 @@ class Transfers:
                 f.pulls += 1
             self._start_pull(f)
 
-    def _finish_and_answer(self, f: Fetch, origin: LinkConnection):
+    def _finish_and_answer(self, f: Fetch):
         """Verify a file an earlier transfer left complete, and answer the OFFER for it. On a thread of
         its own, because that reads the whole file and the link's has other frames to read, the PONG
         that keeps the link among them."""
         here = self._finish(f)
         if here is not None:
-            origin.send_json(*(T_HAVE, {'sha256': f.sha}) if here
-                             else (T_SKIP, {'sha256': f.sha, 'reason': 'what was here of it did not verify'}))
+            # To the link it is wanted over by now, because the peer may have connected again meanwhile.
+            f.origin.send_json(*(T_HAVE, {'sha256': f.sha}) if here
+                               else (T_SKIP, {'sha256': f.sha, 'reason': 'what was here of it did not verify'}))
 
     def _open(self, offer: Offer, origin: LinkConnection) -> Fetch:
         """The fetch for this WANT, in the table: the one in place when it can go on, or a new one."""
