@@ -616,8 +616,13 @@ class Provider:
             pass
 
     def close(self):
-        """Give up on the window early: the user closed the dialog, or pressed Cancel."""
+        """Give up on the window early: the user closed the dialog, or pressed Cancel.
+
+        Returns at once and lets nobody in from here on. Taking the advertisement back takes about a third
+        of a second, which the caller, tk's thread, must not wait for. Not on a daemon thread, because the
+        settings window may be closed right after, and a program that ends would leave the advertisement
+        up."""
         if self._closed:
             return
         self._closed = True
-        self._shut()
+        threading.Thread(target=self._shut, name='clipsync-pair-close').start()

@@ -97,6 +97,23 @@ class SettingsWindow:
 
         canvas.bind_all('<MouseWheel>', wheel)
 
+        def follow(e):
+            # The control Tab has moved to can be outside of what the canvas shows. As much again is kept
+            # clear around it, for the label above it or the message below. A click needs none of this,
+            # and moving the page under it would make it miss.
+            if not str(e.widget).startswith(f'{body}.'):
+                return
+            height = e.widget.winfo_height()
+            top = e.widget.winfo_rooty() - body.winfo_rooty() - height
+            bottom = top + 3 * height
+            shown = canvas.canvasy(0)
+            if top < shown:
+                canvas.yview_moveto(top / body.winfo_height())
+            elif bottom > shown + canvas.winfo_height():
+                canvas.yview_moveto((bottom - canvas.winfo_height()) / body.winfo_height())
+
+        canvas.bind_all('<<TraverseIn>>', follow)
+
         # The bar shows the outcome of the last action until something changes, and from then on
         # what Android's bar shows: that there are unapplied changes, with Revert and Apply beside
         # it. Its widgets exist before the form, because the lists fire on_change as soon as they

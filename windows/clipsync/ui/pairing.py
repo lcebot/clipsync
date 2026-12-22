@@ -25,6 +25,275 @@ def _post(win, fn) -> bool:
         return False
 
 
+class _JoinDialog:
+    """
+    Which device, when more than one offers, and the code it shows, in one window as on Android.
+    One of another version is listed with the reason under it, and cannot be picked; with no other to
+    pick, the list is all there is.  `check(addresses, salt, code)` tries the code and returns what the
+    device answers, or raises.
+
+    The window stays while the code is checked, and after a failure, because the other device goes
+    on waiting: one wrong digit is then put right here, without looking for the devices again.
+    Cancelling during a check leaves it to end by itself, and nobody takes its answer.
+
+    The count of digits has to be exact before anything is sent: the code is the whole
+    authentication, and a field that accepted one digit short would spend one of the provider's
+    five attempts on a typo this can catch. The other device shows the code grouped, as
+    "123 456 789", so every space is taken back out before counting; nothing downstream ever sees
+    the grouping, because a key derived from the spaced string would fail as a wrong code.
+    """
+
+    def __init__(self, root, found, digits, check):
+        self.root, self.found, self.digits, self.check = root, found, digits, check
+        self.result = None              # (name, answer), once an answer holds a usable key
+        self.checking = False
+        # The rows of `found` that can be picked, by their id in the list, and the one that is.
+        self.usable = [str(i) for i, f in enumerate(found) if not f.other_version]
+        self.picked = self.usable[0] if self.usable else None
+
+        self.win = win = open_dialog(root, t('pair_join_title'))
+        listed = len(found) > 1 or not self.usable
+        self.box = self._device_list() if listed else None
+        row = 2 if listed else 0
+        self.prompt = ttk.Label(win, wraplength=text_width(win))
+        self.prompt.grid(row=row, column=0, sticky='w', padx=PAD * 2, pady=(PAD * 2, 0))
+        self.code = tk.StringVar()
+        self.entry = ttk.Entry(win, textvariable=self.code, font=('Consolas', 16), width=digits + 6)
+        self.entry.grid(row=row + 1, column=0, sticky='w', padx=PAD * 2, pady=(PAD, 0))
+        self.hint = ttk.Label(win, text=t('pair_code_hint'), style='Muted.TLabel', wraplength=text_width(win))
+        self.hint.grid(row=row + 2, column=0, sticky='w', padx=PAD * 2)
+        self.connect = add_buttons(win, row + 3, (t('pair_cancel'), win.destroy), (t('pair_connect'), self._ok))
+        win.bind('<Escape>', lambda _e: win.destroy())
+        if self.usable:
+            self._ask_for_code()
+            win.bind('<Return>', lambda _e: self._ok())
+        else:
+            for widget in (self.prompt, self.entry, self.hint):
+                widget.grid_remove()
+            self.connect.state(['disabled'])
+
+    def show(self):
+        """:return: (name, answer), the answer holding a usable key, or None if cancelled"""
+        show_modal(self.win, self.root, self.entry if self.usable else self.box)
+        return self.result
+
+    def _device_list(self):
+        win, found = self.win, self.found
+        ttk.Label(win, text=t('pair_pick')).grid(row=0, column=0, sticky='w', padx=PAD * 2, pady=(PAD * 2, 0))
+        # ttk has no listbox; a Treeview showing only its tree column is one, drawn in the
+        # theme's own selection colour.
+        box = ttk.Treeview(win, columns=(), show='tree', height=min(6, 2 * len(found) - len(self.usable)),
+                           selectmode='browse', style=flat_tree_style(win))
+        box.column('#0', width=text_width(win), stretch=True)
+        box.tag_configure('off', foreground=ttk.Style(win).lookup('Muted.TLabel', 'foreground'))
+        for i, f in enumerate(found):
+            box.insert('', 'end', iid=str(i), text=f.name, open=True, tags=('off',) if f.other_version else ())
+            if f.other_version:
+                box.insert(str(i), 'end', text=t('pair_other_version'), tags=('off',))
+        box.selection_set(self.usable[:1])
+        box.grid(row=1, column=0, sticky='ew', padx=PAD * 2, pady=(PAD, 0))
+        box.bind('<<TreeviewSelect>>', self._pick)
+        return box
+
+    def _pick(self, _event):
+        now = self.box.selection()
+        if now and now[0] in self.usable:
+            self.picked = now[0]
+        elif now:
+            self.box.selection_set((self.picked,) if self.picked else ())
+        if self.usable:
+            self._ask_for_code()
+
+    def _chosen(self):
+        return self.found[int(self.picked)]
+
+    def _ask_for_code(self):
+        self.prompt.configure(text=t('pair_enter_code', self._chosen().name))
+
+    def _set_checking(self, on):
+        self.checking = on
+        for widget in (self.entry, self.connect):
+            widget.state(['disabled' if on else '!disabled'])
+        if self.box is not None:
+            self.box.configure(selectmode='none' if on else 'browse')
+
+    def _ok(self):
+        if self.checking:
+            return                      # Enter, which does not ask whether the button is disabled
+        # All whitespace, not just U+0020: a code pasted from a chat message can carry a newline
+        # or a non-breaking space.
+        code = re.sub(r'\s+', '', self.code.get())
+        if not re.fullmatch(r'\d{%d}' % self.digits, code):
+            self.hint.configure(text=t('pair_code_length'), style='Error.TLabel')
+            return
+        name, addrs, salt, _ = self._chosen()
+        self._set_checking(True)
+        self.hint.configure(text=t('pair_checking'), style='Muted.TLabel')
+
+        def run():
+            answer = error = None
+            try:
+                answer = self.check(addrs, salt, code)
+            except Exception as e:              # noqa: BLE001 - every failure is the user's to read
+                error = e
+            _post(self.win, lambda: self._ended(name, answer, error))
+
+        threading.Thread(target=run, name='clipsync-pair-join', daemon=True).start()
+
+    def _ended(self, name, answer, error):
+        if not self.win.winfo_exists():
+            return                      # cancelled in the meantime
+        bad = None if error else check_psk(answer.get('psk', ''))
+        if error:
+            self._failed(failure_text(error))
+        elif bad is not None:
+            self._failed(problem_text(bad))
+        else:
+            self.result = name, answer
+            self.win.destroy()
+
+    def _failed(self, text):
+        self._set_checking(False)
+        self.hint.configure(text=text, style='Error.TLabel')
+        self.entry.focus_set()
+        self.entry.selection_range(0, 'end')
+
+
+# The phases of an _OfferDialog, each after the one before: no code yet, a code to enter, the end of the
+# pairing window with its outcome still on show, and the dialog gone.
+_OPENING, _OPEN, _OVER, _GONE = range(4)
+
+
+class _OfferDialog:
+    """
+    The code another device enters to get this PC's key, and who has got it so far.
+
+    `pairing` is clipsync.network.pairing, whose Provider reports on a thread of its own. tk has exactly
+    one and does not forgive being touched from another, so every report is posted there, and checked
+    against `phase` when its turn comes: the dialog may have been closed in between.
+    """
+
+    def __init__(self, root, pairing, base_port):
+        self.root, self.pairing, self.base_port = root, pairing, base_port
+        self.phase = _OPENING
+        self.provider = None
+        self.timer = None               # the countdown's next step
+        self.served = []                # the names of the devices that got the key
+
+        self.win = win = open_dialog(root, t('pair_offer_title'))
+        ttk.Label(win, wraplength=text_width(win), justify='left', text=t('pair_offer_hint')).grid(
+            row=0, column=0, sticky='w', padx=PAD * 2, pady=(PAD * 2, 0))
+        # Big, monospaced and grouped three-and-three: it is read across a room and typed on a phone
+        # in the other hand. Greyed placeholder digits until the real code exists, the same length
+        # in the same font so the window does not resize, and the same digits the Android sheet
+        # shows in that state.
+        self.code = ttk.Label(win, text=t('pair_code_placeholder'), font=('Consolas', 28),
+                              style='Placeholder.TLabel')
+        self.code.grid(row=1, column=0, padx=PAD * 2, pady=(PAD * 2, 0))
+        self.status = ttk.Label(win, text=t('pair_opening'), style='Muted.TLabel',
+                                wraplength=text_width(win), justify='center')
+        self.status.grid(row=2, column=0, padx=PAD * 2, pady=(0, PAD))
+        # One line per device, kept while the window stays open for the next one.
+        self.given = ttk.Label(win, text='', style='Success.TLabel', wraplength=text_width(win), justify='left')
+        self.given.grid(row=3, column=0, sticky='w', padx=PAD * 2)
+        add_buttons(win, 4, (t('pair_close'), self.close))
+        win.protocol('WM_DELETE_WINDOW', self.close)
+
+    def show(self):
+        threading.Thread(target=self._open, name='clipsync-pair-open', daemon=True).start()
+        show_modal(self.win, self.root)
+
+    def close(self):
+        self.phase = _GONE
+        self._stop_countdown()
+        self.win.destroy()
+        if self.provider is not None:
+            self.provider.close()
+
+    # -- on the provider's threads --
+    def _open(self):
+        # Off tk's thread: the key derivation, the port search and the mDNS name probe take about
+        # a second between them, which would hold the dialog frozen on its "opening" line.
+        try:
+            p = self.pairing.Provider(stored_key, self.base_port, self._ask, self._paired, self._closed)
+        except Exception as e:                  # noqa: BLE001 - the message is the user's to read
+            _post(self.win, lambda err=e: self._finish(t('pair_cannot_open', err)))
+            return
+        if not _post(self.win, lambda: self._opened(p)):
+            p.close()
+
+    def _paired(self, name, _kind):
+        _post(self.win, lambda: self._gave(name))
+
+    # Failed attempts are not shown one by one, as the pairing rules in clipsync/network/channel.py
+    # say, so no on_attempt is passed; this says when wrong codes ended the window.
+    def _closed(self, burned):
+        _post(self.win, lambda: self._finish(
+            t('pair_burned') if burned else t('pair_offer_over') if self.served else t('pair_expired')))
+
+    def _ask(self, name, kind):
+        """May this device have the key? The question needs tk's thread, so it is posted there and this
+        waits for the answer, which is a refusal if nobody gives one in time."""
+        answer = {'ok': False}
+        done = threading.Event()
+
+        def prompt():
+            try:
+                if self.phase != _GONE:
+                    answer['ok'] = confirm(self.win, t('pair_ask_give_title', name),
+                                           t('pair_ask_detail', name, kind),
+                                           t('pair_ask_yes'), t('pair_ask_refuse'),
+                                           timeout=self.pairing.ASK_TIMEOUT)
+            finally:
+                done.set()
+                if self.phase != _GONE:
+                    self.win.grab_set()     # the question took it, and gives it back to nobody
+
+        if not _post(self.win, prompt):
+            return False                    # the window has been closed: there is nobody to approve
+        return done.wait(self.pairing.ASK_TIMEOUT + 1) and answer['ok']
+
+    # -- on tk's thread --
+    def _opened(self, provider):
+        # A dialog closed while the window was opening leaves nobody to show the code to.
+        if self.phase != _OPENING:
+            provider.close()
+            return
+        self.phase, self.provider = _OPEN, provider
+        # format_code and not provider.code: the spaces are for this label only; the channel key was
+        # derived from the bare digits.
+        self.code.config(text=self.pairing.format_code(provider.code), style='TLabel')
+        self._tick()
+
+    def _tick(self):
+        left = max(0.0, self.provider.closes_at - time.monotonic())
+        # Rounded UP and scheduled to the boundary: a truncating countdown skips a second on its
+        # first tick, and a flat one-second interval drifts against the real deadline.
+        secs = int(left) + (1 if left % 1 else 0)
+        self.status.config(text=t('pair_waiting_for', secs))
+        self.timer = self.win.after(int((left - (secs - 1)) * 1000), self._tick) if secs > 0 else None
+
+    def _stop_countdown(self):
+        if self.timer is not None:
+            self.win.after_cancel(self.timer)
+            self.timer = None
+
+    def _gave(self, name):
+        if self.phase == _GONE:
+            return
+        self.served.append(name)
+        self.given.config(text='\n'.join(t('pair_offer_gave', d) for d in self.served))
+
+    def _finish(self, message):
+        """The pairing window is over, or never opened."""
+        if self.phase == _GONE:
+            return
+        self.phase = _OVER
+        self._stop_countdown()
+        self.status.config(text=message)
+        self.code.config(text='')
+
+
 class Pairing:
     """
     Both ends of pairing as the window shows them: taking the key from another device, and offering
@@ -64,7 +333,7 @@ class Pairing:
                            t('pair_cancel')):
                 return
 
-        joined = self._join_dialog(found, pairing.CODE_DIGITS, pairing.join)
+        joined = _JoinDialog(self.root, found, pairing.CODE_DIGITS, pairing.join).show()
         if joined is None:
             return
         name, answer = joined
@@ -76,132 +345,6 @@ class Pairing:
         if shared and check_port(shared) is None:
             patch['port'] = int(shared)
         self.window.adopt_key(patch, t('pair_join_done', answer.get('name', name)))
-
-    def _join_dialog(self, found, digits, check):
-        """
-        Which device, when more than one offers, and the code it shows, in one window as on Android.
-        One of another version is listed with the reason under it, and cannot be picked; with no other to
-        pick, the list is all there is.  `check(addresses, salt, code)` tries the code and returns what the
-        device answers, or raises.
-        Returns (name, answer), the answer holding a usable key, or None if cancelled.
-
-        The window stays while the code is checked, and after a failure, because the other device goes
-        on waiting: one wrong digit is then put right here, without looking for the devices again.
-        Cancelling during a check leaves it to end by itself, and nobody takes its answer.
-
-        The count of digits has to be exact before anything is sent: the code is the whole
-        authentication, and a field that accepted one digit short would spend one of the provider's
-        five attempts on a typo this can catch. The other device shows the code grouped, as
-        "123 456 789", so every space is taken back out before counting; nothing downstream ever sees
-        the grouping, because a key derived from the spaced string would fail as a wrong code.
-        """
-        win = open_dialog(self.root, t('pair_join_title'))
-        out = {'value': None, 'checking': False}
-        row = 0
-        box = None
-        usable = [str(i) for i, f in enumerate(found) if not f.other_version]
-        if len(found) > 1 or not usable:
-            ttk.Label(win, text=t('pair_pick')).grid(row=row, column=0, sticky='w', padx=PAD * 2,
-                                                     pady=(PAD * 2, 0))
-            # ttk has no listbox; a Treeview showing only its tree column is one, drawn in the
-            # theme's own selection colour.
-            box = ttk.Treeview(win, columns=(), show='tree', height=min(6, 2 * len(found) - len(usable)),
-                               selectmode='browse', style=flat_tree_style(win))
-            box.column('#0', width=text_width(win), stretch=True)
-            box.tag_configure('off', foreground=ttk.Style(win).lookup('Muted.TLabel', 'foreground'))
-            for i, f in enumerate(found):
-                box.insert('', 'end', iid=str(i), text=f.name, open=True, tags=('off',) if f.other_version else ())
-                if f.other_version:
-                    box.insert(str(i), 'end', text=t('pair_other_version'), tags=('off',))
-            box.selection_set(usable[:1])
-            box.grid(row=row + 1, column=0, sticky='ew', padx=PAD * 2, pady=(PAD, 0))
-            row += 2
-        prompt = ttk.Label(win, wraplength=text_width(win))
-        prompt.grid(row=row, column=0, sticky='w', padx=PAD * 2, pady=(PAD * 2, 0))
-        var = tk.StringVar()
-        entry = ttk.Entry(win, textvariable=var, font=('Consolas', 16), width=digits + 6)
-        entry.grid(row=row + 1, column=0, sticky='w', padx=PAD * 2, pady=(PAD, 0))
-        hint = ttk.Label(win, text=t('pair_code_hint'), style='Muted.TLabel', wraplength=text_width(win))
-        hint.grid(row=row + 2, column=0, sticky='w', padx=PAD * 2)
-
-        picked = usable[0] if usable else None
-
-        def chosen():
-            return found[int(picked)]
-
-        def update_prompt(*_):
-            nonlocal picked
-            if box is not None:
-                now = box.selection()
-                if now and now[0] in usable:
-                    picked = now[0]
-                elif now:
-                    box.selection_set((picked,) if picked else ())
-            if picked is not None:
-                prompt.configure(text=t('pair_enter_code', chosen().name))
-
-        if box is not None:
-            box.bind('<<TreeviewSelect>>', update_prompt)
-        update_prompt()
-
-        def set_checking(on):
-            out['checking'] = on
-            for widget in (entry, connect):
-                widget.state(['disabled' if on else '!disabled'])
-            if box is not None:
-                box.configure(selectmode='none' if on else 'browse')
-
-        def failed(text):
-            set_checking(False)
-            hint.configure(text=text, style='Error.TLabel')
-            entry.focus_set()
-            entry.selection_range(0, 'end')
-
-        def ended(name, answer, error):
-            if not win.winfo_exists():
-                return                      # cancelled in the meantime
-            bad = None if error else check_psk(answer.get('psk', ''))
-            if error:
-                failed(failure_text(error))
-            elif bad is not None:
-                failed(problem_text(bad))
-            else:
-                out['value'] = name, answer
-                win.destroy()
-
-        def ok():
-            if out['checking']:
-                return                      # Enter, which does not ask whether the button is disabled
-            # All whitespace, not just U+0020: a code pasted from a chat message can carry a newline
-            # or a non-breaking space.
-            code = re.sub(r'\s+', '', var.get())
-            if not re.fullmatch(r'\d{%d}' % digits, code):
-                hint.configure(text=t('pair_code_length'), style='Error.TLabel')
-                return
-            name, addrs, salt, _ = chosen()
-            set_checking(True)
-            hint.configure(text=t('pair_checking'), style='Muted.TLabel')
-
-            def run():
-                answer = error = None
-                try:
-                    answer = check(addrs, salt, code)
-                except Exception as e:              # noqa: BLE001 - every failure is the user's to read
-                    error = e
-                _post(win, lambda: ended(name, answer, error))
-
-            threading.Thread(target=run, name='clipsync-pair-join', daemon=True).start()
-
-        connect = add_buttons(win, row + 3, (t('pair_cancel'), win.destroy), (t('pair_connect'), ok))
-        win.bind('<Escape>', lambda _e: win.destroy())
-        if usable:
-            win.bind('<Return>', lambda _e: ok())
-        else:
-            for widget in (prompt, entry, hint):
-                widget.grid_remove()
-            connect.state(['disabled'])
-        show_modal(win, self.root, entry if usable else box)
-        return out['value']
 
     def share(self):
         """
@@ -236,125 +379,9 @@ class Pairing:
             notice(self.root, t('pair_offer_title'), t('pair_cannot_open', e))
             return
 
-        win = open_dialog(self.root, t('pair_offer_title'))
-        state = {'provider': None, 'tick': None, 'over': False, 'dismissed': False, 'given': []}
-        ttk.Label(win, wraplength=text_width(win), justify='left', text=t('pair_offer_hint')).grid(
-            row=0, column=0, sticky='w', padx=PAD * 2, pady=(PAD * 2, 0))
-        # Big, monospaced and grouped three-and-three: it is read across a room and typed on a phone
-        # in the other hand. Greyed placeholder digits until the real code exists, the same length
-        # in the same font so the window does not resize, and the same digits the Android sheet
-        # shows in that state.
-        code_label = ttk.Label(win, text=t('pair_code_placeholder'), font=('Consolas', 28),
-                               style='Placeholder.TLabel')
-        code_label.grid(row=1, column=0, padx=PAD * 2, pady=(PAD * 2, 0))
-        status = ttk.Label(win, text=t('pair_opening'), style='Muted.TLabel',
-                           wraplength=text_width(win), justify='center')
-        status.grid(row=2, column=0, padx=PAD * 2, pady=(0, PAD))
-        # One line per device, kept while the window stays open for the next one.
-        given = ttk.Label(win, text='', style='Success.TLabel', wraplength=text_width(win), justify='left')
-        given.grid(row=3, column=0, sticky='w', padx=PAD * 2)
-
-        def finish(message):
-            state['over'] = True
-            if state['tick'] is not None:
-                win.after_cancel(state['tick'])
-                state['tick'] = None
-            status.config(text=message)
-            code_label.config(text='')
-
-        def close():
-            state['dismissed'] = True
-            if state['provider'] is not None:
-                state['provider'].close()
-            if state['tick'] is not None:
-                win.after_cancel(state['tick'])
-            win.destroy()
-
-        add_buttons(win, 4, (t('pair_close'), close))
-        win.protocol('WM_DELETE_WINDOW', close)
-
-        # Callbacks arrive on the provider's own thread; `after(0, ...)` hands them to tk, which has
-        # exactly one and does not forgive being touched from another.
-        def gave(name):
-            state['given'].append(name)
-            given.config(text='\n'.join(t('pair_offer_gave', d) for d in state['given']))
-
-        def paired(name, _type):
-            win.after(0, lambda: gave(name))
-
-        def ask(name, kind):
-            """Runs on the provider's thread; the question needs tk's, so it is posted there and
-            this waits for the answer, which is a refusal if nobody gives one in time."""
-            answer = {'ok': False}
-            done = threading.Event()
-
-            def prompt():
-                try:
-                    answer['ok'] = confirm(win, t('pair_ask_give_title', name),
-                                           t('pair_ask_detail', name, kind),
-                                           t('pair_ask_yes'), t('pair_ask_refuse'),
-                                           timeout=pairing.ASK_TIMEOUT)
-                finally:
-                    done.set()
-                    if win.winfo_exists():
-                        win.grab_set()      # the question took it, and gives it back to nobody
-
-            try:
-                win.after(0, prompt)
-            except tk.TclError:
-                return False            # the window has been closed: there is nobody to approve
-            if not done.wait(pairing.ASK_TIMEOUT + 1):
-                return False
-            return answer['ok']
-
-        # Failed attempts are not shown one by one, as the pairing rules in
-        # clipsync/network/channel.py say, so no on_attempt is passed; `closed` says when wrong codes
-        # ended the window.
-        def closed(burned):
-            win.after(0, lambda: finish(
-                t('pair_burned') if burned else t('pair_offer_over') if state['given'] else t('pair_expired')))
-
-        def tick():
-            left = max(0.0, state['provider'].closes_at - time.monotonic())
-            # Rounded UP and scheduled to the boundary: a truncating countdown skips a second on its
-            # first tick, and a flat one-second interval drifts against the real deadline.
-            secs = int(left) + (1 if left % 1 else 0)
-            status.config(text=t('pair_waiting_for', secs))
-            if secs <= 0 or state['over']:
-                return
-            state['tick'] = win.after(int((left - (secs - 1)) * 1000), tick)
-
-        def opened(p):
-            # A dialog closed while the window was opening leaves nobody to show the code to.
-            if state['dismissed']:
-                p.close()
-                return
-            state['provider'] = p
-            # format_code and not p.code: the spaces are for this label only; the channel key was
-            # derived from the bare digits.
-            code_label.config(text=pairing.format_code(p.code), style='TLabel')
-            tick()
-
-        def failed(e):
-            if not state['dismissed']:
-                finish(t('pair_cannot_open', e))
-
         # The saved port, like the saved key: the service listens on it, and the pairing range the
         # firewall opens follows it, both in install.ps1 and on every Apply that moves the port. A
         # port typed here and not applied is one nothing serves and the firewall has not opened.
         saved = stored_port()
         base = saved if saved is not None and check_port(str(saved)) is None else DEFAULTS['port']
-
-        def open_window():
-            # Off tk's thread: the key derivation, the port search and the mDNS name probe take about
-            # a second between them, which would hold the dialog frozen on its "opening" line.
-            try:
-                p = pairing.Provider(stored_key, base, ask, paired, closed)
-            except Exception as e:                  # noqa: BLE001 - the message is the user's to read
-                _post(win, lambda err=e: failed(err))
-                return
-            if not _post(win, lambda: opened(p)):
-                p.close()
-
-        threading.Thread(target=open_window, name='clipsync-pair-open', daemon=True).start()
-        show_modal(win, self.root)
+        _OfferDialog(self.root, pairing, base).show()
