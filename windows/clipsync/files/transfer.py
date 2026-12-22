@@ -207,11 +207,16 @@ class Transfers:
             if idle and self._finish(f):
                 origin.send_json(T_HAVE, {'sha256': f.sha})
             return
-        try:
-            origin.send_json(T_WANT, {'sha256': f.sha, 'ranges': missing})
-        except Exception:
-            self.end(f, FAILED)
-            raise
+
+        def ask():
+            try:
+                origin.send_json(T_WANT, {'sha256': f.sha, 'ranges': missing})
+            except Exception:
+                self.end(f, FAILED)
+                raise
+
+        # Posted, so that an ABORT of an earlier fetch of this file cannot follow it and end this one.
+        origin.post(ask)
         log.info('offer from %s: %s (%d bytes), want %s', origin.name, offer.name, offer.size,
                  'all' if len(pt.have) == 0 else f'{sum(b - a for a, b in missing)}/{pt.n} chunks (resume)')
         # Only one end opens the data connections. When it is this one, the WANT above is not the
@@ -414,10 +419,7 @@ class Transfers:
         missing = f.partial.missing()
         log.info('%s incomplete (%s), asking %s again for %d chunk(s)', f.partial.name, f.partial, origin.name,
                  sum(b - a for a, b in missing))
-        try:
-            origin.send_json(T_WANT, {'sha256': f.sha, 'ranges': missing})
-        except Exception:
-            pass                       # the link is going, and link_gone sees to the rest
+        origin.post(lambda: origin.send_json(T_WANT, {'sha256': f.sha, 'ranges': missing}))
 
     def link_gone(self, ch: SecureChannel, held: bool, waiting):
         """

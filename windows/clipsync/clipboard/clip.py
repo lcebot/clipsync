@@ -13,7 +13,7 @@ def _group_id(shas) -> str:
     The identity of a group of files: SHA-256 over the members' own SHA-256 hex digests, in order,
     joined by newlines. Content only, never names, because a receiver may save a member under a
     different name (`photo (1).jpg`) and must still recognise the group as the one it received when
-    it reads its own clipboard back. Android's Files.groupId computes exactly the same.
+    it reads its own clipboard back. Android's FileGroup.idOf computes exactly the same.
     """
     return hashlib.sha256('\n'.join(shas).encode('ascii')).hexdigest()
 

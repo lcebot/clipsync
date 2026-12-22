@@ -243,7 +243,7 @@ class Links:
             return ch in self.clients
 
     # -- rosters --
-    def send_roster(self, ch: SecureChannel):
+    def _send_roster(self, ch: SecureChannel):
         """Send this node's direct-peer roster to one peer, excluding that peer.
 
         Excluded because telling B that we are connected to B is noise, and one hop only: we report the
@@ -264,19 +264,16 @@ class Links:
                         'type': c.node_type, 'persistent': c.persistent,
                         'battery': c.battery, 'lan': c.lan, 'limit': c.limit,
                     })
-        try:
-            ch.send_json(T_PEERS, {'peers': entries})
-            names = ', '.join(e.get('name', '?') for e in entries) if entries else '(empty)'
-            log.info('sent roster to %s: %d peer(s) [%s]', ch.name, len(entries), names)
-        except Exception as e:
-            log.info('could not send peers to %s: %s', ch.name, e)
+        ch.send_json(T_PEERS, {'peers': entries})
+        names = ', '.join(e.get('name', '?') for e in entries) if entries else '(empty)'
+        log.info('sent roster to %s: %d peer(s) [%s]', ch.name, len(entries), names)
 
     def broadcast_rosters(self):
         """Send an updated T_PEERS to every connected peer."""
         with self.lock:
             targets = list(self.clients)
         for c in targets:
-            self.send_roster(c)
+            c.post(lambda c=c: self._send_roster(c))
 
     def on_roster(self, ch: SecureChannel, msg: dict):
         """A peer reported its direct-peer roster. Replace our record for that sender.

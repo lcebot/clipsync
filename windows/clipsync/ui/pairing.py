@@ -11,7 +11,7 @@ from tkinter import messagebox, ttk
 
 from clipsync.config.checks import check_port, check_psk
 from clipsync.config.settings import DEFAULTS, key_text, stored_key, stored_port
-from clipsync.ui.dialogs import add_buttons, centre, confirm, open_dialog, show_modal
+from clipsync.ui.dialogs import add_buttons, confirm, open_dialog, show_modal
 from clipsync.ui.problems import failure_text, problem_text
 from clipsync.ui.text import t
 from clipsync.ui.theme import PAD, flat_tree_style
@@ -210,8 +210,6 @@ class Pairing:
 
         add_buttons(win, 4, (t('pair_close'), close))
         win.protocol('WM_DELETE_WINDOW', close)
-        centre(win, self.root)
-        win.update()
 
         # Callbacks arrive on the provider's own thread; `after(0, ...)` hands them to tk, which has
         # exactly one and does not forgive being touched from another.
@@ -236,6 +234,8 @@ class Pairing:
                                            timeout=pairing.ASK_TIMEOUT)
                 finally:
                     done.set()
+                    if win.winfo_exists():
+                        win.grab_set()      # the question took it, and gives it back to nobody
 
             try:
                 win.after(0, prompt)
@@ -301,3 +301,6 @@ class Pairing:
                 return
             if not post(lambda: opened(p)):
                 p.close()
+
+        threading.Thread(target=open_window, name='clipsync-pair-open', daemon=True).start()
+        show_modal(win, self.root)

@@ -14,6 +14,8 @@ _MIME = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif
          '.bmp': 'image/bmp', '.pdf': 'application/pdf', '.txt': 'text/plain', '.zip': 'application/zip',
          '.mp4': 'video/mp4', '.mp3': 'audio/mpeg', '.apk': 'application/vnd.android.package-archive'}
 
+_DIGEST = re.compile('[0-9a-f]{64}')
+
 
 def guess_mime(name: str) -> str:
     ext = os.path.splitext(name)[1].lower()
@@ -128,9 +130,11 @@ class Offer:
                                             count=int(msg['count']), total=int(msg['total']))
         except (KeyError, TypeError, ValueError) as e:
             raise ValueError(f'malformed offer ({type(e).__name__}: {e})') from None
-        if not offer.sha or offer.size < 0:
-            raise ValueError('malformed offer (no digest or no size)')
-        if offer.bundle and (not 0 <= offer.index < offer.count or offer.total < 0):
+        # A digest names files and entries on the receiving side, so nothing else passes for one.
+        if not _DIGEST.fullmatch(offer.sha) or offer.size < 0:
+            raise ValueError('malformed offer (digest or size missing or invalid)')
+        if offer.bundle and (not _DIGEST.fullmatch(offer.bundle) or offer.total < 0
+                             or not 0 <= offer.index < offer.count):
             raise ValueError('malformed group offer')
         return offer
 

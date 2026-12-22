@@ -71,7 +71,7 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
     # who you reach.
     last_peer_session = None
     while True:
-        ch = None
+        sock = ch = None
         defer = None
         try:
             sock = socket.create_connection((peer, cfg.port), timeout=10)
@@ -131,8 +131,10 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
         finally:
             if ch is not None:
                 state.link_gone(ch)
+            # The socket and not the channel, which does not exist when the handshake failed.
+            if sock is not None:
                 try:
-                    ch.sock.close()
+                    sock.close()
                 except OSError:
                     pass
         if ch is not None and ch.superseded:

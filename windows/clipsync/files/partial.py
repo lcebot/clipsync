@@ -115,7 +115,7 @@ class Partial:
         to the same waiter.  Testing and setting under one acquisition of the lock `write` uses
         makes that unrepresentable.
 
-        Matches `Files.Partial.claimFirstChunk` on the Android side.  Cleared by `keep()`, so a
+        Matches `Partial.claimFirstChunk` on the Android side.  Cleared by `keep()`, so a
         transfer that stopped before a single chunk landed can still announce its first one when it
         resumes (and only then: a non-empty `have` fails the claim regardless of the flag).
         """

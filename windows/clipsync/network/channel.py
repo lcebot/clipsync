@@ -35,6 +35,7 @@ The shape of the thing, once, so the constants below have somewhere to hang:
   declared field; one end declaring something the other never reads is a silent asymmetry, which
   is what `audit_hello_sent` / `_audit_hello` below exist to catch.
 """
+import collections
 import json
 import logging
 import socket
@@ -437,6 +438,9 @@ class SecureChannel:
         self.pongs = 0
         self._pinging = threading.Lock()       # held while a PING is on its way out, see ping()
         self.send_lock = threading.Lock()
+        # What post() was given and nobody has run yet, and whether a thread is at it; both under the lock.
+        self._posted, self._posting = collections.deque(), False
+        self._post_lock = threading.Lock()
         self.rx_ctr = 0
         self.tx_ctr = 0
         # Set while read_hello waits: a close then is the one a refused key causes, while a data
@@ -586,6 +590,35 @@ class SecureChannel:
 
     def send_json(self, typ: int, obj: dict):
         self.send(typ, json.dumps(obj, ensure_ascii=False).encode('utf-8'))
+
+    def post(self, send):
+        """
+        Run `send`, which sends on this channel, on a thread of the channel's own, after everything
+        posted before it.
+
+        For what goes to several peers at once, and for what has to keep its order with that. A peer that
+        has gone without closing blocks a send as soon as the link's buffer is full, for as long as
+        READ_TIMEOUT, and neither the other peers nor the thread that reads the clipboard should wait
+        for that. The thread ends with the last send.
+        """
+        with self._post_lock:
+            self._posted.append(send)
+            if self._posting:
+                return
+            self._posting = True
+        threading.Thread(target=self._send_posted, daemon=True, name='clipsync-send').start()
+
+    def _send_posted(self):
+        while True:
+            with self._post_lock:
+                if not self._posted:
+                    self._posting = False
+                    return
+                send = self._posted.popleft()
+            try:
+                send()
+            except Exception as e:
+                log.info('send to %s failed: %s', self.name, e)
 
     def ping(self):
         """

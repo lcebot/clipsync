@@ -56,34 +56,35 @@ class CurrentClip:
             if item.kind == 'files':
                 offers = [dataclasses.replace(o, bundle=item.sha256, index=i, count=len(offers), total=item.size)
                           for i, o in enumerate(offers)]
+
+        def send(c):
+            if item.kind == 'text':
+                if text_size > c.peer_max_text:
+                    log.info('not sending %s to %s: %d bytes > %d, the largest text it takes', item, c.name,
+                             text_size, c.peer_max_text)
+                    return
+                c.send_json(T_CLIP, {
+                    'ts': clip.ts,
+                    'from': clip.author,
+                    'to': list(sessions),
+                    'forwarded': forwarded,
+                    'mime': 'text/plain',
+                    'sha256': clip.sha,
+                    'data': item.text,
+                })
+                if forwarded:
+                    log.info('forwarded clip to %s', c.name)
+            elif item.size > c.limit and not item.limit_waived and self.links.relay_route(c, item.size) is None:
+                log.info('not offering %s to %s: %d bytes > %d (%s link), and no relay can take it',
+                         item.name, c.name, item.size, c.limit, 'lan' if c.lan else 'internet')
+            else:
+                for o in offers:
+                    c.send_json(T_OFFER, o.frame())
+                log.info('offered %s to %s%s', item if item.kind == 'files' else item.name, c.name,
+                         ' (forwarded)' if forwarded else '')
+
         for c in targets:
-            try:
-                if item.kind == 'text':
-                    if text_size > c.peer_max_text:
-                        log.info('not sending %s to %s: %d bytes > %d, the largest text it takes', item, c.name,
-                                 text_size, c.peer_max_text)
-                        continue
-                    c.send_json(T_CLIP, {
-                        'ts': clip.ts,
-                        'from': clip.author,
-                        'to': list(sessions),
-                        'forwarded': forwarded,
-                        'mime': 'text/plain',
-                        'sha256': clip.sha,
-                        'data': item.text,
-                    })
-                    if forwarded:
-                        log.info('forwarded clip to %s', c.name)
-                elif item.size > c.limit and not item.limit_waived and self.links.relay_route(c, item.size) is None:
-                    log.info('not offering %s to %s: %d bytes > %d (%s link), and no relay can take it',
-                             item.name, c.name, item.size, c.limit, 'lan' if c.lan else 'internet')
-                else:
-                    for o in offers:
-                        c.send_json(T_OFFER, o.frame())
-                    log.info('offered %s to %s%s', item if item.kind == 'files' else item.name, c.name,
-                             ' (forwarded)' if forwarded else '')
-            except Exception as e:
-                log.warning('send to %s failed: %s', c.name, e)
+            c.post(lambda c=c: send(c))
 
     def catch_up(self, ch: SecureChannel, peer_clip_ts: int, peer_clip_sha: str):
         """Send our clip if it is newer than the peer's.
