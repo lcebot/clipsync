@@ -2,8 +2,8 @@ package io.github.lcebot.clipsync.ui.pair
 
 import android.content.Context
 import androidx.compose.runtime.Immutable
-import io.github.lcebot.clipsync.Logger
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.Config
 import io.github.lcebot.clipsync.config.Setting
 import io.github.lcebot.clipsync.network.Mdns

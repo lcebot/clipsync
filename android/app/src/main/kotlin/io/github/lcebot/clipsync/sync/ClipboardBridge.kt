@@ -5,14 +5,18 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.os.PersistableBundle
-import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.base.Clip
+import io.github.lcebot.clipsync.base.Content
+import io.github.lcebot.clipsync.base.FileGroup
+import io.github.lcebot.clipsync.base.FileRef
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
 import io.github.lcebot.clipsync.files.CopyProgress
-import io.github.lcebot.clipsync.files.Files
+import io.github.lcebot.clipsync.files.ProviderFiles
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Link
 import io.github.lcebot.clipsync.network.PeerRegistry
-import io.github.lcebot.clipsync.network.Wire
 import io.github.lcebot.clipsync.security.Node
 
 import org.json.JSONArray
@@ -72,7 +76,7 @@ internal class ClipboardBridge internal constructor(
      * @param clip the clip as the sheet built it, until the sheet reads back the one the clipboard
      *             holds, which carries the system's stamp
      */
-    internal class Shared(val refs: List<Files.Ref>, val waived: Boolean, @Volatile var clip: ClipData) {
+    internal class Shared(val refs: List<FileRef>, val waived: Boolean, @Volatile var clip: ClipData) {
         /** Taken by the first of the clip's deliveries to reach [handleClip]. */
         val taken = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -122,7 +126,7 @@ internal class ClipboardBridge internal constructor(
     }
 
     /** The files of the current clip and of the one still waiting to be sent. */
-    internal fun heldFiles(): List<Files.Ref> {
+    internal fun heldFiles(): List<FileRef> {
         synchronized(lock) {
             return listOfNotNull(current, pending?.clip).flatMap { it.content.files }
         }
@@ -273,7 +277,7 @@ internal class ClipboardBridge internal constructor(
             // it is not what the user copied. Unless the user lifted the limits, which only the share
             // sheet asks about, and whose files are already copied and hashed.
             val waived = isShare && sh.waived
-            val refs: List<Files.Ref> = if (isShare) sh.refs else readFiles(uris, cfg.maxFileAny(), source)
+            val refs: List<FileRef> = if (isShare) sh.refs else readFiles(uris, cfg.maxFileAny(), source)
             val content: Content? = if (refs.isEmpty()) readText(cd, cfg) else contentOf(refs, waived)
             if (content == null) {
                 Logger.i("clip ($source): nothing usable in it")
@@ -307,8 +311,8 @@ internal class ClipboardBridge internal constructor(
     }
 
     /** What a clip of these files is: the one file, or all of them as a group. */
-    private fun contentOf(refs: List<Files.Ref>, waived: Boolean): Content {
-        if (refs.size > 1) return Content.Group(Files.Group(refs, waived))
+    private fun contentOf(refs: List<FileRef>, waived: Boolean): Content {
+        if (refs.size > 1) return Content.Group(FileGroup(refs, waived))
         refs[0].limitWaived = waived
         return Content.File(refs[0])
     }
@@ -556,15 +560,15 @@ internal class ClipboardBridge internal constructor(
      * Sized from the provider before anything is read, so a copy too large to go anywhere costs a
      * query rather than a full read; then sized again from the hashed bytes, which are the truth.
      */
-    private fun readFiles(uris: List<Uri>, limit: Long, source: String): List<Files.Ref> {
+    private fun readFiles(uris: List<Uri>, limit: Long, source: String): List<FileRef> {
         if (uris.isEmpty()) return emptyList()
-        val guess = uris.sumOf { Math.max(0L, Files.describe(ctx, it).second) }
+        val guess = uris.sumOf { Math.max(0L, ProviderFiles.describe(ctx, it).second) }
         if (guess > limit) {
             Logger.i("clip ($source): " + uris.size + " file(s), " + guess + " bytes, over every limit, skipped")
             return emptyList()
         }
-        val refs = ArrayList<Files.Ref>()
-        for (u in uris) Files.stat(ctx, u, limit)?.let { refs.add(it) }
+        val refs = ArrayList<FileRef>()
+        for (u in uris) ProviderFiles.stat(ctx, u, limit)?.let { refs.add(it) }
         val total = refs.sumOf { it.size }
         if (total > limit) {
             Logger.i("clip ($source): " + refs.size + " file(s), " + total + " bytes, over every limit, skipped")

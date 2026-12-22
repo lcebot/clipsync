@@ -4,9 +4,10 @@ import android.content.Context
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
-import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.base.AtomicFile
+import io.github.lcebot.clipsync.base.Hex
+import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.Config
-import io.github.lcebot.clipsync.files.Files
 import java.io.File
 import java.io.IOException
 import java.nio.charset.StandardCharsets
@@ -91,11 +92,11 @@ object Node {
      * for a peer that later comes back on an old key. A file that cannot be read at all is an
      * error rather than a reason to replace it.
      *
-     * Looking and creating are one step under [Files.locked], so a key another process got there with
+     * Looking and creating are one step under [AtomicFile.locked], so a key another process got there with
      * first is read rather than overwritten.
      */
     private fun loadIdentity(file: File): Identity {
-        return Files.locked(file) { readIdentity(file) ?: makeIdentity(file) }
+        return AtomicFile.locked(file) { readIdentity(file) ?: makeIdentity(file) }
     }
 
     /** A new key, saved to `file` whatever it held. */
@@ -106,8 +107,8 @@ object Node {
         }
         val fresh = Noise.generatePrivate()
         try {
-            Files.atomicWrite(file) { out ->
-                out.write((Crypto.toHex(fresh) + "\n").toByteArray(StandardCharsets.US_ASCII))
+            AtomicFile.write(file) { out ->
+                out.write((Hex.encode(fresh) + "\n").toByteArray(StandardCharsets.US_ASCII))
             }
         } catch (e: IOException) {
             Logger.w("identity: could not save " + file.name + " (" + e + "); the next start" +
@@ -121,7 +122,7 @@ object Node {
     /** The key in `file`, or null when there is no file or it does not hold one. */
     private fun readIdentity(file: File): Identity? {
         if (!file.exists()) return null
-        val key = Crypto.fromHex(String(file.readBytes(), StandardCharsets.US_ASCII).trim())
+        val key = Hex.decode(String(file.readBytes(), StandardCharsets.US_ASCII).trim())
         return if (key != null && key.size == Noise.DH_LEN) Identity(key) else null
     }
 

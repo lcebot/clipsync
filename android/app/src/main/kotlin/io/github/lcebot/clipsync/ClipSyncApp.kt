@@ -1,6 +1,7 @@
 package io.github.lcebot.clipsync
 
 import android.app.Application
+import io.github.lcebot.clipsync.base.Logger
 
 /**
  * Opens the log in every process before any of its components runs, so a line from ShareActivity,

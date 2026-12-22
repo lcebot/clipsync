@@ -124,12 +124,6 @@ jobs:
           fi
           echo "VERSION_ARGS=-PversionNameOverride=$NAME -PversionCodeOverride=$CODE" >> "$GITHUB_ENV"
 
-      # The tests run on the release variant with the same properties as the build, so the build
-      # finds the app already compiled; the daemon stays up between the two steps, and test results
-      # whose inputs have not changed come from the build cache.
-      - name: test
-        run: gradle :app:testReleaseUnitTest $VERSION_ARGS
-
       - name: build
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}

@@ -2,7 +2,9 @@ package io.github.lcebot.clipsync.files
 
 import android.content.Context
 import android.net.Uri
-import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.base.AtomicFile
+import io.github.lcebot.clipsync.base.FileRef
+import io.github.lcebot.clipsync.base.Logger
 
 import org.json.JSONObject
 
@@ -36,7 +38,7 @@ class FileCache(ctx: Context) {
         var size = 0L
         var used = 0L
 
-        /** [Files.mark] of the file when its content was last known to match. Null when it had none. */
+        /** [ProviderFiles.mark] of the file when its content was last known to match. Null when it had none. */
         var mark: String? = null
     }
 
@@ -92,7 +94,7 @@ class FileCache(ctx: Context) {
     /**
      * Writes the index. Never straight onto the live file: this process can be killed at any
      * moment, and a half-written cache.json is an index lost in full, since load() can only start
-     * over from empty. [Files.atomicWrite] is that rule, shared with the configuration and the
+     * over from empty. [AtomicFile.write] is that rule, shared with the configuration and the
      * status file rather than spelled out here a third time.
      */
     @Synchronized
@@ -108,7 +110,7 @@ class FileCache(ctx: Context) {
                         .put("mark", e.mark),
                 )
             }
-            Files.atomicWrite(file) { out -> out.write(root.toString().toByteArray(StandardCharsets.UTF_8)) }
+            AtomicFile.write(file) { out -> out.write(root.toString().toByteArray(StandardCharsets.UTF_8)) }
             lastStore = System.currentTimeMillis()
         } catch (e: Exception) {
             Logger.w("cache: cannot save index: $e")
@@ -127,7 +129,6 @@ class FileCache(ctx: Context) {
         if (System.currentTimeMillis() - lastStore >= FLUSH_MS) store()
     }
 
-    @Synchronized
     fun put(sha: String, uri: Uri, name: String, mime: String, size: Long) {
         val e = Entry()
         e.uri = uri.toString()
@@ -135,27 +136,34 @@ class FileCache(ctx: Context) {
         e.mime = mime
         e.size = size
         e.used = System.currentTimeMillis()
-        e.mark = Files.mark(ctx, uri)
-        entries[sha] = e
-        store()
+        e.mark = ProviderFiles.mark(ctx, uri)       // outside the lock, see get()
+        synchronized(this) {
+            entries[sha] = e
+            store()
+        }
     }
 
     /**
      * The file with that content, under the name it arrived with, which the folder may have changed to
      * keep it apart from an older one. Null when it is not here or cannot be read; marks it as used.
      */
-    @Synchronized
-    fun get(sha: String): Files.Ref? {
-        val e = entries[sha] ?: return null
-        val u = Uri.parse(e.uri)
-        if (!readable(u)) {
-            entries.remove(sha)
-            store()
-            return null
+    fun get(sha: String): FileRef? {
+        val asked = synchronized(this) { entries[sha] } ?: return null
+        // Outside the lock, like every call to the provider here: it runs in another process, and each
+        // thread that asks about a file would wait for the ones before it.
+        val here = readable(Uri.parse(asked.uri))
+        synchronized(this) {
+            val e = entries[sha] ?: return null
+            // The same file may have been stored again in the meantime, and that one is here.
+            if (!here && e === asked) {
+                entries.remove(sha)
+                store()
+                return null
+            }
+            e.used = System.currentTimeMillis()
+            storeSoon()
+            return FileRef(Uri.parse(e.uri), e.name, e.mime, e.size, sha)
         }
-        e.used = System.currentTimeMillis()
-        storeSoon()
-        return Files.Ref(u, e.name, e.mime, e.size, sha)
     }
 
     /** One file is hashed at a time, and the eight streams of a transfer that ask together hash it once. */
@@ -163,18 +171,18 @@ class FileCache(ctx: Context) {
 
     /**
      * [get], if the file still holds the content it was filed under: the folder is the user's, who may
-     * have edited it since. That is told by its [mark][Files.mark], and only a file whose mark has moved
+     * have edited it since. That is told by its [mark][ProviderFiles.mark], and only a file whose mark has moved
      * is read, because every data connection of a transfer asks this again.
      */
-    fun intact(sha: String): Files.Ref? {
+    fun intact(sha: String): FileRef? {
         val f = get(sha) ?: return null
-        if (unmoved(sha, Files.mark(ctx, f.uri))) return f
+        if (unmoved(sha, ProviderFiles.mark(ctx, f.uri))) return f
         synchronized(hashing) {
             // Taken before the file is read, so that an edit during the read moves it again.
-            val mark = Files.mark(ctx, f.uri)
+            val mark = ProviderFiles.mark(ctx, f.uri)
             if (unmoved(sha, mark)) return f
             // No limit: the cache holds only what this device accepted, waived limits included.
-            if (Files.stat(ctx, f.uri, Long.MAX_VALUE)?.sha256 != sha) return null
+            if (ProviderFiles.stat(ctx, f.uri, Long.MAX_VALUE)?.sha256 != sha) return null
             synchronized(this) {
                 entries[sha]?.mark = mark
                 store()
@@ -205,36 +213,42 @@ class FileCache(ctx: Context) {
      *             arriving slowly has an old map and an open stream, and deleting its pending row
      *             mid-transfer would fail a transfer that is going perfectly well.
      */
-    @Synchronized
     fun prune(keepHours: Int, keepMaxBytes: Long, keep: Set<String>) {
         if (keepHours <= 0 && keepMaxBytes <= 0) return
-        val r = ctx.contentResolver
-        val rows = ArrayList(entries.entries)
-        rows.sortWith { a, b -> java.lang.Long.compare(a.value.used, b.value.used) }      // LRU first
-        var total = 0L
-        for (me in rows) total += me.value.size
-        val now = System.currentTimeMillis()
-        var removed = 0
-        for (me in rows) {
-            val e = me.value
-            if (me.key in keep) continue
-            val tooOld = keepHours > 0 && now - e.used > keepHours * 3600_000L
-            val tooBig = keepMaxBytes > 0 && total > keepMaxBytes
-            if (!(tooOld || tooBig)) continue
+        // Out of the index before the files go, so that nobody is told of a file about to be deleted.
+        // The index is saved after, because a file still listed is tried again if this is cut short, while
+        // one that is not listed stays for good.
+        val leaving = synchronized(this) { takeExpired(keepHours, keepMaxBytes, keep) }
+        for (e in leaving) {
             try {
-                r.delete(Uri.parse(e.uri), null, null)       // 0 rows = user already removed it
+                ctx.contentResolver.delete(Uri.parse(e.uri), null, null)       // 0 rows = user already removed it
             } catch (ex: Exception) {
                 Logger.i("prune: cannot delete " + e.uri + ": " + ex)
             }
-            entries.remove(me.key)
-            total -= e.size
-            removed++
         }
-        if (removed > 0) {
+        if (leaving.isNotEmpty()) {
             store()
-            Logger.i("prune: removed $removed old file(s) from ClipSync folders")
+            Logger.i("prune: removed " + leaving.size + " old file(s) from ClipSync folders")
         }
         prunePartials(keepHours, keep)
+    }
+
+    /** Take what [prune] is to delete out of the index. Under the lock. */
+    private fun takeExpired(keepHours: Int, keepMaxBytes: Long, keep: Set<String>): List<Entry> {
+        val rows = entries.entries.map { Pair(it.key, it.value) }.sortedBy { it.second.used }      // LRU first
+        var total = rows.sumOf { it.second.size }
+        val now = System.currentTimeMillis()
+        val out = ArrayList<Entry>()
+        for ((sha, e) in rows) {
+            if (sha in keep) continue
+            val tooOld = keepHours > 0 && now - e.used > keepHours * 3600_000L
+            val tooBig = keepMaxBytes > 0 && total > keepMaxBytes
+            if (!(tooOld || tooBig)) continue
+            entries.remove(sha)
+            total -= e.size
+            out.add(e)
+        }
+        return out
     }
 
     /** Interrupted transfers (the .json chunk maps in files/partial + their pending rows) older than keepHours. */

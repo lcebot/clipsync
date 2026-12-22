@@ -3,8 +3,9 @@ package io.github.lcebot.clipsync.service
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
-import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.Config
+import io.github.lcebot.clipsync.network.ActivityClock
 import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.Hello
 import io.github.lcebot.clipsync.security.TrustList
@@ -66,6 +67,8 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
 
         /** The trust list, for which keys to try on an inbound link. */
         fun trust(): TrustList
+
+        fun activity(): ActivityClock
     }
 
     private val ctx: Context = ctx
@@ -168,7 +171,7 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
             val era = handler.era()        // before the configuration and the network are read
             val cm = ctx.getSystemService(ConnectivityManager::class.java)
             val net: Network? = cm?.activeNetwork
-            c = Connection.accept(ctx, handler.config(), handler.trust(), s, net)
+            c = Connection.accept(ctx, handler.config(), handler.trust(), handler.activity(), s, net)
             val hello = c.readHello()
             if (Hello.ROLE_DATA == hello.role) {
                 handler.onData(c, hello)

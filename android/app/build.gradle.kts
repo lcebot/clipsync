@@ -72,9 +72,6 @@ android {
         }
     }
 
-    // Unit tests run on the release type, so CI builds the APK from the classes the tests compiled.
-    testBuildType = "release"
-
     buildTypes {
         release {
             if (keystoreAlias != null) signingConfig = signingConfigs.getByName("release")

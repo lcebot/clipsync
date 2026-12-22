@@ -4,10 +4,12 @@ package io.github.lcebot.clipsync.ui.share
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -122,7 +125,7 @@ internal fun ShareSheet(onAnswer: (Choice) -> Unit, onCancel: () -> Unit, onBack
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, bottom = SECTION_GAP)
-                    .heightIn(min = ButtonDefaults.MinHeight),
+                    .heightIn(min = LOADING_SIZE),
             ) {
                 CrossfadeLabel(
                     targetState = title(ui),
@@ -132,14 +135,17 @@ internal fun ShareSheet(onAnswer: (Choice) -> Unit, onCancel: () -> Unit, onBack
                 ) { text ->
                     Text(text, style = MaterialTheme.typography.titleLarge)
                 }
-                // Beside the title for as long as something is moving, and gone once it has arrived.
+                // Beside the title for as long as something is moving, and gone once it has arrived. The
+                // row keeps its height, and the title takes over the width as the indicator gives it up.
                 val motion = MaterialTheme.motionScheme
                 AnimatedVisibility(
                     visible = ui is Ui.Reading || ui is Ui.Copying,
-                    enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec()),
-                    exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec()),
+                    enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec()) +
+                            expandHorizontally(motion.fastSpatialSpec()),
+                    exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec()) +
+                            shrinkHorizontally(motion.fastSpatialSpec()),
                 ) {
-                    LoadingIndicator(Modifier.padding(start = CONTROL_GAP))
+                    LoadingIndicator(Modifier.padding(start = CONTROL_GAP).size(LOADING_SIZE))
                 }
             }
 
@@ -370,6 +376,9 @@ private fun number(bytes: Long, unit: Int): String {
 }
 
 private val UNITS = arrayOf("B", "KB", "MB", "GB", "TB")
+
+/** The size of a [LoadingIndicator] with its container, which its row keeps room for. */
+private val LOADING_SIZE = 48.dp
 
 /** How long the sheet shows where the files went before it closes by itself. */
 private const val AUTO_CLOSE_MS = 1_000L

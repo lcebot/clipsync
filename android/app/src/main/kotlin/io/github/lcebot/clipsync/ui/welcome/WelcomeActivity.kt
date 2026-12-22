@@ -9,7 +9,6 @@ import androidx.activity.viewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import io.github.lcebot.clipsync.ui.pair.PairEvent
 import io.github.lcebot.clipsync.ui.pair.PairSheetHost
 import io.github.lcebot.clipsync.ui.pair.PairViewModel
 import io.github.lcebot.clipsync.ui.theme.ClipSyncTheme
@@ -33,8 +32,10 @@ class WelcomeActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                pairing.events.collect { e ->
-                    if (e == PairEvent.CLOSED && pairing.keyChanged) {
+                // Whatever the event: a key the other device was still being asked for when the sheet was
+                // closed arrives after the sheet's own end.
+                pairing.events.collect { _ ->
+                    if (pairing.keyChanged && pairing.session.value == null) {
                         // The settings page behind treats this as pairing: auto-start back on, and
                         // its actions wait for the service to come up.
                         setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_KEY_CHANGED, true))

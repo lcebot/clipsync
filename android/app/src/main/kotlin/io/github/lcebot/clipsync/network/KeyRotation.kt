@@ -1,7 +1,8 @@
 package io.github.lcebot.clipsync.network
 
 import android.content.Context
-import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
 import io.github.lcebot.clipsync.config.Keys
 import io.github.lcebot.clipsync.config.Setting

@@ -28,11 +28,12 @@ import java.util.Collections
  *
  * **Which successor wins** when two devices were offline from each other, both passed 12h, and
  * both generated one. The rule is **the larger key, compared as text**. Not the earlier or the
- * later: that needs the two clocks to agree, and they do not, because the offset exchange that would
- * make them agree is a clock-offset exchange between peers, which is designed but not built. Comparing
- * the key material needs no clock, no extra state
- * and no round trip, gives a total order, and has every device reach the same verdict from what it
- * already holds. The loser's key is discarded unused, which costs nothing: neither had been adopted.
+ * later: that needs a clock the whole group shares, and there is none. A link estimates the offset
+ * between its own two ends (`Link.clockOffset`), which says nothing about a third device, and a
+ * verdict that depends on an estimate can differ from one device to the next. Comparing the key
+ * material needs no clock, no extra state and no round trip, gives a total order, and has every device
+ * reach the same verdict from what it already holds. The loser's key is discarded unused, which costs
+ * nothing: neither had been adopted.
  *
  * **A keyring, not one superseded key.** With a daily cycle, a tablet left in a drawer for a
  * few days comes back several keys behind, and accepting only the immediately preceding one would
@@ -45,10 +46,9 @@ import java.util.Collections
  *
  * ## What this cannot do
  *
- * There is **no clock agreement between devices**. The clock-offset exchange that would
- * provide it is designed and not built, so every deadline here is measured against the device's own
- * clock. The consequence
- * is bounded on purpose: a device is never told "retire at this instant", only "here is a successor",
+ * There is **no clock the group agrees on**, only the offset each link estimates between its two ends,
+ * so every deadline here is measured against the device's own clock. The consequence is bounded on
+ * purpose: a device is never told "retire at this instant", only "here is a successor",
  * and it retires on its own schedule while still accepting the old key for [KEYRING]
  * rotations. Two devices whose clocks differ by hours therefore rotate hours apart and never notice.
  */

@@ -1,7 +1,4 @@
-package io.github.lcebot.clipsync.sync
-
-import io.github.lcebot.clipsync.files.Files
-import io.github.lcebot.clipsync.security.Crypto
+package io.github.lcebot.clipsync.base
 
 import java.nio.charset.StandardCharsets
 
@@ -11,15 +8,15 @@ internal sealed interface Content {
     val sha: String
 
     /** The files it consists of, in order; none for text. */
-    val files: List<Files.Ref>
+    val files: List<FileRef>
 
     /** The user lifted the size limits for it. */
     val limitWaived: Boolean
 
     /** [toString] is what the log calls it. */
     class Text(val text: String) : Content {
-        override val sha: String = Crypto.sha256Hex(normalise(text))
-        override val files: List<Files.Ref> get() = emptyList()
+        override val sha: String = Hex.sha256(normalise(text))
+        override val files: List<FileRef> get() = emptyList()
         override val limitWaived: Boolean get() = false
 
         /** How long it is as the text limits count it. */
@@ -46,17 +43,17 @@ internal sealed interface Content {
         }
     }
 
-    class File(val ref: Files.Ref) : Content {
+    class File(val ref: FileRef) : Content {
         override val sha: String get() = ref.sha256
-        override val files: List<Files.Ref> get() = listOf(ref)
+        override val files: List<FileRef> get() = listOf(ref)
         override val limitWaived: Boolean get() = ref.limitWaived
 
         override fun toString(): String = ref.toString()
     }
 
-    class Group(val group: Files.Group) : Content {
+    class Group(val group: FileGroup) : Content {
         override val sha: String get() = group.sha256
-        override val files: List<Files.Ref> get() = group.members
+        override val files: List<FileRef> get() = group.members
         override val limitWaived: Boolean get() = group.limitWaived
 
         override fun toString(): String = group.toString()
@@ -98,16 +95,3 @@ internal class Clip(val content: Content, val ts: Long, val from: String) {
         }
     }
 }
-
-/**
- * A clip waiting to go out.
- *
- * @param since when it **first** went into the slot, for [ClipboardBridge.worthWaking].
- *              First, not last, and that distinction is what makes the wake window a bound at all. A
- *              file is released from the slot as soon as every link has been *offered* it, and put
- *              back by [ClipboardBridge.requeue] when the transfer that followed died with the file
- *              unanswered, so a file too large for the link it is crossing cycles through the slot
- *              indefinitely. Stamping each re-entry with the current time would restart the window on
- *              every cycle, letting a clip that can never be delivered keep the radio awake.
- */
-internal class Pending(val clip: Clip, val since: Long)

@@ -4,7 +4,7 @@ import android.content.Context
 import android.net.Network
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
-import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.base.Logger
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetSocketAddress
@@ -86,7 +86,7 @@ object Mdns {
         si.serviceType = type
         si.port = port
         if (txt != null) for ((k, v) in txt) si.setAttribute(k, v)
-        val a = Advert(nsd)
+        val a = Advert(nsd, type)
         try {
             nsd.registerService(si, NsdManager.PROTOCOL_DNS_SD, SHARED_EXECUTOR, a)
             return a
@@ -104,11 +104,14 @@ object Mdns {
      * and the reason the advertised name is only ever a label; who a peer *is* comes from
      * its HELLO and its handshake, never from what it advertises.
      */
-    class Advert internal constructor(private val nsd: NsdManager) : NsdManager.RegistrationListener, AutoCloseable {
+    class Advert internal constructor(
+        private val nsd: NsdManager,
+        private val type: String,
+    ) : NsdManager.RegistrationListener, AutoCloseable {
 
         override fun onServiceRegistered(si: NsdServiceInfo?) {
             // The name, as registered: mDNS may have suffixed it to resolve a collision.
-            Logger.i("advertising as \"" + si?.serviceName + "\" " + SERVICE_TYPE)
+            Logger.i("advertising as \"" + si?.serviceName + "\" " + type)
         }
 
         override fun onRegistrationFailed(si: NsdServiceInfo?, err: Int) {
@@ -153,9 +156,6 @@ object Mdns {
          * [advertise] (the three-argument one) for why this end neither sends nor consults one.
          */
         val attrs: Map<String, String> = attrs ?: emptyMap()
-
-        /** When this was last seen advertising, so a peer that goes quiet can be forgotten. */
-        val foundAt: Long = System.currentTimeMillis()
 
         override fun toString(): String = "$name $addrs"
     }

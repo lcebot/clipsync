@@ -3,7 +3,8 @@ package io.github.lcebot.clipsync.network
 import android.content.Context
 import android.net.Network
 import android.os.SystemClock
-import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
 import io.github.lcebot.clipsync.security.Crypto
 import io.github.lcebot.clipsync.security.Node
@@ -78,18 +79,6 @@ class Connection : AutoCloseable {
          */
         private const val HANDSHAKE_TIMEOUT_MS = 15_000
 
-        /**
-         * When bytes last moved over any connection, in either direction, on
-         * [SystemClock.elapsedRealtime]. It is what tells a device whose screen is off whether anything
-         * still goes on; see `FileExchange.movedAt`.
-         *
-         * Kept per piece of a frame and not per frame, because a chunk or a large text can take longer
-         * than any allowance to cross a slow link. A [keepsQuiet] frame does not count.
-         */
-        @Volatile
-        internal var movedAt = 0L
-            private set
-
         /** How much of a frame is written at once, and the longest one whose arrival is not looked into. */
         private const val PIECE = 32 * 1024
 
@@ -122,11 +111,13 @@ class Connection : AutoCloseable {
          * peers. [Dialing.toHost] still tries every address *that one name* resolves to,
          * which is the only sense in which alternatives exist here.
          */
-        fun toPeer(ctx: Context, cfg: Config, peer: String, net: Network?): Connection {
+        internal fun toPeer(
+            ctx: Context, cfg: Config, activity: ActivityClock, peer: String, net: Network?,
+        ): Connection {
             val keying = dialling(cfg)
             return closingOnFailure(Dialing.toHost(peer, cfg.port, net)) { s ->
                 Connection(keying, PROLOGUE_LINK, Node.identity(ctx), cfg.maxFrame(), cfg.port,
-                    Route(s, Via.DIRECT, peer), ctx, net)
+                    Route(s, Via.DIRECT, peer), ctx, net, activity)
             }
         }
 
@@ -160,11 +151,13 @@ class Connection : AutoCloseable {
          * key and the successor for anyone, a ring key only for a device on its trust list. Which
          * one authenticated is [matchedSecret].
          */
-        internal fun accept(ctx: Context, cfg: Config, trust: TrustList, s: Socket, net: Network?): Connection {
+        internal fun accept(
+            ctx: Context, cfg: Config, trust: TrustList, activity: ActivityClock, s: Socket, net: Network?,
+        ): Connection {
             if (cfg.keys.accepted().isEmpty()) throw IOException("no usable key to authenticate with")
             return Connection(Keying.AcceptAny { remoteStatic -> trust.candidates(cfg.keys, remoteStatic) },
                 PROLOGUE_LINK, Node.identity(ctx), cfg.maxFrame(), cfg.port,
-                Route(s, Via.INBOUND, callerOf(s)), ctx, net)
+                Route(s, Via.INBOUND, callerOf(s)), ctx, net, activity)
         }
 
         /** The address of an accepted socket's far end, without the host name Java may put before it. */
@@ -188,11 +181,13 @@ class Connection : AutoCloseable {
          *
          * @param net the active network, used to rank addresses by whether they are on-link
          */
-        fun toInstance(ctx: Context, cfg: Config, inst: Mdns.Instance, net: Network?): Connection {
+        internal fun toInstance(
+            ctx: Context, cfg: Config, activity: ActivityClock, inst: Mdns.Instance, net: Network?,
+        ): Connection {
             val keying = dialling(cfg)
             return closingOnFailure(Dialing.toInstance(ctx, inst, net)) { s ->
                 Connection(keying, PROLOGUE_LINK, Node.identity(ctx), cfg.maxFrame(), cfg.port,
-                    Route(s, Via.MDNS, inst.name), ctx, net)
+                    Route(s, Via.MDNS, inst.name), ctx, net, activity)
             }
         }
 
@@ -205,7 +200,7 @@ class Connection : AutoCloseable {
         fun data(cfg: Config, control: Connection, sha256: String, name: String): Connection {
             return closingOnFailure(Dialing.toPort(control)) { s ->
                 val c = Connection(dialling(cfg), PROLOGUE_LINK, control.me, cfg.maxFrame(), cfg.port,
-                    Route(s, control.via, "data"), null, control.network)
+                    Route(s, control.via, "data"), null, control.network, control.activity)
                 // The handshake is over once its third message is out: the peer sends no HELLO back,
                 // and its first frame waits on the file, a chunk read from wherever it lives, which
                 // is no reason to call it silent.
@@ -235,7 +230,7 @@ class Connection : AutoCloseable {
         fun pairTo(ctx: Context, s: Socket, key: (ByteArray) -> ByteArray, net: Network?): Connection {
             return closingOnFailure(s) {
                 val c = Connection(Keying.Dial(key), PROLOGUE_PAIR, Node.identity(ctx), PAIR_MAX_FRAME, 0,
-                    Route(s, Via.PAIR, s.remoteSocketAddress.toString()), null, net)
+                    Route(s, Via.PAIR, s.remoteSocketAddress.toString()), null, net, null)
                 // The provider's answer waits on a person reading a dialog (PairProvider.ASK_TIMEOUT_MS),
                 // so the short leash ends with the handshake.
                 c.setSoTimeout(READ_TIMEOUT_MS)
@@ -245,7 +240,7 @@ class Connection : AutoCloseable {
 
         fun pairAccept(ctx: Context, s: Socket, key: (ByteArray) -> ByteArray): Connection {
             return Connection(Keying.AcceptOne(key), PROLOGUE_PAIR, Node.identity(ctx), PAIR_MAX_FRAME, 0,
-                Route(s, Via.PAIR, callerOf(s)), null, null)
+                Route(s, Via.PAIR, callerOf(s)), null, null, null)
         }
 
         /** Two short JSON frames is all a pairing channel ever carries. */
@@ -306,6 +301,12 @@ class Connection : AutoCloseable {
      */
     val peerDevice: String
     private val sendLock = Any()
+
+    /**
+     * Told of each piece of a frame and not of each frame, because a chunk or a large text can take
+     * longer than any allowance to cross a slow link.
+     */
+    private val activity: ActivityClock?
 
     /** Which path this session came up on (for logs and the UI). */
     val via: Via
@@ -421,12 +422,11 @@ class Connection : AutoCloseable {
     fun sendHello(ctx: Context, clipTs: Long, clipSha: String?) {
         // Values, not a Context: Hello is the semantic layer and knows nothing about Android. The
         // two fields nothing else could supply are listenPort (an accepted connection cannot see
-        // our listening port any other way) and onMyLan, which is this end's verdict on whether the
-        // two are on one LAN and which the accepter takes as final. The accepter answers with the
-        // verdict it took.
+        // our listening port any other way) and onMyLan, which is the dialler's verdict on whether the
+        // two are on one LAN. The accepter takes it as final, and so has none of its own to declare.
         val election = Node.election(ctx)
         val mine = Hello.control(Node.session(), me.device, Node.name(), election.type,
-            election.persistent, Node.battery(ctx), clipTs, clipSha, declared?.lan ?: onMyLan, listenPort,
+            election.persistent, Node.battery(ctx), clipTs, clipSha, if (inbound) null else onMyLan, listenPort,
             Node.maxText, Node.maxFile, Node.maxFileLocal)
         // Once per process, and here rather than at start-up because this is the only place a real
         // outgoing declaration exists: the thing being checked is what control() built, not a
@@ -549,11 +549,14 @@ class Connection : AutoCloseable {
      *                 without the code fails at the handshake exactly as a wrong PSK does.
      * @param prologue [PROLOGUE_LINK] or [PROLOGUE_PAIR]
      * @param me       the identity this end proves
+     * @param activity told of all that moves, except frames that [keepsQuiet]; null for
+     *                 pairing, which keeps nobody awake
      */
     private constructor(
         keying: Keying, prologue: ByteArray, me: Node.Identity, maxFrame: Int, listenPort: Int,
-        route: Route, ctx: Context?, net: Network?,
+        route: Route, ctx: Context?, net: Network?, activity: ActivityClock?,
     ) {
+        this.activity = activity
         this.maxFrame = maxFrame
         this.listenPort = listenPort
         this.me = me
@@ -669,7 +672,7 @@ class Connection : AutoCloseable {
             val n = Math.min(PIECE, len - off)
             out.write(frame, off, n)
             off += n
-            if (!keepsQuiet(type)) movedAt = SystemClock.elapsedRealtime()
+            if (!keepsQuiet(type)) activity?.touch()
         }
         out.flush()
     }
@@ -775,10 +778,10 @@ class Connection : AutoCloseable {
             if (n < 0) throw EOFException()
             off += n
             // The type is known only once the frame is whole, but none that keeps quiet is this long.
-            if (len > PIECE) movedAt = SystemClock.elapsedRealtime()
+            if (len > PIECE) activity?.touch()
         }
         val f = frameOf(pt, rx.openInto(ct, 0, len, pt, 0))
-        if (!keepsQuiet(f.type)) movedAt = SystemClock.elapsedRealtime()
+        if (!keepsQuiet(f.type)) activity?.touch()
         return f
     }
 

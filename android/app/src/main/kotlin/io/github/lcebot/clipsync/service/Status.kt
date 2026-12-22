@@ -1,7 +1,7 @@
 package io.github.lcebot.clipsync.service
 
 import android.content.Context
-import io.github.lcebot.clipsync.files.Files
+import io.github.lcebot.clipsync.base.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -250,14 +250,14 @@ object Status {
      * the same time interleave their bytes. The reader's catch-all then yields a stopped snapshot,
      * so the chip blinks *Stopped*, the button blinks *Start*, and pressing it in that window starts
      * the service instead of reloading it. A per-thread tmp name would also work; serialising is
-     * cheaper to be sure of. Only the service's process writes this file, so [Files.locked] has
+     * cheaper to be sure of. Only the service's process writes this file, so [AtomicFile.locked] has
      * nothing to add.
      */
     fun write(ctx: Context, status: JSONObject, now: Long) {
         synchronized(classLock) {
             try {
                 val s = status.put("ts", now).toString()
-                Files.atomicWrite(file(ctx)) { out -> out.write(s.toByteArray(StandardCharsets.UTF_8)) }
+                AtomicFile.write(file(ctx)) { out -> out.write(s.toByteArray(StandardCharsets.UTF_8)) }
             } catch (ignored: Exception) {
             }
         }

@@ -1,14 +1,16 @@
 package io.github.lcebot.clipsync.sync
 
 import android.content.Context
-import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.base.FileRef
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.base.Wire
+import io.github.lcebot.clipsync.files.ChunkSource
 import io.github.lcebot.clipsync.files.CopyProgress
-import io.github.lcebot.clipsync.files.Files
+import io.github.lcebot.clipsync.files.Partial
 import io.github.lcebot.clipsync.files.Ranges
 import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.Frames
 import io.github.lcebot.clipsync.network.Hello
-import io.github.lcebot.clipsync.network.Wire
 
 import org.json.JSONObject
 import java.io.IOException
@@ -24,7 +26,7 @@ internal class Serving internal constructor(
     private val ctx: Context,
     private val fetches: Fetches,
     private val relay: RelayServing,
-    private val refFor: (String) -> Files.Ref?,
+    private val refFor: (String) -> FileRef?,
 ) {
     /** Connections a peer opened to pull a file from this device, and has not got all of yet. */
     private val pulls = java.util.concurrent.atomic.AtomicInteger()
@@ -124,7 +126,7 @@ internal class Serving internal constructor(
             return
         }
         val buf = ByteArray(Wire.CHUNK)
-        Files.ChunkSource(ctx, f).use { src ->
+        ChunkSource(ctx, f).use { src ->
             for (r in Ranges.of(msg.optJSONArray("ranges"), Wire.chunks(f.size)))
                 for (i in r[0] until r[1]) {
                     val len = src.read(i, buf)
@@ -146,7 +148,7 @@ internal class Serving internal constructor(
      * when it is published, so chunks are read from the same place before and after that.
      */
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-    private fun serveRelayPull(c: Connection, sha: String, msg: JSONObject, p: Files.Partial) {
+    private fun serveRelayPull(c: Connection, sha: String, msg: JSONObject, p: Partial) {
         val n = p.n
         val buf = ByteArray(Wire.CHUNK)
         var served = 0
@@ -177,7 +179,7 @@ internal class Serving internal constructor(
                     }
                     p.hasChunk(i)
                 }
-                // Outside the monitor on purpose. Files.Partial.write() records every chunk under the
+                // Outside the monitor on purpose. Partial.write() records every chunk under the
                 // same monitor, so a send that blocks in here would stall every chunk the origin's
                 // push threads are trying to store for this file, a slow reader on one relayed copy
                 // holding up the download itself. Nothing below needs the lock: the decision was

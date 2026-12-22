@@ -1,7 +1,8 @@
 package io.github.lcebot.clipsync.files
 
+import io.github.lcebot.clipsync.base.Clip
+import io.github.lcebot.clipsync.base.Hex
 import io.github.lcebot.clipsync.network.Link
-import io.github.lcebot.clipsync.sync.Clip
 
 import org.json.JSONArray
 import org.json.JSONObject
@@ -54,6 +55,14 @@ internal data class Offer(
      */
     data class Place(val group: String, val index: Int, val count: Int, val total: Long)
 
+    /**
+     * Can this be used at all? A digest becomes the name of a file here ([Partial]), so nothing
+     * but a digest passes for one.
+     */
+    val wellFormed: Boolean
+        get() = Hex.isDigest(sha) && (place == null || Hex.isDigest(place.group) && place.total >= 0 &&
+                place.index in 0 until place.count)
+
     /** Is this an older clip than the one [other] offers? Both versions are in this device's clock. */
     fun olderThan(other: Offer): Boolean = Clip.compareVersion(ts, from, other.ts, other.from) < 0
 
@@ -87,7 +96,7 @@ internal data class Offer(
     companion object {
         /**
          * Read the header [l]'s peer sent. Never throws over a field that is missing or of the wrong
-         * type; the caller refuses what it cannot use.
+         * type; the caller refuses what is not [wellFormed].
          */
         fun parse(o: JSONObject, l: Link): Offer {
             val to = LinkedHashSet<String>()

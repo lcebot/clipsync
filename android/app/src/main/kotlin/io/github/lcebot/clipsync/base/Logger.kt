@@ -1,4 +1,4 @@
-package io.github.lcebot.clipsync
+package io.github.lcebot.clipsync.base
 
 import android.app.Application
 import android.content.Context

@@ -6,16 +6,17 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import io.github.lcebot.clipsync.Logger
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.SyncService
+import io.github.lcebot.clipsync.base.FileGroup
+import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.Config
 import io.github.lcebot.clipsync.config.Setting
 import io.github.lcebot.clipsync.files.CopyProgress
-import io.github.lcebot.clipsync.files.Files
-import io.github.lcebot.clipsync.files.SharedFiles
+import io.github.lcebot.clipsync.files.ProviderFiles
 import io.github.lcebot.clipsync.service.Status
 import io.github.lcebot.clipsync.sync.ClipboardBridge
+import io.github.lcebot.clipsync.sync.SharedFiles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -158,7 +159,7 @@ internal object ShareJob {
      * the user having chosen it.
      */
     private suspend fun size(ctx: Context, uris: List<Uri>) {
-        val described = uris.map { Files.describe(ctx, it) }
+        val described = uris.map { ProviderFiles.describe(ctx, it) }
         val total = described.sumOf { Math.max(0L, it.second) }
         val p = Config.raw(ctx)
         val internet = Setting.MAX_FILE_BYTES.of(p)
@@ -227,7 +228,7 @@ internal object ShareJob {
                 val name = r.names[i]
                 show(job, Ui.Copying(r.uris.size, going, done / halves, r.total, name))
                 try {
-                    files.copy(uri, name, Files.mimeOf(ctx, uri, name)) { n ->
+                    files.copy(uri, name, ProviderFiles.mimeOf(ctx, uri, name)) { n ->
                         job.ensureActive()
                         done += n
                         val now = System.nanoTime()
@@ -272,7 +273,7 @@ internal object ShareJob {
         val held = try { clipboard?.primaryClip } catch (e: Exception) { null }
         if (held != null) shared.clip = held
         // The id the copy goes out under: a single file is offered as itself, several as a group.
-        val sha = if (refs.size == 1) refs[0].sha256 else Files.groupId(refs.map { it.sha256 })
+        val sha = if (refs.size == 1) refs[0].sha256 else FileGroup.idOf(refs.map { it.sha256 })
 
         if (!r.alive) {
             // No service to let go of the shares before this one, and none that uses them.

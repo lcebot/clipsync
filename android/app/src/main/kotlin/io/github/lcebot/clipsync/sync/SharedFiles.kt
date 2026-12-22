@@ -1,12 +1,13 @@
-package io.github.lcebot.clipsync.files
+package io.github.lcebot.clipsync.sync
 
 import android.content.Context
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
-import io.github.lcebot.clipsync.Logger
-import io.github.lcebot.clipsync.security.Crypto
-import io.github.lcebot.clipsync.sync.ClipboardBridge
+import io.github.lcebot.clipsync.base.FileRef
+import io.github.lcebot.clipsync.base.Hex
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.files.ProviderFiles
 
 import java.io.File
 import java.io.FileOutputStream
@@ -24,7 +25,7 @@ import java.security.MessageDigest
  *
  * They live in the cache and not in the received files folder, because the user has these files
  * already: a second copy there would show up in galleries, and would spend the folder's size limit
- * and push received files out. That also leaves them out of [FileCache] and its retention. They are
+ * and push received files out. That also leaves them out of `FileCache` and its retention. They are
  * kept for as long as something uses them and no longer, see [sweep]. The system may clear a cache
  * whenever it wants the space, so every reader has to expect a copy to be gone, see [isGone].
  *
@@ -92,7 +93,7 @@ internal object SharedFiles {
             val file = File(folder, diskName(name, mime))
             val md = MessageDigest.getInstance("SHA-256")
             var total = 0L
-            Files.open(ctx, src).use { inp ->
+            ProviderFiles.open(ctx, src).use { inp ->
                 FileOutputStream(file).use { out ->
                     val buf = ByteArray(256 * 1024)
                     while (true) {
@@ -105,17 +106,17 @@ internal object SharedFiles {
                     }
                 }
             }
-            copied.add(Copied(index, file.name, name, mime, total, Crypto.toHex(md.digest())))
+            copied.add(Copied(index, file.name, name, mime, total, Hex.encode(md.digest())))
         }
 
         /** Every file is copied: the files as the clipboard and the transfers use them. */
         @Throws(IOException::class)
-        fun finish(): List<Files.Ref> {
+        fun finish(): List<FileRef> {
             val done = File(root(ctx), share.toString())
             if (!dir.renameTo(done)) throw IOException("cannot rename $dir")
             val refs = copied.map { c ->
                 val uri = FileProvider.getUriForFile(ctx, authority(ctx), File(File(done, c.index.toString()), c.file))
-                Files.Ref(uri, c.name, c.mime, c.size, c.sha256)
+                FileRef(uri, c.name, c.mime, c.size, c.sha256)
             }
             finished = true
             return refs

@@ -5,8 +5,8 @@ package io.github.lcebot.clipsync.service
 import android.content.Context
 import android.net.Network
 import android.os.SystemClock
-import io.github.lcebot.clipsync.Logger
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.Config
 import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.DeviceState
@@ -112,13 +112,14 @@ internal class Discovery(
         /** How often to browse while the screen is on. Off, the device is not looking for anything. */
         private const val REBROWSE_MS = 60_000L
         /**
-         * How long an advertisement stays believed after it was last seen.
+         * How many browses in a row have to miss an advertisement before it is no longer believed.
          *
-         * Longer than one browse interval on purpose: multicast is lossy, and a peer missed by a
-         * single browse must not lose its dialer and its back-off only to have them rebuilt a minute
-         * later. Four windows is long enough that a real absence is the only thing that reaches it.
+         * More than one, because multicast is lossy, and a peer missed by a single browse must not lose
+         * its dialer and its back-off only to have them rebuilt a minute later. Browses and not minutes,
+         * because a sleeping device does not browse, and time that passed without a look says nothing
+         * about whether the peer is there.
          */
-        private const val MDNS_FORGET_MS = 4 * REBROWSE_MS
+        private const val MDNS_MISSES = 4
     }
 
     // ------------------------------------------------------------------ listening
@@ -284,7 +285,9 @@ internal class Discovery(
             val it = dialers.entries.iterator()
             while (it.hasNext()) {
                 val e = it.next()
-                if (!want.contains(e.key)) { cancel.add(e.value); it.remove() }
+                // A link that came up while the browse gave its peer up is kept, and looked at again next time.
+                val linked = cfg.discovery && isMdns(e.key) && e.value.live?.isOpen() == true
+                if (!want.contains(e.key) && !linked) { cancel.add(e.value); it.remove() }
             }
             for (t in want) {
                 if (dialers.containsKey(t) || selfTargets.contains(Config.normalisePeer(t))) continue
@@ -601,13 +604,13 @@ internal class Discovery(
             // A deadline and a loop, not a bare wait(ms): a single wait returns on ANY notify, and
             // on a spurious wake-up too. Waiting out the remainder each time is what makes the
             // logged interval the interval that is served.
-            val until = System.currentTimeMillis() + wait
+            val until = SystemClock.elapsedRealtime() + wait
             synchronized(retry) {
                 while (device.isRunning() && !stop) {
                     // Asked under the monitor that linkReleased() notifies on, so a link that closed
                     // between this dialler deferring to it and this wait is not slept through.
                     if (deferralLapsed()) { backoff = BACKOFF_MIN_MS; return }
-                    val left = until - System.currentTimeMillis()
+                    val left = until - SystemClock.elapsedRealtime()
                     if (left <= 0) break
                     val was = backoff
                     try { (retry as Object).wait(left) } catch (ignored: InterruptedException) { return }
@@ -624,10 +627,12 @@ internal class Discovery(
      * Peers seen advertising on the LAN, by advertised name.
      *
      * A browse is a multicast round trip and a radio wake-up, so its result is kept rather than
-     * repeated per dial, but with a short lifetime ([MDNS_FORGET_MS]), so a laptop leaving
-     * the network is noticed rather than believed for a whole day.
+     * repeated per dial, but only until a few browses in a row have missed it ([MDNS_MISSES]), so a
+     * laptop leaving the network is noticed rather than believed for a whole day.
      */
     private val discovered: MutableMap<String, Mdns.Instance> = java.util.concurrent.ConcurrentHashMap()
+    /** How many browses in a row have missed each of [discovered]. Under [browseLock]. */
+    private val missed: MutableMap<String, Int> = HashMap()
     /** Why nothing has been found, for the sheet; null once discovery has a peer of its own. */
     @Volatile
     private var discoveryState: String? = null
@@ -658,6 +663,7 @@ internal class Discovery(
         synchronized(browseLock) {
             era++
             discovered.clear()
+            missed.clear()
         }
         synchronized(dialers) { selfTargets.clear() }
     }
@@ -707,13 +713,25 @@ internal class Discovery(
         val began = era
         val net = host.activeNetwork()
         val found = Mdns.discover(ctx, net, device.config().mdnsTimeoutMs.toLong())
+        // An open link is better evidence of its peer than an advertisement, which some networks filter,
+        // and a target that is dropped takes its link with it.
+        val linked = snapshotDialers().filter { isMdns(it.target) && it.live?.isOpen() == true }
+            .map { instanceOf(it.target) }.toSet()
         synchronized(browseLock) {
             if (began != era) return        // see [era]; the loop browses again at once
             // Our own advertisement is on the same LAN we are browsing, so we find ourselves every time.
             // The handshake is what proves it, and syncDialers() leaves out what it proved.
             for (i in found) discovered[i.name] = i
-            val now = System.currentTimeMillis()
-            discovered.values.removeIf { i -> now - i.foundAt > MDNS_FORGET_MS }
+            val here = found.map { it.name }.toSet() + linked
+            missed.keys.removeAll(here)
+            for (name in discovered.keys - here) {
+                val times = (missed[name] ?: 0) + 1
+                missed[name] = times
+                if (times >= MDNS_MISSES) {
+                    discovered.remove(name)
+                    missed.remove(name)
+                }
+            }
         }
         // This device's own advertisement is no peer found.
         val none = synchronized(dialers) { discovered.keys.all { Config.normalisePeer(MDNS + it) in selfTargets } }

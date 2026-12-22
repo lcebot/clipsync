@@ -1,10 +1,10 @@
 package io.github.lcebot.clipsync.config
 
 import android.content.Context
-import io.github.lcebot.clipsync.Logger
-import io.github.lcebot.clipsync.files.Files
-import io.github.lcebot.clipsync.network.Wire
-import io.github.lcebot.clipsync.security.Crypto
+import io.github.lcebot.clipsync.base.AtomicFile
+import io.github.lcebot.clipsync.base.Hex
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.base.Wire
 
 import java.io.File
 import java.io.FileInputStream
@@ -43,7 +43,7 @@ import java.util.Properties
  *
  * So the protection is the three things that actually apply here: the file lives in the app's
  * private directory, `android:allowBackup="false"` keeps it out of cloud and adb backups,
- * and it is written through [Files.atomicWrite] so it is never observed half-written. The key
+ * and it is written through [AtomicFile.write] so it is never observed half-written. The key
  * material in `String` form is deliberately confined to this class, [Keys.Schedule] and
  * the pairing exchange; everywhere else it is a `byte[]` that can be, and is, zeroed.
  */
@@ -99,7 +99,7 @@ class Config private constructor(p: Properties) {
         // Unreachable through the ordinary path, because from() has already run checkPsk, but this
         // constructor takes a Properties and a future caller could skip that. A null key would not
         // fail here; it would fail later, inside a handshake, as an obscure NPE on a worker thread.
-        psk = Crypto.fromHex(pskHex) ?: throw IllegalArgumentException("psk: must be 64 hex characters")
+        psk = Hex.decode(pskHex) ?: throw IllegalArgumentException("psk: must be 64 hex characters")
         rotate = Setting.PSK_ROTATE.of(p)
         relayOptOut = Setting.RELAY_OPT_OUT.of(p)
         keys = schedule(p)
@@ -379,12 +379,12 @@ class Config private constructor(p: Properties) {
          * [save], if what is stored still is what the caller decided on: `still` looks at the stored
          * values, and nothing is written when it says no.
          *
-         * Read, ask, merge and replace are one step under [Files.locked], because the settings screen and
+         * Read, ask, merge and replace are one step under [AtomicFile.locked], because the settings screen and
          * the service both save and each keeps the other's values by merging over what it has read.
          * The read is a fresh one: the cache tells a change by stamp and length, and a rotation in the
          * other process can leave both as they were.
          *
-         * Atomically, through [Files.atomicWrite]: this file carries the PSK, it is rewritten
+         * Atomically, through [AtomicFile.write]: this file carries the PSK, it is rewritten
          * every time a peer reports a key schedule, and a process killed halfway through an in-place
          * rewrite leaves a key file that no longer parses, which the service reports as "invalid
          * config" and which survives every restart, so the only way out is to pair every device again.
@@ -392,13 +392,13 @@ class Config private constructor(p: Properties) {
         @Throws(IOException::class)
         internal fun saveIf(ctx: Context, values: Properties, still: (Properties) -> Boolean): Config? {
             val file = File(ctx.filesDir, FILE)
-            return Files.locked(file) {
+            return AtomicFile.locked(file) {
                 invalidate()
                 val p = raw(ctx)
                 if (!still(p)) return@locked null
                 for (k in values.stringPropertyNames()) p.setProperty(k, jtrim(values.getProperty(k)))
                 val c = from(p)                       // throws before anything is written
-                Files.atomicWrite(file) { out -> p.store(out, "written by ClipSync MainActivity") }
+                AtomicFile.write(file) { out -> p.store(out, "written by ClipSync MainActivity") }
                 invalidate()       // the next raw() must see what was just written, mtime tick or not
                 c
             }

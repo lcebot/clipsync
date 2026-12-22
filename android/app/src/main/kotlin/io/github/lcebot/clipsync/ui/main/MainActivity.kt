@@ -18,8 +18,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import io.github.lcebot.clipsync.Logger
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.ui.pair.PairEvent
 import io.github.lcebot.clipsync.ui.pair.PairSheetHost
 import io.github.lcebot.clipsync.ui.pair.PairViewModel

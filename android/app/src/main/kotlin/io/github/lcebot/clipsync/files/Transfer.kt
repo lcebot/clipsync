@@ -1,11 +1,12 @@
 package io.github.lcebot.clipsync.files
 
 import android.content.Context
-import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.base.FileRef
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
 import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.Frames
-import io.github.lcebot.clipsync.network.Wire
 import io.github.lcebot.clipsync.security.Node
 import org.json.JSONArray
 import org.json.JSONObject
@@ -18,7 +19,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Upload, from the phone to the PC: the PC's WANT names the missing chunk ranges; they are
  * striped across N workers, each opening its own data connection (HELLO role=data) and pushing
  * CHUNK frames. Download, from the PC to the phone: each worker sends PULL for its stripe and writes the CHUNKs it gets
- * into the shared [Files.Partial].  [abort] stops every worker at the next chunk;
+ * into the shared [Partial].  [abort] stops every worker at the next chunk;
  * whatever was written stays on disk for a later resume.
  */
 class Transfer private constructor(
@@ -27,8 +28,8 @@ class Transfer private constructor(
     route: PeerRoute,
     sha: String,
     upload: Boolean,
-    ref: Files.Ref?,
-    partial: Files.Partial?,
+    ref: FileRef?,
+    partial: Partial?,
     ranges: List<IntArray>,
     done: Done?,
 ) {
@@ -36,8 +37,8 @@ class Transfer private constructor(
 
     val sha256: String = sha
     val upload: Boolean = upload
-    val ref: Files.Ref? = ref              // upload
-    val partial: Files.Partial? = partial  // download
+    val ref: FileRef? = ref              // upload
+    val partial: Partial? = partial  // download
     private val ctx: Context = ctx
     private val cfg: Config = cfg
     /**
@@ -147,7 +148,7 @@ class Transfer private constructor(
 
     private fun push(c: Connection, mine: List<Int>) {
         val buf = ByteArray(Wire.CHUNK)
-        Files.ChunkSource(ctx, checkNotNull(ref)).use { src ->
+        ChunkSource(ctx, checkNotNull(ref)).use { src ->
             for (idx in mine) {
                 if (aborted.get()) return
                 val len = src.read(idx, buf)
@@ -227,12 +228,12 @@ class Transfer private constructor(
     }
 
     companion object {
-        internal fun upload(ctx: Context, cfg: Config, route: PeerRoute, ref: Files.Ref, ranges: List<IntArray>,
+        internal fun upload(ctx: Context, cfg: Config, route: PeerRoute, ref: FileRef, ranges: List<IntArray>,
                             done: Done?): Transfer {
             return Transfer(ctx, cfg, route, ref.sha256, true, ref, null, ranges, done)
         }
 
-        internal fun download(ctx: Context, cfg: Config, route: PeerRoute, p: Files.Partial, done: Done?): Transfer {
+        internal fun download(ctx: Context, cfg: Config, route: PeerRoute, p: Partial, done: Done?): Transfer {
             return Transfer(ctx, cfg, route, p.sha256, false, null, p, p.missing(), done)
         }
     }

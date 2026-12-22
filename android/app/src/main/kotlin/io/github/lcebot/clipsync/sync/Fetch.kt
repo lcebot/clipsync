@@ -2,10 +2,11 @@ package io.github.lcebot.clipsync.sync
 
 import android.content.Context
 import android.net.Uri
-import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.files.FileTimer
-import io.github.lcebot.clipsync.files.Files
 import io.github.lcebot.clipsync.files.Offer
+import io.github.lcebot.clipsync.files.Partial
 import io.github.lcebot.clipsync.files.PeerRoute
 import io.github.lcebot.clipsync.files.Ranges
 import io.github.lcebot.clipsync.files.Transfer
@@ -13,7 +14,6 @@ import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Frames
 import io.github.lcebot.clipsync.network.Link
-import io.github.lcebot.clipsync.network.Wire
 
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -36,7 +36,7 @@ import java.util.concurrent.ConcurrentHashMap
  * @param before  the called-off fetch this one replaced, while something of that one still winds
  *                down. It writes to the same [partial], so this fetch is not over before it is.
  */
-internal class Fetch(val partial: Files.Partial, offer: Offer, origin: Link, private val before: Fetch?) {
+internal class Fetch(val partial: Partial, offer: Offer, origin: Link, private val before: Fetch?) {
     /**
      * How a fetch ends without the file, weakest first: a fetch called off for two reasons ends as
      * the stronger, because a source that withdrew the file says more than this device having moved on
@@ -169,7 +169,7 @@ internal class Fetch(val partial: Files.Partial, offer: Offer, origin: Link, pri
  * - *Called off*: by a newer clip or offer here, a reload, or an ABORT from its source. What carries
  *   it is stopped, no relay is waited on for it, and it ends once the last of that is out, at once
  *   when nothing is running. Being offered again before then replaces it with a new fetch over the
- *   same [Files.Partial].
+ *   same [Partial].
  * - *Finishing*: every chunk is in, whatever was called off in the meantime. It ends with the file
  *   filed, or as failed when the bytes do not match the hash.
  *
@@ -177,7 +177,7 @@ internal class Fetch(val partial: Files.Partial, offer: Offer, origin: Link, pri
  * that still turns up for it finds no transfer in progress.
  *
  * **Locking.** One monitor, this object's, guards the map and the state of every fetch in it, and it is
- * never held across a call into another class that locks, [Files.Partial] included. The one exception
+ * never held across a call into another class that locks, [Partial] included. The one exception
  * is opening the partial file, which has to be a single step with looking the hash up, or two peers
  * offering the same file would each open one. A decision taken outside the monitor is checked against
  * [Fetch.asked] when it is carried out, so that a WANT sent in between wins.
@@ -224,7 +224,7 @@ internal class Fetches internal constructor(
      * The partial file of `sha` while a live fetch is filling it: from its first chunk on, so that it
      * can be read from, and until its last, from which on the complete file is what counts.
      */
-    internal fun arriving(sha: String): Files.Partial? {
+    internal fun arriving(sha: String): Partial? {
         val f = synchronized(this) { fetches[sha]?.takeIf { !it.finishing && it.calledOff == null } }
         return f?.partial?.takeIf { it.haveCount() > 0 && !it.complete() }
     }
@@ -320,8 +320,8 @@ internal class Fetches internal constructor(
             return had
         }
         val path = device.config().relativePath
-        val p: Files.Partial = had?.partial ?: Files.Partial.resume(ctx, offer.sha) ?: try {
-            Files.Partial.create(ctx, path, offer.name, offer.mime, offer.size, offer.sha)
+        val p: Partial = had?.partial ?: Partial.resume(ctx, offer.sha) ?: try {
+            Partial.create(ctx, path, offer.name, offer.mime, offer.size, offer.sha)
         } catch (e: Exception) {
             Logger.w("cannot open a file for " + offer.name + " under " + path + ": " + e)
             return null

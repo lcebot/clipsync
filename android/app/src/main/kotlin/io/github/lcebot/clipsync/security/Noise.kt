@@ -1,5 +1,7 @@
 package io.github.lcebot.clipsync.security
 
+import io.github.lcebot.clipsync.base.Hex
+
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
@@ -55,10 +57,10 @@ object Noise {
     const val MSG3_LEN = DH_LEN + TAG_LEN + TAG_LEN
 
     /** SubjectPublicKeyInfo for X25519 (OID 1.3.101.110) up to the 32 key bytes. */
-    private val X509_PREFIX = Crypto.fromHex("302a300506032b656e032100")!!
+    private val X509_PREFIX = Hex.decode("302a300506032b656e032100")!!
 
     /** PrivateKeyInfo for X25519 up to the 32 key bytes. */
-    private val PKCS8_PREFIX = Crypto.fromHex("302e020100300506032b656e04220420")!!
+    private val PKCS8_PREFIX = Hex.decode("302e020100300506032b656e04220420")!!
 
     /** The X25519 base point, u = 9 (RFC 7748 section 4.1). */
     private val BASE_POINT = ByteArray(DH_LEN).also { it[0] = 9 }
@@ -101,7 +103,7 @@ object Noise {
 
     /** A `device`: the first 16 bytes of SHA-256 over the identity public key, as 32 hex digits. */
     fun fingerprint(publicKey: ByteArray): String {
-        return Crypto.toHex(MessageDigest.getInstance("SHA-256").digest(publicKey).copyOfRange(0, 16))
+        return Hex.encode(MessageDigest.getInstance("SHA-256").digest(publicKey).copyOfRange(0, 16))
     }
 
     /**

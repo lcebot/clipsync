@@ -1,8 +1,8 @@
 package io.github.lcebot.clipsync.network
 
-import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
-import io.github.lcebot.clipsync.files.CopyProgress
 import io.github.lcebot.clipsync.security.Node
 
 import org.json.JSONArray
@@ -20,13 +20,15 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * **Locking.** None of its own. Every map here is a concurrent one, and the one compound step,
  * taking a link out of the map and letting its peer go, is made to happen once by a conditional
- * remove rather than by a monitor.
+ * remove rather than by a monitor. A roster is read and sent under a lock of the link it goes out on.
  *
  * @param config     the configuration in force, for the file limit of each link
+ * @param send       runs work that writes to a socket on another thread
  * @param onPeerGone called once for each peer [release] lets go, after its roster is dropped
  */
 internal class PeerRegistry(
     private val config: () -> Config,
+    private val send: (() -> Unit) -> Unit,
     private val onPeerGone: (String) -> Unit,
 ) {
     /**
@@ -286,7 +288,6 @@ internal class PeerRegistry(
     fun release(l: Link) {
         val pid = l.peerSession()
         if (!byPeer.remove(pid, l)) return
-        CopyProgress.drop(pid)
         rosters.remove(pid)
         broadcastPeers()
         onPeerGone(pid)
@@ -299,34 +300,64 @@ internal class PeerRegistry(
      * whole network a view two hops wide, which is exactly what an OFFER's `to` list and a
      * relay election need and neither can work without.
      */
-    private fun sendPeers(c: Connection) {
+    private fun sendPeers(l: Link) {
+        val c = l.connection()
         try {
-            val entries = ArrayList<RosterEntry>()
-            for (peer in byPeer.values) {
-                val pc = peer.connection()
-                val pid = pc.peerInfo.session
-                if (peer.isOpen() && pid != c.peerInfo.session) {
-                    // Our link to that peer, which is what lets the receiver of this roster tell
-                    // whether we could fetch a file for it, and how large.
-                    val i = pc.peerInfo
-                    entries.add(RosterEntry(pid, pc.peerDevice, i.label, i.type, i.persistent, i.battery, i.lan,
-                            pc.fileLimit(config())))
-                }
+            // Read under the lock it is sent under, so that the last roster a peer gets is the newest.
+            synchronized(l.rosterLock) {
+                val entries = rosterFor(c)
+                val arr = JSONArray()
+                for (e in entries) arr.put(e.toJson())
+                c.sendJson(Wire.T_PEERS, JSONObject().put("peers", arr))
+                Logger.i("sent roster to " + c.peerInfo.label + ": " + entries.size + " peer(s) [" +
+                        (if (entries.isNotEmpty()) names(entries) else "empty") + "]")
             }
-            val arr = JSONArray()
-            for (e in entries) arr.put(e.toJson())
-            c.sendJson(Wire.T_PEERS, JSONObject().put("peers", arr))
-            Logger.i("sent roster to " + c.peerInfo.label + ": " + entries.size + " peer(s) [" +
-                    (if (entries.isNotEmpty()) names(entries) else "empty") + "]")
         } catch (e: Exception) {
             Logger.i("could not send peers to " + c.peerInfo.label + ": " + e)
         }
     }
 
-    /** Send an updated T_PEERS to every connected peer. */
-    fun broadcastPeers() {
+    private fun rosterFor(c: Connection): List<RosterEntry> {
+        val entries = ArrayList<RosterEntry>()
+        for (peer in byPeer.values) {
+            val pc = peer.connection()
+            val pid = pc.peerInfo.session
+            if (peer.isOpen() && pid != c.peerInfo.session) {
+                // Our link to that peer, which is what lets the receiver of this roster tell
+                // whether we could fetch a file for it, and how large.
+                val i = pc.peerInfo
+                entries.add(RosterEntry(pid, pc.peerDevice, i.label, i.type, i.persistent, i.battery, i.lan,
+                        pc.fileLimit(config())))
+            }
+        }
+        return entries
+    }
+
+    /**
+     * `own` is up: send an updated T_PEERS to every connected peer, to its own first and on this thread,
+     * because the clip that follows on it is judged by what the roster says.
+     */
+    fun announcePeers(own: Link) {
+        sendPeers(own)
+        broadcastPeers(own)
+    }
+
+    /**
+     * Send an updated T_PEERS to every connected peer but `except`.
+     *
+     * Each off this thread, so that a peer that has gone without closing holds up only itself, and at most
+     * one at a time for a link, so that threads do not pile up on it. One asked for meanwhile is sent by
+     * the same thread, once.
+     */
+    private fun broadcastPeers(except: Link? = null) {
         for (l in byPeer.values) {
-            if (l.isOpen()) sendPeers(l.connection())
+            if (l === except || !l.isOpen() || l.rostersAsked.getAndIncrement() > 0) continue
+            send {
+                do {
+                    val asked = l.rostersAsked.get()
+                    sendPeers(l)
+                } while (!l.rostersAsked.compareAndSet(asked, 0))
+            }
         }
     }
 

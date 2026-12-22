@@ -1,9 +1,10 @@
 package io.github.lcebot.clipsync.security
 
 import android.content.Context
-import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.base.AtomicFile
+import io.github.lcebot.clipsync.base.Hex
+import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.Keys
-import io.github.lcebot.clipsync.files.Files
 
 import org.json.JSONArray
 import org.json.JSONObject
@@ -79,7 +80,7 @@ internal class TrustList private constructor(private val file: File) {
             val o = JSONObject()
             for ((k, devices) in lists) o.put(k, JSONArray(devices))
             val s = JSONObject().put("v", 1).put("keys", o).toString(1) + "\n"
-            Files.atomicWrite(file) { out -> out.write(s.toByteArray(StandardCharsets.UTF_8)) }
+            AtomicFile.write(file) { out -> out.write(s.toByteArray(StandardCharsets.UTF_8)) }
         } catch (e: Exception) {
             Logger.w("trust: could not save " + file.name + ": " + e)
         }
@@ -98,9 +99,9 @@ internal class TrustList private constructor(private val file: File) {
             for (h in sched.accepted()) {
                 // One malformed entry must not fail the whole accept: skipping it costs one peer
                 // that happens to hold that key, while failing here would refuse every inbound
-                // connection this device would ever see. Crypto.fromHex answers null rather than
+                // connection this device would ever see. Hex.decode answers null rather than
                 // throwing, which is what makes skipping just that entry the natural thing to do.
-                val key = Crypto.fromHex(h)
+                val key = Hex.decode(h)
                 if (key == null) {
                     Logger.w("keys: skipping a malformed key in the schedule (" + Node.shortKey(h) + ")")
                     continue
@@ -129,7 +130,7 @@ internal class TrustList private constructor(private val file: File) {
     fun prune(sched: Keys.Schedule) {
         val keep = HashSet<String>()
         for (h in sched.accepted()) {
-            val key = Crypto.fromHex(h) ?: continue
+            val key = Hex.decode(h) ?: continue
             keep.add(keyId(key))
         }
         synchronized(lock) {
@@ -146,7 +147,7 @@ internal class TrustList private constructor(private val file: File) {
 
         /** A key's name in the file: the first 16 bytes of SHA-256 over a label and the key, in hex. */
         fun keyId(key: ByteArray): String {
-            return Crypto.toHex(MessageDigest.getInstance("SHA-256").digest(KEY_ID_LABEL + key).copyOfRange(0, 16))
+            return Hex.encode(MessageDigest.getInstance("SHA-256").digest(KEY_ID_LABEL + key).copyOfRange(0, 16))
         }
 
         @Volatile

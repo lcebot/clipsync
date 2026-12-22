@@ -1,8 +1,8 @@
-package io.github.lcebot.clipsync.network
+package io.github.lcebot.clipsync.base
 
 /**
  * What both ends of the protocol have to agree on by number or by name: the frame types, the protocol
- * version and the size of a chunk. How a frame is sealed and laid out is [Connection]'s.
+ * version and the size of a chunk. How a frame is sealed and laid out is `Connection`'s.
  */
 object Wire {
     // ---- frame types, grouped and numbered by purpose.
@@ -61,7 +61,7 @@ object Wire {
      * The joiner sends `PAIR_ASK` to the provider, "give me the key", and the provider sends
      * `PAIR_KEY` back with it. What each end sends and when, and the rest of a pairing
      * window's rules, are the table beside `T_PAIR_ASK` in `windows/clipsync/network/channel.py`,
-     * which [Pairing], [PairProvider] and [PairJoiner] follow.
+     * which `Pairing`, `PairProvider` and `PairJoiner` follow.
      *
      * Ordinary frames on an ordinary channel, reached after an ordinary handshake and an ordinary
      * `HELLO`; only the key differs. Nothing here is allowed to be parsed before a key has

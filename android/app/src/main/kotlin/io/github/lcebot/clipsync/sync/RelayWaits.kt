@@ -2,7 +2,8 @@ package io.github.lcebot.clipsync.sync
 
 import android.content.Context
 import android.os.SystemClock
-import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.files.FileTimer
 import io.github.lcebot.clipsync.files.Offer
 import io.github.lcebot.clipsync.network.Connection
@@ -10,7 +11,6 @@ import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Frames
 import io.github.lcebot.clipsync.network.Link
 import io.github.lcebot.clipsync.network.PeerRegistry
-import io.github.lcebot.clipsync.network.Wire
 import io.github.lcebot.clipsync.security.Node
 
 import org.json.JSONObject

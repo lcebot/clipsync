@@ -1,6 +1,7 @@
 package io.github.lcebot.clipsync.files
 
-import io.github.lcebot.clipsync.sync.Content
+import io.github.lcebot.clipsync.base.Content
+import io.github.lcebot.clipsync.base.FileRef
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -72,7 +73,7 @@ internal object CopyProgress {
      * it is going to. With none, it is done for the sheet at once: it goes out as devices connect.
      */
     @Synchronized
-    fun deliver(sha: String, members: List<Files.Ref>, peers: Set<String>) {
+    fun deliver(sha: String, members: List<FileRef>, peers: Set<String>) {
         val total = bytesOf(members)
         if (peers.isEmpty() || total == 0L) {
             // Empty files move no bytes to count, so they are as good as there.
@@ -85,7 +86,7 @@ internal object CopyProgress {
     }
 
     /** What a device needs to receive for these files: each content once. */
-    private fun bytesOf(files: List<Files.Ref>): Long = files.distinctBy { it.sha256 }.sumOf { it.size }
+    private fun bytesOf(files: List<FileRef>): Long = files.distinctBy { it.sha256 }.sumOf { it.size }
 
     /** `n` more bytes of member `sha` went to `peer`. */
     fun sent(peer: String?, sha: String, n: Long) {

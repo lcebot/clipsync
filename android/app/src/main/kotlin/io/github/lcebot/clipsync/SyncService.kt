@@ -19,10 +19,15 @@ import android.net.NetworkCapabilities
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import io.github.lcebot.clipsync.base.Clip
+import io.github.lcebot.clipsync.base.Content
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
 import io.github.lcebot.clipsync.files.CopyProgress
 import io.github.lcebot.clipsync.files.FileCache
 import io.github.lcebot.clipsync.files.FileTimer
+import io.github.lcebot.clipsync.network.ActivityClock
 import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Frames
@@ -30,18 +35,16 @@ import io.github.lcebot.clipsync.network.Hello
 import io.github.lcebot.clipsync.network.KeyRotation
 import io.github.lcebot.clipsync.network.Link
 import io.github.lcebot.clipsync.network.PeerRegistry
-import io.github.lcebot.clipsync.network.Wire
 import io.github.lcebot.clipsync.security.Node
 import io.github.lcebot.clipsync.security.TrustList
 import io.github.lcebot.clipsync.service.Discovery
 import io.github.lcebot.clipsync.service.Root
 import io.github.lcebot.clipsync.service.Server
 import io.github.lcebot.clipsync.service.ServiceControl
+import io.github.lcebot.clipsync.service.SleepKeeper
 import io.github.lcebot.clipsync.service.Status
 import io.github.lcebot.clipsync.service.StatusPublisher
-import io.github.lcebot.clipsync.sync.Clip
 import io.github.lcebot.clipsync.sync.ClipboardBridge
-import io.github.lcebot.clipsync.sync.Content
 import io.github.lcebot.clipsync.sync.FileExchange
 
 import java.util.concurrent.ExecutorService
@@ -63,12 +66,17 @@ import java.util.concurrent.Executors
  * - [StatusPublisher]: what the UI is told, and when it is worth telling it again;
  * - [Discovery]: the listening socket, the LAN browse and advertisement, and one
  *   [Discovery.Dialer] per target with its own back-off;
+ * - [SleepKeeper]: when the links are closed once the screen is off;
  * - [Link]: one session.
  *
  * What remains is the service itself: the Android lifecycle, the assembly of those parts, the
  * things that are genuinely per-device because the device has exactly one of them: one radio (so
  * one [heartbeat]), one network, one screen; the end of a link, which most of the parts have a
  * stake in; and the control-frame switch, which is the only place that knows every frame type.
+ *
+ * **The packages.** `base`, `config`, `security`, `network`, `files`, `sync` and `service`, each of which
+ * imports only from those before it. This class stays outside them, because the system and the Xposed
+ * module know it by name.
  *
  * **The lock.** The parts share exactly one, [lock], held here and handed to [ClipboardBridge] and
  * [Discovery] at construction, because the two halves of what it guards are one invariant: a
@@ -131,24 +139,6 @@ class SyncService : Service() {
          * them too; this is for the device that receives none for days.
          */
         private const val PRUNE_MS = 3_600_000L
-
-        /**
-         * With the screen off, the links are kept while something moves. A second without a byte is
-         * enough to call them quiet when nothing is under way, since a peer that wants what it was
-         * offered says so at once. A transfer gets longer, because a stream that has stalled for a moment
-         * is not one that has ended. A file that others have to get ready first gets the longest, enough
-         * for a relay that never starts to be given up on and the next one to be asked.
-         */
-        private const val QUIET_MS = 1_000L
-        private const val STALLED_MS = 10_000L
-        private const val AWAITED_MS = 60_000L
-
-        /** How long a peer's goodbye may take to be written before its link is closed without it. */
-        private const val GOODBYE_MS = 2_000L
-
-        /** How often the links of a sleeping device are looked at, and the CPU is held between looks. */
-        private const val SLEEP_POLL_MS = 250L
-        private const val AWAKE_MS = 15_000L
     }
 
     /**
@@ -175,6 +165,9 @@ class SyncService : Service() {
 
     /** Where delayed file work runs; see [FileTimer]. */
     private val fileTimer = FileTimer()
+
+    /** When something last moved between this device and any peer. */
+    private val activity = ActivityClock()
 
     /**
      * The device's one monitor.
@@ -234,7 +227,7 @@ class SyncService : Service() {
         // Assembled before the clipboard listener is registered, because the listener's first fire
         // goes straight into ClipboardBridge.
         clip = ClipboardBridge(this, clipboard, lock, device, peers, clipHost)
-        files = FileExchange(this, cache, clip, device, peers, fileTimer)
+        files = FileExchange(this, cache, clip, device, peers, activity, fileTimer)
 
         clipboard.addPrimaryClipChangedListener(clipListener)
         // A share that came in while the service was not running yet: it is the newest clip.
@@ -339,11 +332,7 @@ class SyncService : Service() {
         Node.setLimits(cfg)
         Logger.i("config reloaded: " + targets(cfg) +
                 ", " + cfg.threads + " streams, files in " + cfg.filesDir)
-        try {
-            pushWorker.execute(this::startOver)
-        } catch (ignored: java.util.concurrent.RejectedExecutionException) {
-            // service is shutting down
-        }
+        val _ = send(this::startOver)
     }
 
     /** One [startOver] at a time: two reloads close together would undo each other's half of it. */
@@ -428,13 +417,9 @@ class SyncService : Service() {
                 status.refresh()
             } else if (Intent.ACTION_SCREEN_OFF == i.action) {
                 screenOn = false
-                fallAsleep()
-                try {
-                    // Also when there is no link whose end would say so, and off the main thread.
-                    pushWorker.execute { status.refresh() }
-                } catch (ignored: java.util.concurrent.RejectedExecutionException) {
-                    // shutting down
-                }
+                sleep.fallAsleep()
+                // Also when there is no link whose end would say so, and off the main thread.
+                val _ = send { status.refresh() }
             }
         }
     }
@@ -652,21 +637,16 @@ class SyncService : Service() {
         // clipboard change would be unbounded and could outlive the work it was doing.
         for (l in peers.links()) {
             if (!l.isOpen()) continue
-            try {
-                pushWorker.execute {
-                    try { l.deliver() } catch (e: Exception) { l.close() }
-                }
-            } catch (ignored: java.util.concurrent.RejectedExecutionException) {
-                // shutting down
-            }
+            val _ = send { try { l.deliver() } catch (e: Exception) { l.close() } }
         }
     }
 
     /**
-     * Delivers a clip to one link, off the caller's thread.
+     * What must not run on the caller's thread, which is often the main one: a clip for one link, a
+     * goodbye, starting over on a new configuration.
      *
-     * Four threads, not one: a slow peer must not hold up delivery to the others, which is the
-     * whole reason this is not done inline. Daemon, so none of them can keep the process alive.
+     * Four threads, not one: a slow peer must not hold up delivery to the others. Daemon, so none of
+     * them can keep the process alive.
      */
     private val pushWorker: ExecutorService = Executors.newFixedThreadPool(4) { r ->
         val t = Thread(r, "clipsync-push")
@@ -674,80 +654,13 @@ class SyncService : Service() {
         t
     }
 
-    private val sleepLock = Any()
-
-    /** One [sleepLinks] runs at a time, for all links. Under [sleepLock]. */
-    private var fallingAsleep = false
-
-    /** The screen is off: close the links as soon as nothing moves over them any longer. */
-    private fun fallAsleep() {
-        synchronized(sleepLock) {
-            if (fallingAsleep) return
-            fallingAsleep = true
-        }
-        val t = Thread(this::sleepLinks, "clipsync-sleep")
-        t.isDaemon = true
-        t.start()
-    }
-
-    /**
-     * Keep the links of a device whose screen is off while a transfer or an answer is still coming,
-     * then say goodbye on each and close it. Ends with the last link, or when the screen comes on.
-     *
-     * Both kinds of link end here: the ones the screen going off found open, and every later one, which
-     * this device opens to deliver a clip or a peer opens to a device it does not know sleeps.
-     *
-     * The goodbye is worth its frame. A link that simply closes leaves the peer unable to tell a device
-     * that went to sleep from one that crashed, for as long as its read timeout, and the two call for
-     * opposite responses, redial soon versus leave it alone. A peer that has just dialled would see a
-     * reset, which reads as a fault and is not one.
-     *
-     * What counts is whether bytes move, not how long it has taken: a file is limited in size, and one
-     * that is cut off costs a new connection and the rest of the file again later. The CPU is held
-     * meanwhile, because with the screen off nothing else keeps it running between two chunks. Each look
-     * renews the hold for a few seconds, so that it lapses by itself whatever becomes of this thread.
-     */
-    private fun sleepLinks() {
-        val cpu = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "clipsync:transfer")
-        cpu.setReferenceCounted(false)
-        var goodbyeAt = 0L
-        while (true) {
-            // Looked at under the lock, so that a link which comes up as this ends either is seen here or
-            // finds nothing running and starts it again.
-            val open = synchronized(sleepLock) {
-                val all = peers.links().filter { it.isOpen() }
-                val links = if (!running || screenOn) emptyList<Link>() else all
-                fallingAsleep = links.isNotEmpty()
-                // One that was said goodbye to is of no more use. Its goodbye may be stuck, and the link
-                // would hold off a new one to the same peer until its read timed out.
-                if (links.isEmpty()) for (l in all) if (l.asleep) l.close()
-                links
-            }
-            if (open.isEmpty()) {
-                if (cpu.isHeld) cpu.release()
-                return
-            }
-            cpu.acquire(AWAKE_MS)
-            val now = SystemClock.elapsedRealtime()
-            val patience = if (files.awaited()) AWAITED_MS else if (files.unfinished()) STALLED_MS else QUIET_MS
-            if (now - files.movedAt() >= patience) {
-                if (goodbyeAt == 0L) goodbyeAt = now
-                // On the workers, since a goodbye to a peer that has gone blocks once the link's buffer
-                // is full. Closing the link is what ends that.
-                if (now - goodbyeAt >= GOODBYE_MS) dropConnection()
-                else for (l in open) if (l.startSleep()) sayGoodbye(l)
-            } else {
-                goodbyeAt = 0L        // a link opened since, which gets a goodbye of its own
-            }
-            Thread.sleep(SLEEP_POLL_MS)
-        }
-    }
-
-    private fun sayGoodbye(l: Link) {
-        try {
-            pushWorker.execute { l.bye(Wire.BYE_IDLE) }
+    /** Run `work` on [pushWorker]. False when the service is shutting down. */
+    private fun send(work: () -> Unit): Boolean {
+        return try {
+            pushWorker.execute(work)
+            true
         } catch (e: java.util.concurrent.RejectedExecutionException) {
-            l.close()        // shutting down: the close alone still ends the link
+            false
         }
     }
 
@@ -801,7 +714,7 @@ class SyncService : Service() {
             // say, which is whenever a successor exists, because that is news the peer needs
             // whether or not it is rotating itself.
             keys.sendKeys(c)
-            peers.broadcastPeers()
+            peers.announcePeers(link)
             // Both halves of the handshake carry clip_ts / clip_sha, so this runs on a link we
             // dialled and on one we accepted alike, which is the point: the peer that is behind is
             // as often the one that called us as the one we called.
@@ -832,9 +745,11 @@ class SyncService : Service() {
 
         override fun isScreenOn(): Boolean { return screenOn }
 
-        override fun fallAsleep() { this@SyncService.fallAsleep() }
+        override fun fallAsleep() { sleep.fallAsleep() }
 
         override fun config(): Config { return cfg }
+
+        override fun activity(): ActivityClock { return activity }
     }
 
     private val serverHandler: Server.Handler = object : Server.Handler {
@@ -857,16 +772,28 @@ class SyncService : Service() {
         override fun config(): Config { return cfg }
 
         override fun trust(): TrustList { return trust }
+
+        override fun activity(): ActivityClock { return activity }
     }
 
     // ------------------------------------------------------------------ the parts
     // Declared after the hosts and handlers they are handed, because properties initialise in the
     // order they are written and an object handed over before its own initialiser has run is null.
 
-    private val peers = PeerRegistry({ cfg }, { pid -> peerGone(pid) })
+    private val peers = PeerRegistry({ cfg }, { work -> sendRoster(work) }, { pid -> peerGone(pid) })
+
+    /** On [pulse] and not on [pushWorker], whose few threads the clips need. */
+    private fun sendRoster(work: () -> Unit) {
+        try {
+            pulse.execute(work)
+        } catch (ignored: java.util.concurrent.RejectedExecutionException) {
+            // service is shutting down
+        }
+    }
 
     /** The last link to a peer is closed and out of the registry. */
     private fun peerGone(session: String) {
+        CopyProgress.drop(session)
         files.relayWaits.onPeerGone(session)
         // A target that deferred to that link may dial again.
         discovery.linkReleased(session)
@@ -882,6 +809,15 @@ class SyncService : Service() {
 
         override fun hasNetwork(): Boolean { return hasNetwork }
     }
+
+    /** Closes the links once the screen is off and nothing moves. */
+    private val sleep = SleepKeeper(this, device, peers, activity, object : SleepKeeper.Host {
+        override fun outstanding(): FileExchange.Outstanding { return files.outstanding() }
+
+        override fun send(work: () -> Unit): Boolean { return this@SyncService.send(work) }
+
+        override fun closeLinks() { dropConnection() }
+    })
 
     /** Which devices have connected with which key; see [TrustList]. */
     private val trust: TrustList by lazy { TrustList.of(this) }
@@ -961,12 +897,12 @@ class SyncService : Service() {
     }
 
     /**
-     * Where the heartbeat's socket writes run, and its look at the received files.
+     * Where the heartbeat's socket writes and the rosters run, and the look at the received files.
      *
      * A write to a peer that has disappeared blocks once the link's buffer is full, until the socket
      * gives up. On the heartbeat's own thread that would hold up the pings of every other link, and
      * the status and the key rotation with them. As many threads as there are such links at the
-     * moment, which [Link.ping] keeps at one per link.
+     * moment, times two: [Link.ping] and the registry each keep to one per link.
      */
     private val pulse: ExecutorService = Executors.newCachedThreadPool { r ->
         val t = Thread(r, "clipsync-pulse")

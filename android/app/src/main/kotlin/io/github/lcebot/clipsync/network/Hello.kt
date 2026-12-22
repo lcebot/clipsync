@@ -1,6 +1,7 @@
 package io.github.lcebot.clipsync.network
 
-import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.base.Wire
 
 import org.json.JSONObject
 
@@ -234,21 +235,23 @@ class Hello private constructor(
          *
          * Every argument is a value the caller looked up; nothing here touches Android. `clock` is
          * read here instead, because it has to be the moment the HELLO is built. `clipSha`
-         * may be null, and then the key is left out rather than sent empty; see [HELLO_OPTIONAL].
+         * may be null, and so may `lan`, on the end that accepted; the key is then left out rather than
+         * sent empty, see [HELLO_OPTIONAL].
          * `persistent` and `type` are the frozen `Node.election` values, which this device's own
          * election rates it by as well.
          */
         fun control(
             session: String, device: String, name: String, type: String, persistent: Boolean,
-            battery: String, clipTs: Long, clipSha: String?, lan: Boolean, port: Int,
+            battery: String, clipTs: Long, clipSha: String?, lan: Boolean?, port: Int,
             maxText: Long, maxFile: Long, maxFileLocal: Long,
         ): Hello {
             val keys: MutableSet<String> = LinkedHashSet()
             Collections.addAll(keys, K_V, K_SESSION, K_DEVICE, K_NAME, K_TYPE, K_PERSISTENT, K_BATTERY, K_CLIP_TS)
             if (clipSha != null) keys.add(K_CLIP_SHA)
-            Collections.addAll(keys, K_LAN, K_PORT, K_DATA_OUT, K_CLOCK, K_MAX_TEXT, K_MAX_FILE, K_MAX_FILE_LOCAL)
+            if (lan != null) keys.add(K_LAN)
+            Collections.addAll(keys, K_PORT, K_DATA_OUT, K_CLOCK, K_MAX_TEXT, K_MAX_FILE, K_MAX_FILE_LOCAL)
             return Hello(Wire.PROTOCOL_VERSION, session, device, name, type, "", clipSha ?: "",
-                "", persistent, true, lan, battery, clipTs, System.currentTimeMillis(), port,
+                "", persistent, true, lan ?: false, battery, clipTs, System.currentTimeMillis(), port,
                 maxText, maxFile, maxFileLocal, keys)
         }
 

@@ -3,10 +3,11 @@ package io.github.lcebot.clipsync.network
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
-import io.github.lcebot.clipsync.Logger
+import io.github.lcebot.clipsync.base.Hex
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
 import io.github.lcebot.clipsync.config.Setting
-import io.github.lcebot.clipsync.security.Crypto
 import org.json.JSONObject
 import java.io.IOException
 import java.util.Properties
@@ -88,7 +89,7 @@ object PairJoiner {
         ) {
             throw PairFailure.OtherVersion(theirV)
         }
-        val salt = Crypto.fromHex(provider.attrs[Pairing.TXT_SALT])
+        val salt = Hex.decode(provider.attrs[Pairing.TXT_SALT])
             // Either not one of ours or a truncated record. Refusing beats guessing a salt: a wrong
             // one produces the same handshake failure as a wrong code and would be blamed on the user.
             ?: throw PairFailure.NotOffering()

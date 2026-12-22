@@ -1,14 +1,15 @@
 package io.github.lcebot.clipsync.sync
 
 import android.content.Context
-import io.github.lcebot.clipsync.Logger
-import io.github.lcebot.clipsync.files.Files
+import io.github.lcebot.clipsync.base.FileRef
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.files.Offer
+import io.github.lcebot.clipsync.files.Partial
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Frames
 import io.github.lcebot.clipsync.network.Link
 import io.github.lcebot.clipsync.network.PeerRegistry
-import io.github.lcebot.clipsync.network.Wire
 import io.github.lcebot.clipsync.security.Node
 
 import org.json.JSONObject
@@ -40,16 +41,16 @@ internal class RelayServing internal constructor(
     /** What passing files on needs from the file exchange it is part of. */
     internal interface Host {
         /** A file we can serve, wherever it is: still offered, recently sent, or in the cache. */
-        fun refFor(sha: String): Files.Ref?
+        fun refFor(sha: String): FileRef?
 
         /** Remember this file as offered, so a WANT for it can be answered. */
-        fun rememberOffered(sha: String, f: Files.Ref)
+        fun rememberOffered(sha: String, f: FileRef)
 
         /** Is the complete file already in the cache? */
         fun cached(sha: String): Boolean
 
         /** This device's own download of the file once it has a first chunk, until it has the last. */
-        fun arriving(sha: String): Files.Partial?
+        fun arriving(sha: String): Partial?
 
         /** Finish the download of this hash if every chunk is in: the waiters are then offered it. */
         fun finishIfComplete(sha: String)
@@ -99,7 +100,9 @@ internal class RelayServing internal constructor(
             return
         }
         c.sendJson(Wire.T_RELAY_OK, Frames.shaMsg(sha))
-        accepted.computeIfAbsent(sha) { ConcurrentHashMap.newKeySet<Link>() }.add(l)
+        // Added in the same step that finds the set: one that has just lost its last waiter is out of the
+        // map, and a waiter put into it afterwards would never hear of the file again.
+        accepted.compute(sha) { _, w -> (w ?: ConcurrentHashMap.newKeySet<Link>()).apply { add(l) } }
         if (lifted) waivedShas.add(sha)
         Logger.i("relay: accepted " + Frames.shortSha(sha) + " for " + Node.shortId(l.peerSession()))
         // If we already have the file, offer immediately.
@@ -156,13 +159,13 @@ internal class RelayServing internal constructor(
      * so the pull-serving path knows to use the streaming path, and [offerToWaiters] cleans
      * it when the file completes.
      */
-    internal fun earlyOfferToWaiters(sha: String, p: Files.Partial) {
+    internal fun earlyOfferToWaiters(sha: String, p: Partial) {
         val waiters = accepted[sha]
         if (waiters == null || waiters.isEmpty()) return
         earlyOffer(waiters, sha, p)
     }
 
-    private fun earlyOffer(waiters: Collection<Link>, sha: String, p: Files.Partial) {
+    private fun earlyOffer(waiters: Collection<Link>, sha: String, p: Partial) {
         offerTo(waiters, p.name, p.mime, p.size, sha, waivedShas.contains(sha), early = true)
     }
 

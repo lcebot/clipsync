@@ -1,8 +1,9 @@
 package io.github.lcebot.clipsync.network
 
 import android.content.Context
-import io.github.lcebot.clipsync.Logger
-import io.github.lcebot.clipsync.security.Crypto
+import io.github.lcebot.clipsync.base.Hex
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.security.Node
 import org.json.JSONObject
 import java.io.Closeable
@@ -147,7 +148,7 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
                 ctx, Pairing.SERVICE_TYPE, Node.name(), server.localPort,
                 mapOf(
                     Pairing.TXT_VERSION to Wire.PROTOCOL_VERSION.toString(),
-                    Pairing.TXT_SALT to Crypto.toHex(salt),
+                    Pairing.TXT_SALT to Hex.encode(salt),
                 ),
             )
             synchronized(advertLock) { advert = a }

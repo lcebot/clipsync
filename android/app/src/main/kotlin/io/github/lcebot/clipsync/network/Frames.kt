@@ -1,5 +1,7 @@
 package io.github.lcebot.clipsync.network
 
+import io.github.lcebot.clipsync.base.Wire
+
 import org.json.JSONObject
 import java.io.IOException
 import java.nio.charset.StandardCharsets

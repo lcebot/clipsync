@@ -3,8 +3,9 @@ package io.github.lcebot.clipsync.network
 import android.content.Context
 import android.net.Network
 import android.os.SystemClock
+import io.github.lcebot.clipsync.base.Clip
+import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
-import io.github.lcebot.clipsync.sync.Clip
 
 /**
  * One session with one peer, from the moment a socket is opened to the moment it is torn down.
@@ -63,7 +64,15 @@ internal class Link private constructor(
         fun fallAsleep()
 
         fun config(): Config
+
+        fun activity(): ActivityClock
     }
+
+    /** Held while a roster is read and sent on this link, see `PeerRegistry`. */
+    internal val rosterLock = Any()
+
+    /** How often a roster was asked for since the last one was sent on this link; a worker is at it while not 0. */
+    internal val rostersAsked = java.util.concurrent.atomic.AtomicInteger()
 
     /** The target this link was dialled for: a listed address, or the mDNS service name. */
     internal val target: String = target
@@ -362,7 +371,7 @@ internal class Link private constructor(
         }
 
         fun toPeer(ctx: Context, o: Owner, peer: String, net: Network?): Link {
-            return dialled(ctx, o, peer, Connection.toPeer(ctx, o.config(), peer, net))
+            return dialled(ctx, o, peer, Connection.toPeer(ctx, o.config(), o.activity(), peer, net))
         }
 
         /**
@@ -394,7 +403,7 @@ internal class Link private constructor(
          * @param inst   the advertisement this dialer was created for, with every address it named
          */
         fun viaMdns(ctx: Context, o: Owner, target: String, inst: Mdns.Instance, net: Network?): Link {
-            return dialled(ctx, o, target, Connection.toInstance(ctx, o.config(), inst, net))
+            return dialled(ctx, o, target, Connection.toInstance(ctx, o.config(), o.activity(), inst, net))
         }
 
         /**

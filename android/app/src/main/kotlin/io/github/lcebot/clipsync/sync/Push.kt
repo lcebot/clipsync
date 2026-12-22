@@ -1,15 +1,14 @@
 package io.github.lcebot.clipsync.sync
 
 import android.content.Context
-import io.github.lcebot.clipsync.Logger
-import io.github.lcebot.clipsync.files.Files
+import io.github.lcebot.clipsync.base.FileRef
+import io.github.lcebot.clipsync.base.Logger
+import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.files.PeerRoute
-import io.github.lcebot.clipsync.files.SharedFiles
 import io.github.lcebot.clipsync.files.Transfer
 import io.github.lcebot.clipsync.network.Connection
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Frames
-import io.github.lcebot.clipsync.network.Wire
 
 /**
  * One file this device pushes to one peer over data connections it opens: what the peer's WANT asked
@@ -17,7 +16,7 @@ import io.github.lcebot.clipsync.network.Wire
  *
  * @param c the control connection the WANT came over, where an ABORT for it has to go
  */
-internal class Push(val ref: Files.Ref, val ranges: List<IntArray>, val c: Connection) {
+internal class Push(val ref: FileRef, val ranges: List<IntArray>, val c: Connection) {
     val sha: String get() = ref.sha256
 
     @Volatile private var stopped = false
@@ -64,7 +63,7 @@ internal class Pushes internal constructor(
         fun currentShas(): Set<String>
 
         /** Every chunk that was asked for went out. */
-        fun delivered(ref: Files.Ref, c: Connection)
+        fun delivered(ref: FileRef, c: Connection)
     }
 
     /** The push in flight. Never one that was stopped: whoever stops it moves the next one up. */
@@ -72,7 +71,7 @@ internal class Pushes internal constructor(
     private val queue = ArrayList<Push>()
 
     /** The files being pushed or about to be, which have to stay where they are. */
-    internal fun files(): List<Files.Ref> {
+    internal fun files(): List<FileRef> {
         synchronized(this) { return listOfNotNull(running).plus(queue).map { it.ref } }
     }
 

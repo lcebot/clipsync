@@ -6,6 +6,7 @@ import java.security.spec.KeySpec
 import javax.crypto.SecretKeyFactory
 
 import androidx.annotation.Keep
+import io.github.lcebot.clipsync.base.Hex
 import io.github.lcebot.clipsync.security.Crypto
 
 /**
@@ -97,8 +98,8 @@ object Pairing {
     /**
      * TXT keys on the advertisement: the protocol version, and the salt below.
      *
-     * The salt travels as [Crypto.toHex] text, because a TXT value is text. It is read back
-     * with [Crypto.fromHex], which answers null rather than throwing, because a truncated or foreign
+     * The salt travels as [Hex.encode] text, because a TXT value is text. It is read back
+     * with [Hex.decode], which answers null rather than throwing, because a truncated or foreign
      * advertisement is a thing to skip, not an exception to handle.
      */
     internal const val TXT_VERSION = "v"

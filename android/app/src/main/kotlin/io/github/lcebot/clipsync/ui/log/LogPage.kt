@@ -38,8 +38,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import io.github.lcebot.clipsync.Logger
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.ui.common.CLEAR_ICON
 import io.github.lcebot.clipsync.ui.common.COPY_ICON
 import io.github.lcebot.clipsync.ui.common.Labeled
@@ -104,7 +104,9 @@ fun LogPage(
                     // first line that arrives.
                     val atEnd = state.lines.isEmpty() || !listState.canScrollForward
                     if (state.pull() && (follow || atEnd) && state.lines.isNotEmpty()) {
-                        listState.scrollToItem(state.lines.lastIndex)
+                        // To the end of the last entry, which with a stack trace can be taller than the
+                        // page: at its top the list could still scroll on, and would stop following.
+                        listState.scrollToItem(state.lines.lastIndex, PAST_THE_END)
                     }
                     follow = false
                 }
@@ -189,6 +191,9 @@ fun LogPage(
 }
 
 private const val POLL_MS = 1_000L
+
+/** More pixels than an entry has, and few enough that the list can still add to them. */
+private const val PAST_THE_END = 1_000_000
 
 private val LogLine = TextStyle(
     fontFamily = FontFamily.Monospace,
