@@ -356,7 +356,17 @@ internal object ShareJob {
         val refs = shared.refs
         val total = refs.sumOf { it.size }
         val cd = shared.clip
-        withContext(Dispatchers.Main) { clipboard?.setPrimaryClip(cd) }
+        var placed = false
+        try {
+            withContext(Dispatchers.Main) {
+                clipboard?.setPrimaryClip(cd)
+                placed = true
+            }
+        } finally {
+            // Refused by the system, or called off before it was asked. The service would otherwise take the
+            // share for a clip that is on the clipboard when it next starts, and send it.
+            if (!placed && ClipboardBridge.shared === shared) ClipboardBridge.shared = null
+        }
         // Read back for the system's stamp, which lets the clipboard code tell this delivery from the
         // listener's; only an app in front may read, so a sheet already sent away keeps its own.
         val held = try { clipboard?.primaryClip } catch (e: Exception) { null }

@@ -676,6 +676,8 @@ class SyncService : Service() {
     /** Closes the links once the screen is off and nothing moves. */
     private val sleep = SleepKeeper(this, device, peers, activity, object : SleepKeeper.Host {
         override fun outstanding(): FileExchange.Outstanding { return files.outstanding() }
+
+        override fun sleeping() { cache.save() }
     })
 
     /** Which devices have connected with which key; see [TrustList]. */

@@ -91,8 +91,10 @@ class CurrentClip:
                 log.info('not offering %s to %s: %s, over its limit of %s (%s link), and no relay can take it',
                          item.name, c.name, item.amount, c.limit, 'lan' if c.lan else 'internet')
             else:
+                # In place of what an older clip left: a peer fetches the newest one, and says nothing of the
+                # files of another that it had not come to.
+                c.unanswered = {o.sha for o in offers}
                 for o in offers:
-                    c.unanswered.add(o.sha)
                     c.send_json(T_OFFER, o.frame())
                 log.info('offered %s to %s%s', item if item.kind == 'files' else item.name, c.name,
                          ' (forwarded)' if forwarded else '')
@@ -196,6 +198,7 @@ class CurrentClip:
             log.info('remote(%s) clip %s is %s; not applied', origin.name, item,
                      'older than the current clip' if verdict == _OLDER else 'the current clip already')
             return False
+        origin.unanswered.clear()       # it holds this clip, and fetches none of an older one
         log.info('applied remote(%s) clip locally (%s%s)', origin.name, item,
                  ', forwarded' if forwarded else '')
         self.clipboard.put(item)

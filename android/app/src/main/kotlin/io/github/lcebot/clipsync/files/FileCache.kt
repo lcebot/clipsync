@@ -136,7 +136,7 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
         if (!saving) store()        // the service is stopping, and save() may have run already
     }
 
-    /** Writes the index now if a change of it has yet to be written: when it is due, and as the service stops. */
+    /** Writes the index now if a change of it has yet to be written: when it is due, and before the CPU or the service stops. */
     @Synchronized
     fun save() {
         if (!saving) return

@@ -8,6 +8,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -151,13 +152,16 @@ private fun PairSheet(c: PairController, onAllow: () -> Unit, onDismiss: () -> U
         )
         // Under the content and not over it, where the button that moves pairing on is. The sheet grows
         // to make room, and closes up again.
-        SnackbarHost(
-            snackbar,
-            Modifier
-                .align(Alignment.CenterHorizontally)
+        Box(
+            contentAlignment = Alignment.TopCenter,
+            // As wide as the sheet all along, so that only its height moves.
+            modifier = Modifier
+                .fillMaxWidth()
                 .clipToBounds()
                 .animateSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
-        )
+        ) {
+            SnackbarHost(snackbar)
+        }
     }
 
     ask?.let { a ->
@@ -589,7 +593,8 @@ private fun action(ui: PairUi): Action? = when (ui) {
     is PairUi.NoneFound -> Action.SEARCH_AGAIN
     is PairUi.EnteringCode -> Action.CONNECT
     is PairUi.Finished -> Action.CLOSE
-    is PairUi.Browsing, is PairUi.Picking, is PairUi.Checking -> null
+    is PairUi.Picking -> if (ui.devices.all { PairJoiner.otherVersion(it) != null }) Action.SEARCH_AGAIN else null
+    is PairUi.Browsing, is PairUi.Checking -> null
 }
 
 /**

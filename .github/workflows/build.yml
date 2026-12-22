@@ -215,7 +215,8 @@ jobs:
         with:
           files: dist/*
 
-      # Every older "clipsync", and this run's two halves, which "clipsync" now holds.
+      # Every older "clipsync", and this run's two halves, which "clipsync" now holds. A release is built
+      # beside whatever is pushed meanwhile, so it cannot tell which are older and leaves them to the next push.
       - name: delete older artifacts
         continue-on-error: true
         env:
@@ -224,7 +225,7 @@ jobs:
         run: |
           if [ -z "$KEEP" ]; then exit 0; fi
           {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=clipsync&per_page=100" \
+            [ "$GITHUB_EVENT_NAME" = release ] || gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=clipsync&per_page=100" \
               --jq ".artifacts[] | select(.id != $KEEP) | .id"
             gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
               --jq '.artifacts[] | select(.name == "apk" or .name == "windows") | .id'

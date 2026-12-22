@@ -6,6 +6,7 @@ import ctypes
 from ctypes import wintypes as wt
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -94,6 +95,16 @@ def _rename_recorded_rules(old_port: int, new_port: int, span: int):
             json.dump(state, f, indent=2)
     except (OSError, ValueError, AttributeError, TypeError):
         pass
+
+
+def ruled_port():
+    """The port the firewall rules of this installation name, or None when none is recorded."""
+    try:
+        names = [str(name) for name in install_state().get('rules') or []]
+    except (OSError, ValueError):
+        return None
+    ports = [m.group(1) for m in (re.fullmatch(r'ClipSync TCP ([0-9]+)', name) for name in names) if m]
+    return int(ports[0]) if ports else None
 
 
 def move_firewall(old_port: int, new_port: int) -> str:

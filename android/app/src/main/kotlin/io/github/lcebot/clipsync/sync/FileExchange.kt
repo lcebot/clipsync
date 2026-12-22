@@ -237,9 +237,11 @@ internal class FileExchange internal constructor(
             // A file's place in the seen-set, keyed by the sender's seq the way a clip is keyed by its
             // ts. An OFFER that has already been dealt with is not written to the clipboard and not
             // passed on, which is what stops a device coming back from a week offline and re-offering
-            // last week's file into a network that has moved on. It is told when the file is here,
-            // because whoever sent it counts the offer as open until it has an answer.
+            // last week's file into a network that has moved on. It is answered, because whoever sent it
+            // counts the offer as open until then: now, or by the [receipt] of a file still on its way.
             if (look.any(sha) != null) have(c, sha)
+            else if (fetches[sha] == null && !relayWaits.isWaiting(sha))
+                c.sendJson(Wire.T_SKIP, Frames.shaMsg(sha).put("reason", "already seen"))
             Logger.i("offer: " + sent.name + " already seen, ignored")
             return
         }
@@ -362,16 +364,18 @@ internal class FileExchange internal constructor(
     }
 
     /**
-     * Tell the originator a file is here, whichever way it came: a HAVE after the fact. It is what
-     * lets the originator count a device that got the file through a relay, or by pulling it, as
-     * done.
+     * Tell every peer a file is here, whichever way it came: a HAVE after the fact. It is what lets the
+     * originator count a device that got the file through a relay, or by pulling it, as done, and what
+     * answers whoever else has offered it meanwhile. To a peer that has not, it says nothing.
      */
     private fun receipt(f: Fetch) {
-        val l = peers.linkTo(f.offer.from) ?: return
-        try {
-            l.connection().sendJson(Wire.T_HAVE, Frames.shaMsg(f.sha))
-        } catch (e: Exception) {
-            Logger.i("receipt for " + Frames.shortSha(f.sha) + " failed: " + e)
+        for (l in peers.links()) {
+            if (!l.isOpen()) continue
+            try {
+                l.connection().sendJson(Wire.T_HAVE, Frames.shaMsg(f.sha))
+            } catch (e: Exception) {
+                Logger.i("receipt for " + Frames.shortSha(f.sha) + " failed: " + e)
+            }
         }
     }
 
@@ -566,7 +570,7 @@ internal class FileExchange internal constructor(
         val sha = msg.optString("sha256")
         val f = answered(sha)
         CopyProgress.settled(c.peerDevice, sha)
-        Logger.i("peer already has " + (if (f != null) f.name else Frames.shortSha(sha)) + ", nothing transferred")
+        Logger.i(c.peerInfo.label + " has " + (if (f != null) f.name else Frames.shortSha(sha)))
     }
 
     internal fun onSkip(c: LinkConnection, msg: JSONObject) {

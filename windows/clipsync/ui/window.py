@@ -26,7 +26,7 @@ from tkinter import ttk
 
 from clipsync.config.paths import PROGRAM_DIR
 from clipsync.config.settings import stored_port, write_config
-from clipsync.ui.apply import move_firewall, restart_service
+from clipsync.ui.apply import move_firewall, restart_service, ruled_port
 from clipsync.ui.dialogs import notice
 from clipsync.ui.form import SettingsForm
 from clipsync.ui.pairing import Pairing
@@ -154,21 +154,21 @@ class SettingsWindow:
         False when nothing was written.
         """
         # Read before the write, because after it there is nothing left to compare against: the
-        # firewall rules name the OLD port and that name is the only handle on them.
-        old_port = stored_port()
+        # firewall rules name the OLD port and that name is the only handle on them. A file that cannot be
+        # read does not say it, while the record of the installation does.
+        old_port = stored_port() or ruled_port()
         try:
             # write_config merges its argument over the file rather than replacing it, so the key
             # rotation state this form cannot show is preserved by the function itself.
             acl = write_config(values)
         except (OSError, ValueError) as e:
-            # ValueError as well as OSError: write_config reads the existing file first, so a
-            # config.json that is not valid JSON stops the save rather than being silently replaced.
+            # A config.json that is not valid JSON is no error here: write_config sets it aside.
             notice(self.root, t('win_title'), t('snack_save_failed', e))
             return False
         self.form.note_saved(values)
 
-        new_port = values.get('port', old_port)
-        port_moved = old_port is not None and isinstance(new_port, int) and new_port != old_port
+        new_port = stored_port()
+        port_moved = old_port is not None and new_port is not None and new_port != old_port
 
         def put_in_use():
             problem = move_firewall(old_port, new_port) if port_moved else ''

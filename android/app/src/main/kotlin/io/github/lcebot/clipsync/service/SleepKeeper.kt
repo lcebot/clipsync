@@ -25,6 +25,9 @@ internal class SleepKeeper(
 ) {
     internal interface Host {
         fun outstanding(): Outstanding
+
+        /** The CPU may stop from here on, and with it whatever was put off for a moment. */
+        fun sleeping()
     }
 
     private companion object {
@@ -87,6 +90,7 @@ internal class SleepKeeper(
                 links
             }
             if (open.isEmpty() && leaving.isEmpty()) {
+                host.sleeping()
                 if (cpu.isHeld) cpu.release()
                 return
             }

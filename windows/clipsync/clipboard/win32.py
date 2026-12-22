@@ -237,15 +237,17 @@ def read(cfg: Cfg, cache: FileCache):
         # All or nothing: over the larger limit, the one for the LAN, no peer could take the whole copy,
         # and a part of it is not what the user copied.
         limit = cfg.file_limit(lan=True)
-        files = []
+        paths = []
         for path in data:
-            if not os.path.isfile(path):
+            if os.path.isfile(path):
+                paths.append(path)
+            else:
                 log.info('skip %s: not a file', path)
-                continue
-            if len(files) == limit.count:
-                log.info('skip a copy of more than %d file(s), the limit', limit.count)
-                return None
-            files.append(Item.from_path(path, digest_of=cache.digest_of))
+        # Before any is read for its digest.
+        if len(paths) > limit.count:
+            log.info('skip a copy of %d files, over the limit of %d', len(paths), limit.count)
+            return None
+        files = [Item.from_path(path, digest_of=cache.digest_of) for path in paths]
         if files:
             item = files[0] if len(files) == 1 else Item.group(files)
             if not item.amount.within(limit):
