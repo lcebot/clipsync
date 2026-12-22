@@ -37,9 +37,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import io.github.lcebot.clipsync.Node
 import io.github.lcebot.clipsync.R
-import io.github.lcebot.clipsync.Status
+import io.github.lcebot.clipsync.security.Node
+import io.github.lcebot.clipsync.service.Status
 import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
 import io.github.lcebot.clipsync.ui.common.LIST_TEXT_INSET
 import io.github.lcebot.clipsync.ui.common.ModalSheet

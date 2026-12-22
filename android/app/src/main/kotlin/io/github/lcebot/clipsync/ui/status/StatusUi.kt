@@ -3,7 +3,7 @@ package io.github.lcebot.clipsync.ui.status
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import io.github.lcebot.clipsync.R
-import io.github.lcebot.clipsync.Status
+import io.github.lcebot.clipsync.service.Status
 
 /**
  * What the screen shows about the service, as immutable values.

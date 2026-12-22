@@ -50,7 +50,7 @@ def _client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
                 link = state.links.by_peer.get(ch.session or '')
             if link is None or link.remote_static != ch.remote_static:
                 raise ConnectionError('a data connection for no link of this device')
-            state.files.transfers.serve_data(ch, str(hello.get('sha256', '')))
+            state.files.serving.serve_data(ch, str(hello.get('sha256', '')))
             return
         # Refuse to talk to ourselves. Both ends hold the same PSK, so the handshake succeeds and the
         # node would enrol itself as a peer, broadcasting to itself and comparing versions against

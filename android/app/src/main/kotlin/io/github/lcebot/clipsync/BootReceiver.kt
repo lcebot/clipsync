@@ -3,6 +3,7 @@ package io.github.lcebot.clipsync
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import io.github.lcebot.clipsync.service.ServiceControl
 
 /**
  * Starts SyncService on boot / after update. Note: a freshly installed app is in the

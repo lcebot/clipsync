@@ -71,9 +71,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.lcebot.clipsync.Mdns
-import io.github.lcebot.clipsync.Pairing
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.network.Mdns
+import io.github.lcebot.clipsync.network.Pairing
 import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
 import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
 import io.github.lcebot.clipsync.ui.common.LINE_PADDING

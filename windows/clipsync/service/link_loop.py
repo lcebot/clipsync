@@ -80,11 +80,11 @@ def _serve(ch: SecureChannel, state: SyncState):
             m = json.loads(payload.decode('utf-8'))
             state.files.on_abort(str(m.get('sha256', '')), str(m.get('reason', '')), ch)
         elif typ == T_RELAY_ASK:
-            state.files.relay.on_ask(json.loads(payload.decode('utf-8')), ch)
+            state.files.relay_serving.on_ask(json.loads(payload.decode('utf-8')), ch)
         elif typ == T_RELAY_OK:
-            state.files.relay.on_ok(json.loads(payload.decode('utf-8')), ch)
+            state.files.relay_waits.on_ok(json.loads(payload.decode('utf-8')), ch)
         elif typ == T_RELAY_NO:
-            state.files.relay.on_no(json.loads(payload.decode('utf-8')), ch)
+            state.files.relay_waits.on_no(json.loads(payload.decode('utf-8')), ch)
         elif typ == T_PEERS:
             state.links.on_roster(ch, json.loads(payload.decode('utf-8')))
         elif typ == T_PONG:

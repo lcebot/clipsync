@@ -2,7 +2,7 @@ package io.github.lcebot.clipsync.ui.status
 
 import android.content.Context
 import android.os.PowerManager
-import io.github.lcebot.clipsync.Status
+import io.github.lcebot.clipsync.service.Status
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay

@@ -19,7 +19,7 @@ Inbound and outbound connections are the same thing once the handshake is over: 
 SecureChannel, the same registry in clipsync.network.links, the same broadcast.  Only the handshake
 role differs, by which end opened the socket.
 
-Protocol (must match the Android side, see Connection.kt / SyncService.kt):
+Protocol (must match the Android side, see Wire.kt / Connection.kt):
   handshake : Noise_XXpsk3_25519_ChaChaPoly_SHA256 (clipsync.security.noise), the dialler as initiator,
               prologue "clipsync link" ("clipsync pair" for pairing); each message is u32 BE len ||
               message, with empty payloads, so 48, 112 and 64 bytes

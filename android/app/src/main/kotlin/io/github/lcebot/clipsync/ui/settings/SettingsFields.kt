@@ -48,8 +48,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import io.github.lcebot.clipsync.ConfigProblem
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.config.ConfigProblem
 import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
 import io.github.lcebot.clipsync.ui.common.ContentRow
 import io.github.lcebot.clipsync.ui.common.CrossfadeLabel

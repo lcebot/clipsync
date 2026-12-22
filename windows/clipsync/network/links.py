@@ -29,9 +29,10 @@ class Links:
     """
     The registry of live links, and what each peer reported about its own.
 
-    `lock` is shared: the current clip, the files on their way and the relay waits are guarded by it
-    too, because one decision often reads several of them together, such as making a copy the current
-    clip and noting whom it goes to. It is never held across a socket write.
+    `lock` is shared: the current clip, the groups on their way, the relay waits and the waiters this
+    PC relays for are guarded by it too, because one decision often reads several of them together,
+    such as making a copy the current clip and noting whom it goes to. It is never held across a
+    socket write.
     """
 
     def __init__(self):

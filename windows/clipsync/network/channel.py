@@ -5,7 +5,7 @@ This module is deliberately free of side effects, because the settings window pa
 channel the service links over.  It takes a logger by name rather than configuring one, so the
 service's handlers apply in the service and nothing is emitted in the settings window.
 
-The Android side of all of this is Connection.kt; the two files are read together, and between
+The Android side of all of this is Wire.kt and Connection.kt; the files are read together, and between
 them they are the protocol's only specification, because there is no separate document to consult, so a
 rule that is not written down here or there is not written down anywhere.
 
@@ -262,28 +262,12 @@ T_PEERS = 20
 # is the cheaper correctness guarantee. What it buys is that every incompatibility is one refused
 # connection with a plain message instead of a feature that silently does the wrong thing.
 #
-# 2: HELLO is exchanged in both directions and carries the node id, type, persistence and battery
-# bucket. A clean break: a version 1 peer is refused rather than tolerated, because a peer that
-# cannot name itself cannot be deduplicated or recognised as self.
-# 3: HELLO also carries `port` and `data_out`, and every device listens.  The bump is not
-# bookkeeping: both new fields have defaults, so a version-2 peer would connect and work, and then
-# open its own data connections for a file at the same moment as the other end opens its, because
-# the rule that stops that is the field it does not send.  Every file would move twice.  A version
-# check turns that into one refused connection with a plain message.
-# 4: OFFER carries `forwarded`, RELAY_ASK carries `size`, and a clip's sha256 is always taken over
-# the LF-normalised text.  The first two are additive and a peer that ignores them merely behaves
-# as before, but the third changes a value that is compared on the wire: a peer hashing CRLF text
-# unnormalised computes a different digest for the same clip, so every CRLF clip would be dropped
-# as a hash mismatch and every reconnect would resend it.  That is worth a refused connection
-# rather than a silent one-way failure.
-# 5: this end declares `data_out=true` and opens data connections of its own.  A version-4 peer
-# would read the declaration correctly, so this alone would not need a bump; the sha rule above is
-# why the version moves, and the two ship together.
-# 6: a clip may be a group of files. Each member is offered with `bundle`, `index`, `count` and
-# `total`, and any offer may carry `limit_waived`. A version-5 peer would take every member for a
-# clip of its own, so each would replace the one before on its clipboard; refusing it is better.
-# Every connection opens with the Noise handshake in clipsync.security.noise, and HELLO carries
-# `session` and `device`; nothing that predates them speaks 6.
+# It changes whenever a peer that does not know of a change would do harm rather than do without.
+# Fields with a default can be such a change: without `data_out`, both ends would open data
+# connections and every file would move twice; without `bundle`, each member of a group would be
+# taken for a clip of its own and replace the one before.  So can a value that both ends compute, as
+# the hash of a text is, over its LF-normalised form: a peer using another rule would drop every clip
+# with a Windows line ending as corrupt, and only its log would say so.
 PROTOCOL_VERSION = 6
 READ_TIMEOUT = 90          # seconds without any frame before the client is dropped
 # An absolute deadline for the whole handshake, in both directions, not a per-read timeout.  A

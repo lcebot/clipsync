@@ -154,7 +154,7 @@ def declaration(cfg) -> dict:
     message: every node derives it as the highest-priority member of the candidate set, and
     `persistent` is the first component of that order. Declaring false is therefore what takes this
     node out of everyone *else's* election, before anyone asks. The second layer, which is refusing a
-    RELAY_ASK that reaches us anyway, is in Relay.on_ask, and both are needed: the
+    RELAY_ASK that reaches us anyway, is in RelayServing.on_ask, and both are needed: the
     declaration only reaches peers that handshake after the switch was set, while the refusal
     catches the rest.
 

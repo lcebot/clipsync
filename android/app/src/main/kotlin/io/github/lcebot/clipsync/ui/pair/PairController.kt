@@ -2,17 +2,17 @@ package io.github.lcebot.clipsync.ui.pair
 
 import android.content.Context
 import androidx.compose.runtime.Immutable
-import io.github.lcebot.clipsync.Config
-import io.github.lcebot.clipsync.Crypto
 import io.github.lcebot.clipsync.Logger
-import io.github.lcebot.clipsync.Mdns
-import io.github.lcebot.clipsync.PairFailure
-import io.github.lcebot.clipsync.PairJoiner
-import io.github.lcebot.clipsync.PairProvider
-import io.github.lcebot.clipsync.Pairing
 import io.github.lcebot.clipsync.R
-import io.github.lcebot.clipsync.ServiceControl
-import io.github.lcebot.clipsync.Setting
+import io.github.lcebot.clipsync.config.Config
+import io.github.lcebot.clipsync.config.Setting
+import io.github.lcebot.clipsync.network.Mdns
+import io.github.lcebot.clipsync.network.PairFailure
+import io.github.lcebot.clipsync.network.PairJoiner
+import io.github.lcebot.clipsync.network.PairProvider
+import io.github.lcebot.clipsync.network.Pairing
+import io.github.lcebot.clipsync.security.Crypto
+import io.github.lcebot.clipsync.service.ServiceControl
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

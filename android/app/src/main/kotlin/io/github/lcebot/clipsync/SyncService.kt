@@ -19,6 +19,30 @@ import android.net.NetworkCapabilities
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import io.github.lcebot.clipsync.config.Config
+import io.github.lcebot.clipsync.files.CopyProgress
+import io.github.lcebot.clipsync.files.FileCache
+import io.github.lcebot.clipsync.files.FileTimer
+import io.github.lcebot.clipsync.network.Connection
+import io.github.lcebot.clipsync.network.DeviceState
+import io.github.lcebot.clipsync.network.Frames
+import io.github.lcebot.clipsync.network.Hello
+import io.github.lcebot.clipsync.network.KeyRotation
+import io.github.lcebot.clipsync.network.Link
+import io.github.lcebot.clipsync.network.PeerRegistry
+import io.github.lcebot.clipsync.network.Wire
+import io.github.lcebot.clipsync.security.Node
+import io.github.lcebot.clipsync.security.TrustList
+import io.github.lcebot.clipsync.service.Discovery
+import io.github.lcebot.clipsync.service.Root
+import io.github.lcebot.clipsync.service.Server
+import io.github.lcebot.clipsync.service.ServiceControl
+import io.github.lcebot.clipsync.service.Status
+import io.github.lcebot.clipsync.service.StatusPublisher
+import io.github.lcebot.clipsync.sync.Clip
+import io.github.lcebot.clipsync.sync.ClipboardBridge
+import io.github.lcebot.clipsync.sync.Content
+import io.github.lcebot.clipsync.sync.FileExchange
 
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -33,7 +57,7 @@ import java.util.concurrent.Executors
  * - [ClipboardBridge]: what this device holds, and what it is still trying to hand to its
  *   peers;
  * - [FileExchange]: OFFER/WANT/CHUNK and everything that serves or receives a file,
- *   including the [RelayCoordinator] it owns;
+ *   including `RelayWaits` and `RelayServing`, which it owns;
  * - [PeerRegistry]: the live link to each peer, the rosters they report, and letting a peer go;
  * - [KeyRotation]: the key schedule, and agreeing on it with every peer;
  * - [StatusPublisher]: what the UI is told, and when it is worth telling it again;
@@ -49,7 +73,7 @@ import java.util.concurrent.Executors
  * **The lock.** The parts share exactly one, [lock], held here and handed to [ClipboardBridge] and
  * [Discovery] at construction, because the two halves of what it guards are one invariant: a
  * dialer sleeps on this monitor until there is work, and "is there work" is a question about the
- * clipboard's pending slot. [FileExchange] and [RelayCoordinator] do not take it at all, because
+ * clipboard's pending slot. [FileExchange] and what it owns do not take it at all, because
  * every clipboard question they have goes through a ClipboardBridge method that takes it for them,
  * so there is no lock ordering to get wrong; the other parts have no clipboard question to ask.
  */
@@ -134,7 +158,7 @@ class SyncService : Service() {
      * configuration is reported and the service stops before [files] exists.
      */
     private fun relayingCount(): Int {
-        return if (!::files.isInitialized) 0 else files.relay().relayingCount()
+        return if (!::files.isInitialized) 0 else files.relayServing.relayingCount()
     }
 
     @Volatile
@@ -148,6 +172,9 @@ class SyncService : Service() {
     private lateinit var clip: ClipboardBridge
     /** OFFER/WANT/CHUNK, and the relay coordination that rides on them. */
     private lateinit var files: FileExchange
+
+    /** Where delayed file work runs; see [FileTimer]. */
+    private val fileTimer = FileTimer()
 
     /**
      * The device's one monitor.
@@ -179,7 +206,7 @@ class SyncService : Service() {
         // anything that publishes the status or opens a connection asks for it.
         val me = Node.identity(this)
         Logger.i("ClipSync " + Node.name() + ", session " + Node.shortId(Node.session()) +
-                ", device " + Node.shortId(me.device) + " (protocol " + Connection.PROTOCOL_VERSION + ")")
+                ", device " + Node.shortId(me.device) + " (protocol " + Wire.PROTOCOL_VERSION + ")")
         startForegroundQuiet()             // must happen promptly after startForegroundService()
         try {
             cfg = Config.load(this)
@@ -206,8 +233,8 @@ class SyncService : Service() {
 
         // Assembled before the clipboard listener is registered, because the listener's first fire
         // goes straight into ClipboardBridge.
-        clip = ClipboardBridge(this, clipboard, lock, clipHost)
-        files = FileExchange(this, cache, clip, fileHost)
+        clip = ClipboardBridge(this, clipboard, lock, device, peers, clipHost)
+        files = FileExchange(this, cache, clip, device, peers, fileTimer)
 
         clipboard.addPrimaryClipChangedListener(clipListener)
         // A share that came in while the service was not running yet: it is the newest clip.
@@ -367,9 +394,7 @@ class SyncService : Service() {
         clipWorker.shutdownNow()
         pushWorker.shutdownNow()
         pulse.shutdownNow()
-        // Stops the relay's background timer, which is also where FileExchange's debounced re-ask
-        // runs, so this is the one call that has to be here for either of them not to outlive us.
-        if (::files.isInitialized) files.relay().shutdown()
+        fileTimer.shutdown()
         super.onDestroy()
     }
 
@@ -499,38 +524,15 @@ class SyncService : Service() {
 
     /** What [ClipboardBridge] may ask of the device. */
     private val clipHost: ClipboardBridge.Host = object : ClipboardBridge.Host {
-        override fun config(): Config { return cfg }
-
-        override fun links(): Iterable<Link> { return peers.links() }
-
-        override fun knownPeerSessions(): Set<String> { return peers.knownPeerSessions() }
-
         override fun sendClip(l: Link, clip: Clip) { this@SyncService.sendClip(l, clip) }
 
         override fun supersede(except: Set<String>) { files.supersede(except) }
 
         override fun wake() { this@SyncService.wake() }
 
-        override fun limitOn(c: Connection): Long { return FileExchange.limitFor(cfg, c) }
-
         override fun reaches(l: Link, size: Long, waived: Boolean): Boolean { return files.reaches(l, size, waived) }
 
         override fun clipReplaced() { files.sweepShares() }
-    }
-
-    /** What [FileExchange] may ask of the device. */
-    private val fileHost: FileExchange.Host = object : FileExchange.Host {
-        override fun config(): Config { return cfg }
-
-        override fun links(): Iterable<Link> { return peers.links() }
-
-        override fun linkTo(peerSession: String?): Link? { return peers.linkTo(peerSession) }
-
-        override fun knownPeerSessions(): Set<String> { return peers.knownPeerSessions() }
-
-        override fun leg(via: String, to: String): Long? { return peers.leg(via, to) }
-
-        override fun relayRoute(l: Link, size: Long): String? { return peers.relayRoute(l, size) }
     }
 
     /**
@@ -564,15 +566,15 @@ class SyncService : Service() {
     private fun handleFrame(l: Link, f: Connection.Frame) {
         val c = l.connection()
         when (f.type) {
-            Connection.T_CLIP -> clip.onRemoteClip(l, Frames.json(f))
-            Connection.T_OFFER -> files.onOffer(l, Frames.json(f))
-            Connection.T_WANT -> files.onWant(c, Frames.json(f))
-            Connection.T_HAVE -> files.onHave(c, Frames.json(f))
-            Connection.T_SKIP -> files.onSkip(c, Frames.json(f))
-            Connection.T_ABORT -> files.onAbort(l, Frames.json(f))
-            Connection.T_KEYS -> keys.onKeys(l, Frames.json(f))
-            Connection.T_PING -> Frames.pong(c, Frames.json(f))
-            Connection.T_PONG -> {
+            Wire.T_CLIP -> clip.onRemoteClip(l, Frames.json(f))
+            Wire.T_OFFER -> files.onOffer(l, Frames.json(f))
+            Wire.T_WANT -> files.onWant(c, Frames.json(f))
+            Wire.T_HAVE -> files.onHave(c, Frames.json(f))
+            Wire.T_SKIP -> files.onSkip(c, Frames.json(f))
+            Wire.T_ABORT -> files.onAbort(l, Frames.json(f))
+            Wire.T_KEYS -> keys.onKeys(l, Frames.json(f))
+            Wire.T_PING -> Frames.pong(c, Frames.json(f))
+            Wire.T_PONG -> {
                 l.ponged()
                 val t4 = System.currentTimeMillis()
                 val pong = Frames.json(f)
@@ -583,7 +585,7 @@ class SyncService : Service() {
                     l.clockOffset = ((t2 - t1) + (t3 - t4)) / 2
                 }
             }
-            Connection.T_BYE -> {
+            Wire.T_BYE -> {
                 val why = Frames.json(f).optString("reason", "")
                 Logger.i(c.peer + " said goodbye: " + (if (why.isEmpty()) "no reason given" else why))
                 // Marked, not just closed. Closing alone ends the session and the dialer redials on
@@ -593,16 +595,16 @@ class SyncService : Service() {
                 l.ended(Link.End.PEER_BYE)
                 // Recorded against the peer rather than the link, because the dialler that needs to
                 // know may not be the one this arrived on. See PeerRegistry.markIdle.
-                if (Connection.BYE_IDLE == why) {
-                    val pid = c.peerSession
-                    if (pid != null) peers.markIdle(pid)
-                }
+                if (Wire.BYE_IDLE == why) peers.markIdle(c.peerInfo.session)
                 l.close()
             }
-            Connection.T_RELAY_ASK -> files.relay().onRelayAsk(l, Frames.json(f))
-            Connection.T_RELAY_OK -> files.relay().onRelayOk(l, Frames.json(f))
-            Connection.T_RELAY_NO -> files.relay().onRelayNo(l, Frames.json(f))
-            Connection.T_PEERS -> if (peers.onPeers(l, Frames.json(f))) status.refresh()
+            Wire.T_RELAY_ASK -> files.relayServing.onRelayAsk(l, Frames.json(f))
+            Wire.T_RELAY_OK -> files.relayWaits.onRelayOk(l, Frames.json(f))
+            Wire.T_RELAY_NO -> files.relayWaits.onRelayNo(l, Frames.json(f))
+            Wire.T_PEERS -> {
+                peers.onPeers(l, Frames.json(f))
+                status.refresh()
+            }
             else -> { }
         }
     }
@@ -743,7 +745,7 @@ class SyncService : Service() {
 
     private fun sayGoodbye(l: Link) {
         try {
-            pushWorker.execute { l.bye(Connection.BYE_IDLE) }
+            pushWorker.execute { l.bye(Wire.BYE_IDLE) }
         } catch (e: java.util.concurrent.RejectedExecutionException) {
             l.close()        // shutting down: the close alone still ends the link
         }
@@ -786,10 +788,10 @@ class SyncService : Service() {
 
         override fun onConnected(link: Link) {
             val c = link.connection()
-            val what = (if (c.lanPeer) "LAN link" else "internet link") +
-                    ", file limit " + FileExchange.limitFor(cfg, c) / (1024 * 1024) + " MB"
+            val what = (if (c.peerInfo.lan) "LAN link" else "internet link") +
+                    ", file limit " + c.fileLimit(cfg) / (1024 * 1024) + " MB"
             Logger.i("connected via " + c.via + " to " + c.peer + " [" +
-                    Node.shortId(c.peerSession) + ", device " + Node.shortId(c.peerDevice) + "] (" + what + ")")
+                    Node.shortId(c.peerInfo.session) + ", device " + Node.shortId(c.peerDevice) + "] (" + what + ")")
             // The device completed a link with this key, so the key stays open to it once it moves
             // into the ring.
             trust.record(c.matchedSecret, c.peerDevice)
@@ -820,7 +822,8 @@ class SyncService : Service() {
                 return
             }
             CopyProgress.drop(link.peerSession())
-            Logger.i("not sending " + clip.content + " to " + link.connection().peerLabel + ": it holds a newer clip")
+            Logger.i("not sending " + clip.content + " to " + link.connection().peerInfo.label +
+                    ": it holds a newer clip")
         }
 
         override fun delivered(link: Link, clip: Clip) { this@SyncService.clip.releasePending(clip) }
@@ -846,7 +849,7 @@ class SyncService : Service() {
                         Node.shortId(c.peerDevice) + ", closed")
                 return
             }
-            files.serveData(c, hello)
+            files.serving.serve(c, hello)
         }
 
         override fun era(): Int { return discovery.era }
@@ -864,7 +867,7 @@ class SyncService : Service() {
 
     /** The last link to a peer is closed and out of the registry. */
     private fun peerGone(session: String) {
-        files.relay().onPeerGone(session)
+        files.relayWaits.onPeerGone(session)
         // A target that deferred to that link may dial again.
         discovery.linkReleased(session)
     }
@@ -953,7 +956,8 @@ class SyncService : Service() {
         // Stop counting this link as a waiter for anything we were relaying to it, and ask again
         // over the peer's other link for a file that was coming over this one. A release() that let
         // the peer go, here or earlier, has already walked past it, so nothing here asks it again.
-        files.relay().onLinkGone(l)
+        files.relayWaits.onLinkGone(l)
+        files.relayServing.onLinkGone(l)
     }
 
     /**

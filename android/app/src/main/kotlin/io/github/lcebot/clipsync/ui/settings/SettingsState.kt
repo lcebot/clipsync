@@ -7,7 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import io.github.lcebot.clipsync.ConfigProblem
+import io.github.lcebot.clipsync.config.ConfigProblem
 import kotlin.math.min
 
 /**

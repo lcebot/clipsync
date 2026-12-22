@@ -1,9 +1,9 @@
 package io.github.lcebot.clipsync.ui.share
 
 import android.content.Context
-import io.github.lcebot.clipsync.Node
-import io.github.lcebot.clipsync.RelayCoordinator
-import io.github.lcebot.clipsync.Status
+import io.github.lcebot.clipsync.security.Node
+import io.github.lcebot.clipsync.service.Status
+import io.github.lcebot.clipsync.sync.RelayWaits
 
 /**
  * How each connected device is expected to fetch a copy of a given size: straight from here, or
@@ -23,7 +23,7 @@ internal object Routes {
     data class Route(val peer: Status.Peer, val via: String?, val limit: Long, val over: Boolean)
 
     fun plan(ctx: Context, peers: List<Status.Peer>, size: Long): List<Route> {
-        // Rated by the frozen values it declares to its peers, as they and RelayCoordinator rate it.
+        // Rated by the frozen values it declares to its peers, as they and RelayWaits rate it.
         // This sheet runs in the service's process, which froze them.
         val d = Node.election(ctx)
         val me = Candidate(Node.session(), d.persistent, d.type)
@@ -37,7 +37,7 @@ internal object Routes {
     }
 
     private class Candidate(val session: String, persistent: Boolean, type: String) {
-        val key = RelayCoordinator.priorityKey(persistent, type)
+        val key = RelayWaits.priorityKey(persistent, type)
     }
 
     /**
@@ -66,7 +66,7 @@ internal object Routes {
             if (waived || size <= cap) cands.add(Candidate(leg.session, r.persistent, r.type ?: "phone") to cap)
         }
         val best = cands.minWithOrNull { a, b ->
-            RelayCoordinator.comparePriority(a.first.key, a.first.session, b.first.key, b.first.session)
+            RelayWaits.comparePriority(a.first.key, a.first.session, b.first.key, b.first.session)
         } ?: return null
         return if (best.first.session == pid || best.first.session == me.session) null to p.limit else best.first.session to best.second
     }

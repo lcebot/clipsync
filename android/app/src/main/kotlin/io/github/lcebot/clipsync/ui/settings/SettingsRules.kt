@@ -1,9 +1,9 @@
 package io.github.lcebot.clipsync.ui.settings
 
 import androidx.compose.runtime.Immutable
-import io.github.lcebot.clipsync.Config
-import io.github.lcebot.clipsync.ConfigProblem
-import io.github.lcebot.clipsync.Setting
+import io.github.lcebot.clipsync.config.Config
+import io.github.lcebot.clipsync.config.ConfigProblem
+import io.github.lcebot.clipsync.config.Setting
 import java.util.Properties
 
 /**

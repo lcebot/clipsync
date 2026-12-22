@@ -4,13 +4,14 @@ ClipSync - how the bytes of a file move, in both directions.
 One object stands for each transfer. A `Fetch` is one file on its way in, from the WANT that asks for
 it until the file is here or is not coming; a `Push` is one file on its way out to one peer.
 `Transfers` holds both tables and drives them: it opens the data connections when this end of a link
-does so, answers the ones a peer opens, asks again for what went missing, and puts a finished file in
-the cache.
+does so, asks again for what went missing, and puts a finished file in the cache. The connections a
+peer opens are answered in clipsync.files.serving.
 
-What a file is *for* is decided elsewhere. Which peer to fetch from, what goes onto the clipboard and
-who a finished file is passed on to are FileExchange's business, which `Transfers` knows as its host
-and calls for five things: `is_live(link)`, `relaying(sha)`, `early_offer_to_waiters(sha, fetch)`,
-`fetch_ended(sha, how, source)` and `file_arrived(fetch, path)`.
+What a file is *for* is decided elsewhere. Which peer to fetch from and what goes onto the clipboard
+are FileExchange's business, which `Transfers` knows as its host and tells two things:
+`fetch_ended(sha, how, source)` and `file_arrived(fetch, path)`. Who a file is passed on to is
+RelayServing's, which `Transfers` asks `relaying(sha)` and calls `early_offer_to_waiters(sha, fetch)`
+on as the first chunk comes in.
 
 The states of a Fetch:
 
@@ -35,7 +36,6 @@ import os
 import socket
 import struct
 import threading
-import time
 
 from clipsync.config.settings import CHUNK, Cfg
 from clipsync.files.cache import FileCache
@@ -44,14 +44,14 @@ from clipsync.files.partial import Partial, expand, nchunks, ranges_of
 from clipsync.network.channel import (HANDSHAKE_READ_TIMEOUT, PROTOCOL_VERSION, READ_TIMEOUT, T_ABORT, T_CHUNK, T_END,
                                       T_HAVE, T_HELLO, T_PING, T_PONG, T_PULL, T_SKIP, T_WANT, SecureChannel)
 from clipsync.network.key_rotation import KeyRotation
+from clipsync.network.links import Links
 from clipsync.security.identity import device, identity, node_name, session_id
 
 log = logging.getLogger('clipsync')
 
 
 _WANT_RETRIES = 3           # how often the receiver re-asks for missing chunks in one session
-_REASK_DEBOUNCE_S = 2.0     # see Transfers._schedule_reask
-_RELAY_CHUNK_TIMEOUT_S = 60  # how long a waiter's pull waits for one chunk that is still on its way here
+_REASK_DEBOUNCE_S = 2.0     # see Transfers.schedule_reask
 # Parallel data connections this end opens for one file, matching Android's `threads` default. Not
 # a configuration key here on purpose: there is no settings window field for it and the number that
 # matters is the one the *opener* picks, which on a link between a PC and a phone is usually the phone.
@@ -115,18 +115,6 @@ class Push:
         self.stopped = False
 
 
-class GroupFetch:
-    """A group of files being received: what its OFFERs said, and which members are here."""
-
-    def __init__(self, offer: Offer, origin: SecureChannel):
-        self.id, self.count, self.total = offer.bundle, offer.count, offer.total
-        self.origin = origin
-        self.offer = offer     # the newest version it was offered at
-        self.members = {}      # index: the member's Offer
-        self.paths = {}        # index: where the member is on disk, once it is
-        self.active = None     # the digest of the member being fetched
-
-
 def same_peer(a, b) -> bool:
     """Whether two links reach one device. By session as well as by object, because a link
     displaced by a newer one to the same peer still names the transfers it started."""
@@ -143,7 +131,7 @@ def _hang_up(streams: list):
             pass
 
 
-def _close(what):
+def close_quietly(what):
     """Close a file or a socket that may not have been opened, and may be closed already."""
     if what is not None:
         try:
@@ -159,15 +147,16 @@ class Transfers:
     The bytes move over data connections (HELLO role=data) opened by whichever end
     SecureChannel.drives_transfer() names; both ends can open them, so it is the dialler unless the
     other end says it cannot.  The end that opens them pushes CHUNK frames when it holds the file and
-    sends PULL {ranges} when it wants them; the accepting end answers in `serve_data`.
+    sends PULL {ranges} when it wants them; the accepting end answers in Serving.
 
     `lock` guards the two tables and the fields of what is in them. It is never held across a socket
-    write or a call into the host. The locks taken inside it are the cache's and a Partial's, and
-    neither of those is ever held while taking this one.
+    write or a call into the host or RelayServing. The locks taken inside it are the cache's and a
+    Partial's, and neither of those is ever held while taking this one.
     """
 
-    def __init__(self, cfg: Cfg, cache: FileCache, keys: KeyRotation, host):
-        self.cfg, self.cache, self.keys, self.host = cfg, cache, keys, host
+    def __init__(self, cfg: Cfg, cache: FileCache, links: Links, keys: KeyRotation, relay_serving, host):
+        self.cfg, self.cache, self.links, self.keys = cfg, cache, links, keys
+        self.relay_serving, self.host = relay_serving, host
         self.lock = threading.Lock()
         self.fetches: dict[str, Fetch] = {}
         self.pushes: dict[tuple, Push] = {}          # by (sha, peer session)
@@ -311,7 +300,7 @@ class Transfers:
         except OSError as e:
             log.info('cannot save the state of %s: %s', pt.name, e)
 
-    def _left(self, f: Fetch, ch: SecureChannel = None):
+    def left(self, f: Fetch, ch: SecureChannel = None):
         """A data connection that fed `f`, or the pull that opened several (`ch` None), is done.
         The last one out finishes the file, or sees to the rest of it."""
         finish = give_up = reask = pull = False
@@ -347,7 +336,7 @@ class Transfers:
         elif pull:
             self._start_pull(f)
         elif reask:
-            self._schedule_reask(f)
+            self.schedule_reask(f)
             self._keep(f.partial)
 
     def _finish(self, f: Fetch) -> bool:
@@ -374,7 +363,7 @@ class Transfers:
             self.host.file_arrived(f, path)
         return path is not None
 
-    def _schedule_reask(self, f: Fetch):
+    def schedule_reask(self, f: Fetch):
         """Arm the debounced re-ask for `f`, at most one timer per file.
 
         The debounce gives the peer a moment to open its remaining streams before we re-ask, so the
@@ -398,7 +387,7 @@ class Transfers:
         asking. Everything is read again here, because two seconds is long enough for the transfer to
         have finished, ended, or simply resumed on streams the peer opened in the meantime."""
         origin = f.origin
-        alive = self.host.is_live(origin)
+        alive = self.links.is_live(origin)
         with self.lock:
             # Released first thing, so a stream that ends while this one is deciding can arm the next
             # timer rather than being swallowed by a flag that outlives its timer.
@@ -433,7 +422,7 @@ class Transfers:
     def link_gone(self, ch: SecureChannel, held: bool, waiting):
         """
         A control link ended. `held` says that the peer went with it, rather than being on a newer
-        link; `waiting` holds the files a relay is being asked for.
+        link; `waiting(sha)` is the wait of a file a relay is being asked for, or None.
 
         What this device was sending the peer stops: the peer keeps what it has and asks for the
         rest when it is back. A fetch from it with nothing running has nothing left to end it, so
@@ -445,9 +434,9 @@ class Transfers:
                 for key in [k for k in self.pushes if k[1] == ch.session]:
                     self.pushes.pop(key).stopped = True
             stranded = [f for f in self.fetches.values() if f.over is None and f.origin is ch and not f.running
-                        and (held or f.sha not in waiting)]
+                        and (held or waiting(f.sha) is None)]
         for f in stranded:
-            self._schedule_reask(f)
+            self.schedule_reask(f)
 
     def stop(self, sha: str, how: str):
         """Stop every transfer of `sha`, in and out."""
@@ -466,8 +455,8 @@ class Transfers:
             if p is not None:
                 p.stopped = True
 
-    # -- data connections: the parts both ends share --
-    def _take_chunk(self, f: Fetch, fh, payload: bytes):
+    # -- data connections: the part both ends share --
+    def take_chunk(self, f: Fetch, fh, payload: bytes):
         """
         Write one chunk. On the first one of a file others wait for here, offer it to them, so they
         can start pulling while we are still receiving: the whole difference between relaying and
@@ -484,9 +473,10 @@ class Transfers:
         f.partial.write(fh, idx, payload[4:])
         # Only when relaying: an early OFFER means "start pulling from me", and with no waiter there
         # is nobody it could mean it to.
-        if was_first and self.host.relaying(f.sha):
-            self.host.early_offer_to_waiters(f.sha, f)
+        if was_first and self.relay_serving.relaying(f.sha):
+            self.relay_serving.early_offer_to_waiters(f.sha, f)
 
+    # -- data connections this end opens (one half of drives_transfer) --
     def _connect(self, control: SecureChannel, sha: str) -> SecureChannel:
         """One outbound data connection to the peer behind `control`, already past HELLO.
 
@@ -514,11 +504,10 @@ class Transfers:
             ch.send_json(T_HELLO, {'v': PROTOCOL_VERSION, 'session': session_id(), 'device': device(),
                                    'name': node_name(), 'role': 'data', 'sha256': sha})
         except Exception:
-            _close(sock)
+            close_quietly(sock)
             raise
         return ch
 
-    # -- data connections this end opens (one half of drives_transfer) --
     def _start_pull(self, f: Fetch):
         """The caller has counted the pull in `f.pulls`, in the step that decided on it."""
         threading.Thread(target=self._pull_transfer, args=(f,), daemon=True, name='clipsync-pull').start()
@@ -553,7 +542,7 @@ class Transfers:
         except Exception as e:
             log.warning('pull of %s failed: %s', f.partial.name, e)
         finally:
-            self._left(f)
+            self.left(f)
 
     def _pull_worker(self, f: Fetch, control: SecureChannel, mine: list):
         ch = fh = None
@@ -562,7 +551,7 @@ class Transfers:
             with self.lock:
                 if f.over is not None:
                     return
-                # Counted from the moment it opens, unlike the connections *they* open (serve_data
+                # Counted from the moment it opens, unlike the connections *they* open (Serving
                 # waits for a CHUNK, because there a pusher and a relay waiter's puller look alike
                 # until the first frame). There is no ambiguity here: we opened this one, to pull
                 # this file, so it feeds this fetch or it fails.
@@ -574,7 +563,7 @@ class Transfers:
             while f.over is None:
                 typ, payload = ch.recv()
                 if typ == T_CHUNK:
-                    self._take_chunk(f, fh, payload)
+                    self.take_chunk(f, fh, payload)
                 elif typ == T_END:
                     return
                 elif typ == T_ABORT:
@@ -587,11 +576,11 @@ class Transfers:
             if f.over is None:
                 log.info('pull stream for %s failed: %s', f.sha[:12], e)
         finally:
-            _close(fh)
+            close_quietly(fh)
             with self.lock:
                 f.streams.discard(ch)          # the pull itself, which waits for this thread, does the rest
             if ch is not None:
-                _close(ch.sock)
+                close_quietly(ch.sock)
 
     def wanted(self, sha: str, ranges, control: SecureChannel):
         """A peer wants a file we offered (or that we have): whoever drives the link moves the
@@ -600,10 +589,10 @@ class Transfers:
         if path is None:
             # Streaming relay: a file we accepted to relay is still arriving, so by definition it is
             # not in the cache, but we can forward it chunk by chunk as it lands, which is what
-            # _serve_arriving does. An ABORT here on the control connection would end that before
+            # Serving does. An ABORT here on the control connection would end that before
             # the data connection got the chance, degrading the relay to store-and-forward and
             # doubling the end-to-end time for every relayed file.
-            if not (self.host.relaying(sha) and self.fetching(sha) is not None):
+            if not (self.relay_serving.relaying(sha) and self.fetching(sha) is not None):
                 log.warning('%s wants %s but it is not in the cache any more', control.name, sha[:12])
                 control.send_json(T_ABORT, {'sha256': sha, 'reason': 'not available any more'})
                 return
@@ -619,7 +608,7 @@ class Transfers:
                 else:
                     p = self.pushes[key] = Push(streams=1 if drives else 0)
         if not drives:
-            # The other end opens the streams on this link: it will PULL, and _serve_pull answers.
+            # The other end opens the streams on this link: it will PULL, and Serving answers.
             log.info('%s wants %s: waiting for its data connections', control.name, sha[:12])
         elif sending:
             log.info('%s wants %s: already sending it', control.name, sha[:12])
@@ -678,71 +667,13 @@ class Transfers:
                 log.info('push stream for %s failed: %s', sha[:12], e)
         finally:
             if ch is not None:
-                _close(ch.sock)
+                close_quietly(ch.sock)
 
-    # -- data connections a peer opens (the other half) --
-    def serve_data(self, ch: SecureChannel, sha: str):
-        """
-        One data connection we accepted (HELLO role=data, sha256=<file>).  Two modes:
-          push : the peer sends CHUNK frames of a file we WANTed, then END
-          pull : the peer sends PULL {ranges}; we stream CHUNKs of a file we have, then END
-        Several of these run in parallel for one file, and the end that opened them decides how many.
-        """
-        # `f` is set by the first CHUNK and by nothing else, so it is both "this connection turned out
-        # to be a pusher" and the fetch it is counted into. Deliberately not looked up (and counted)
-        # at open, before either mode is known: a waiter opening a connection to PULL a file we are
-        # relaying has no bearing on any push, and counting at open would let such a connection
-        # confuse "the last push stream is out", which decides the re-ask, with an unrelated pull.
-        #
-        # A stream that has opened but not yet sent is therefore not counted, so a fast stream
-        # finishing first can still look like "all streams closed, file incomplete". Nothing is lost
-        # when it does, because the re-ask is debounced and checks again, and the window is one disk
-        # read on the pushing side. The phone's FileExchange.serveData is the same shape.
-        f = None
-        # What this connection turned out to be, when it turned out to be nothing. A PULL identifies a
-        # puller for good: it is a relay waiter fetching from us and it has no bearing on a transfer
-        # coming *in*. Everything else that closes without a single CHUNK, including a connection that
-        # said nothing at all, may have been a push that died before its first byte, and that case has
-        # to reach _stream_gone or the transfer stalls until the peer's next OFFER.
-        was_pull = False
-        clean = False
-        fh = None                                    # this connection's own handle on the .part file
-        try:
-            while f is None or f.over is None:
-                typ, payload = ch.recv()
-                if typ == T_PULL:
-                    was_pull = True                  # a puller, and never a push stream that failed
-                    self._serve_pull(sha, json.loads(payload.decode('utf-8')).get('ranges'), ch)
-                    clean = True                     # our END went out; the peer closing after it is normal
-                elif typ == T_CHUNK:
-                    if f is None:
-                        f = self._count_in(sha, ch)
-                        fh = f.partial.open_writer()
-                    self._take_chunk(f, fh, payload)
-                elif typ == T_END:
-                    clean = True
-                    break
-                elif typ == T_ABORT:
-                    break
-                elif typ == T_PING:
-                    ch.send(T_PONG)
-                else:
-                    log.warning('data connection: unexpected frame %d', typ)
-        except Exception as e:
-            if not clean and (f is None or f.over is None):
-                log.info('data connection from %s (%s) dropped: %s', ch.name, sha[:12], e)
-        finally:
-            _close(fh)                               # before _left, which may finish the file
-            if f is not None:
-                self._left(f, ch)
-            elif not was_pull:
-                self._stream_gone(sha, ch)
-            _close(ch.sock)
-
-    def _count_in(self, sha: str, ch: SecureChannel) -> Fetch:
+    # -- data connections a peer opens (the other half), which Serving answers --
+    def count_in(self, sha: str, ch: SecureChannel) -> Fetch:
         """This data connection has shown itself to be a pusher: count it in, and hand back the
         fetch it feeds.  Called from the first CHUNK, never at open, because until a frame arrives
-        a pusher and a relay waiter's puller are indistinguishable (see serve_data)."""
+        a pusher and a relay waiter's puller are indistinguishable (see Serving.serve_data)."""
         with self.lock:
             f = self.fetches.get(sha)
             if f is None or f.over is not None or f.finishing:
@@ -750,117 +681,37 @@ class Transfers:
             f.streams.add(ch)
             return f
 
-    def _stream_gone(self, sha: str, ch: SecureChannel):
-        """A data connection we accepted closed without ever having been counted as a push stream.
-
-        Counting a push stream at its first CHUNK rather than at open is right, because until a frame
-        arrives, a pusher and a relay waiter's puller are indistinguishable. But it leaves a hole: a
-        connection that opens *to push* and dies before its first byte is counted by nobody, so
-        `_left` never runs and the one thing that restarts a stalled transfer, the debounced WANT, is
-        never armed. With all eight streams failing before their first byte (a peer whose storage
-        read fails, a link that drops the moment it is used) the transfer would wait for the peer's
-        next OFFER, which may be a reconnect or a catch-up away.
-
-        Deliberately *not* a stream for counting purposes: this connection pushed nothing, and
-        counting it would be exactly what the late counting is designed to avoid. It only arms the
-        same debounced re-ask, which re-checks everything before it sends anything.
-
-        The caller filters out connections that identified themselves as pullers (a PULL arrived),
-        so what reaches here is "pushed nothing and never said it was pulling". A connection that
-        died before saying anything at all is ambiguous by construction; re-asking is the safe way
-        to resolve it, because a stray WANT to a peer that drives the transfer costs one log line
-        and nothing else, while not asking costs the transfer.
-        """
+    def stalled(self, sha: str):
+        """The live fetch of this file when nothing is feeding it and asking its peer again is what
+        would move it on, or None."""
         with self.lock:
             f = self.fetches.get(sha)
             if f is None or f.over is not None or f.finishing or f.running or f.partial.complete():
-                return
+                return None
             # Only where WANT is our lever at all: when the peer drives, it opens the data connections
             # and a WANT asks it to do what it is already doing. When *we* drive there is no stall to
             # clear either, since _pull_transfer retries its own stripes.
-            if f.origin.drives_transfer():
-                return
-        log.info('%s opened a data connection for %s and closed it before the first chunk; re-asking',
-                 ch.name, sha[:12])
-        self._schedule_reask(f)
+            return None if f.origin.drives_transfer() else f
 
-    def _serve_pull(self, sha: str, ranges, ch: SecureChannel):
-        """Stream the chunks a peer asked for, then END."""
-        key = (sha, ch.session)
+    def join_push(self, key: tuple) -> Push:
+        """One more data connection on which a peer pulls a file from here, counted into its Push."""
         with self.lock:
             p = self.pushes.get(key)
             if p is None:
                 p = self.pushes[key] = Push()
             p.streams += 1
-        try:
-            # A file somebody here waits for is served chunk by chunk as it arrives rather than once
-            # it is complete. Only possible because chunks are addressed by index: they may arrive
-            # here over eight connections in any order, be forwarded in that order, and still be
-            # written positionally at the far end.
-            f = self.fetching(sha) if self.host.relaying(sha) else None
-            path = self.cache.get(sha) if f is None else None
-            if f is not None:
-                self._serve_arriving(p, f.partial, ranges, ch)
-            elif path is not None:
-                self._serve_held(p, sha, path, ranges, ch)
-            else:
-                ch.send_json(T_ABORT, {'sha256': sha, 'reason': 'not available any more'})
-        finally:
-            with self.lock:
-                p.streams -= 1
-                if not p.streams and not p.stopped and self.pushes.get(key) is p:
-                    del self.pushes[key]
+            return p
 
-    @staticmethod
-    def _serve_held(p: Push, sha: str, path: str, ranges, ch: SecureChannel):
-        sent = 0
-        with open(path, 'rb') as f:
-            for idx in expand(ranges, nchunks(os.path.getsize(path))):
-                if p.stopped:
-                    ch.send_json(T_ABORT, {'sha256': sha, 'reason': 'aborted'})
-                    return
-                f.seek(idx * CHUNK)
-                ch.send(T_CHUNK, struct.pack('>I', idx) + f.read(CHUNK))
-                sent += 1
-        ch.send_json(T_END, {'sha256': sha})
-        log.info('streamed %d chunk(s) of %s to %s', sent, os.path.basename(path), ch.name)
+    def leave_push(self, key: tuple, p: Push):
+        """A connection counted by join_push is done."""
+        with self.lock:
+            p.streams -= 1
+            if not p.streams and not p.stopped and self.pushes.get(key) is p:
+                del self.pushes[key]
 
-    def _coming(self, pt: Partial) -> bool:
+    def coming(self, pt: Partial) -> bool:
         """Is this file here, or some fetch still filling it? Read without the lock, because the
         caller holds the Partial's, which is only ever taken inside it. Asked of the table and not of
         the fetch the pull began with, because another source may have taken the file over since."""
         f = self.fetches.get(pt.sha)
         return pt.finalized or (f is not None and f.partial is pt and f.over is None)
-
-    def _serve_arriving(self, p: Push, pt: Partial, ranges, ch: SecureChannel):
-        """Forward chunks from an in-progress Partial as they arrive.
-        Waits on the Partial's condition for each missing chunk, for up to _RELAY_CHUNK_TIMEOUT_S.
-
-        A relay that dies mid-transfer costs the waiter nothing new: it is left holding a .part and
-        its chunk map, and falls back to asking the origin for the ranges it is missing, the
-        ordinary resume path, unchanged.
-        """
-        sent = 0
-        for idx in expand(ranges, pt.n):
-            deadline = time.monotonic() + _RELAY_CHUNK_TIMEOUT_S
-            why = None
-            with pt.cond:
-                while True:
-                    if p.stopped or not self._coming(pt):
-                        why = 'aborted'            # called off, by this waiter or as a whole
-                        break
-                    if idx in pt.have:
-                        break
-                    remain = deadline - time.monotonic()
-                    if remain <= 0:
-                        log.warning('relay pull: timed out waiting for chunk %d of %s', idx, pt.sha[:12])
-                        why = 'relay timeout'
-                        break
-                    pt.cond.wait(min(remain, 0.5))
-            if why is not None:
-                ch.send_json(T_ABORT, {'sha256': pt.sha, 'reason': why})
-                return
-            ch.send(T_CHUNK, struct.pack('>I', idx) + pt.read_chunk(idx))
-            sent += 1
-        ch.send_json(T_END, {'sha256': pt.sha})
-        log.info('relay: streamed %d chunk(s) of %s to %s', sent, pt.sha[:12], ch.name)

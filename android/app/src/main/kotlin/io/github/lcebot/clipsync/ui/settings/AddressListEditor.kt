@@ -41,8 +41,8 @@ import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import io.github.lcebot.clipsync.ConfigProblem
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.config.ConfigProblem
 import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
 import io.github.lcebot.clipsync.ui.common.KeyboardAway
 import io.github.lcebot.clipsync.ui.common.NoLineBreaks

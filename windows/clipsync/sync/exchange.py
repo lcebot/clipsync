@@ -1,5 +1,5 @@
 """
-ClipSync - the files that peers offer.
+ClipSync - what to do with the files that peers offer, and with those that have arrived.
 """
 import logging
 
@@ -7,13 +7,16 @@ from clipsync.clipboard.clip import Clip, Item
 from clipsync.config.settings import Cfg
 from clipsync.files.cache import FileCache
 from clipsync.files.offer import Offer
-from clipsync.files.transfer import ABORTED, FAILED, Fetch, GroupFetch, Transfers, same_peer
+from clipsync.files.serving import Serving
+from clipsync.files.transfer import ABORTED, FAILED, Transfers, same_peer
 from clipsync.network.channel import T_ABORT, T_HAVE, T_SKIP, SecureChannel
 from clipsync.network.key_rotation import KeyRotation
 from clipsync.network.links import Links
 from clipsync.security.identity import session_id, short_id
 from clipsync.sync.current_clip import CurrentClip
-from clipsync.sync.relay import Relay, RelayWait
+from clipsync.sync.groups import GroupFetch, Groups
+from clipsync.sync.relay_serving import RelayServing
+from clipsync.sync.relay_waits import RelayWait, RelayWaits
 
 log = logging.getLogger('clipsync')
 
@@ -24,47 +27,41 @@ class FileExchange:
 
     An OFFER {name,mime,size,sha256,forwarded} is answered with HAVE (cached: re-used, nothing sent),
     SKIP (too big for that link) or WANT {ranges: missing chunks}. An ABORT {sha256} from either side
-    stops a transfer, such as when the local clipboard changed while it ran. The bytes are Transfers'
-    business, whose host this is, and fetching through a LAN peer is Relay's.
+    stops a transfer, such as when the local clipboard changed while it ran. The policy is here, and
+    each part it is carried out with has an object of its own: the bytes are the business of Transfers
+    and Serving, the members of a group that of Groups, fetching through a LAN peer that of
+    RelayWaits, and passing files on to one that of RelayServing.
     """
 
     def __init__(self, cfg: Cfg, cache: FileCache, links: Links, keys: KeyRotation, current: CurrentClip):
         self.cache, self.links, self.current = cache, links, current
         self.lock = links.lock
-        # Groups of files arriving, by group id. A group is fetched one member at a time, in order,
-        # and goes onto the clipboard only once every member is here (see _group_next).
-        self.groups: dict[str, GroupFetch] = {}
-        self.transfers = Transfers(cfg, cache, keys, self)
-        self.relay = Relay(cfg, links, self)
+        self.groups = Groups(links, self)
+        self.relay_waits = RelayWaits(cfg, links, self)
+        self.relay_serving = RelayServing(cfg, links, self.relay_waits, self)
+        self.transfers = Transfers(cfg, cache, links, keys, self.relay_serving, self)
+        self.serving = Serving(cache, self.transfers, self.relay_serving)
 
-    # -- what Transfers asks of its host --
-    def is_live(self, ch: SecureChannel) -> bool:
-        return self.links.is_live(ch)
-
-    def relaying(self, sha: str) -> bool:
-        return self.relay.relaying(sha)
-
-    def early_offer_to_waiters(self, sha: str, f: Fetch):
-        self.relay.early_offer_to_waiters(sha, f)
-
+    # -- how a fetch ended --
     def fetch_ended(self, sha: str, how: str, source: SecureChannel):
         """Our own fetch of `sha` from `source` ended without the file. When `source` is a relay this
         device waits on, the wait goes on without it."""
-        self.relay.tell_waiters(sha, how)
-        rw = self.relay.waits.get(sha)
+        self.relay_serving.tell_waiters(sha, how)
+        rw = self.relay_waits.waiting(sha)
         if how == FAILED and rw is not None:
-            self.relay.leg_stopped(rw, source)
+            self.relay_waits.leg_stopped(rw, source)
 
     def file_arrived(self, f, path: str):
         """A file is here and in the cache, whichever way it came."""
+        # Under the lock, so that a renewal of the wait under way is in the offer read below.
         with self.lock:
-            rw = self.relay.waits.pop(f.sha, None)
+            rw = self.relay_waits.take(f.sha)
         # A newer offer of it may have reached the wait when the fetch was already over.
         offer = f.offer.at(rw.offer) if rw is not None and rw.offer.ts > f.offer.ts else f.offer
         self._receipt(f.sha, offer.author)
         # Offer it to every waiter that asked us to relay this file.
-        self.relay.offer_to_waiters(f.sha, offer)
-        self._member_done(f.sha, path)
+        self.relay_serving.offer_to_waiters(f.sha, offer)
+        self.groups.arrived(f.sha, path)
         # The OFFER it was fetched for says whether it is also a clip of its own, since a group it is
         # in can be older than that clip. A file of a group is none, also when the group was superseded
         # while the file was on its way.
@@ -91,7 +88,7 @@ class FileExchange:
         fetch off (see on_abort). `how` is what our relay waiters are told."""
         # A wait would take a later offer of the same file for the one being called off, and its walk
         # would go on to fetch from the next source.
-        self.relay.waits.pop(sha, None)
+        self.relay_waits.take(sha)
         self.transfers.stop(sha, how)
         for c in notify:
             try:
@@ -102,7 +99,7 @@ class FileExchange:
         # A waiter may have been accepted for a file no fetch was started for. One whose last chunk
         # is in and being checked is still coming.
         if self.transfers.fetching(sha) is None:
-            self.relay.tell_waiters(sha, how)
+            self.relay_serving.tell_waiters(sha, how)
 
     def on_abort(self, sha: str, reason: str, ch: 'SecureChannel'):
         """
@@ -117,17 +114,17 @@ class FileExchange:
         during a wait speaks for its relay leg alone.
         """
         self.transfers.stop_push(sha, ch.session)
-        self.relay.drop_waiter(sha, ch)
-        rw = self.relay.waits.get(sha)
+        self.relay_serving.drop_waiter(sha, ch)
+        rw = self.relay_waits.waiting(sha)
         if rw is not None:
             if same_peer(rw.origin, ch):
-                self.relay.end_wait(rw, f'{ch.name}: {reason}')
+                self.relay_waits.end_wait(rw, f'{ch.name}: {reason}')
                 return
             # A relay speaks for its own leg only: what it carries stops on its own, and whether the
             # file still exists is what its RELAY_NO says, so the walk keeps its way to the next
             # source and in the end to the origin.
             log.info('%s stopped passing on %s: %s', ch.name, sha[:12], reason)
-            self.relay.leg_stopped(rw, ch)
+            self.relay_waits.leg_stopped(rw, ch)
             return
         f = self.transfers.fetching(sha)
         if f is None or f.partial.complete() or not same_peer(f.origin, ch):
@@ -148,25 +145,23 @@ class FileExchange:
                 self.abort(f.sha, 'superseded by a newer clip on the PC', notify=[f.origin])
         # Nor is a file worth having that a relay was only asked for so far. The relay is told, or it
         # would offer the file here all the same.
-        for sha, rw in list(self.relay.waits.items()):
-            if sha not in mine:
-                relay = self.links.by_peer.get(self.relay.current_for(rw))
-                self.abort(sha, 'superseded by a newer clip on the PC', notify=[relay] if relay else ())
+        for rw in self.relay_waits.live():
+            if rw.sha not in mine:
+                relay = self.links.by_peer.get(self.relay_waits.current_for(rw))
+                self.abort(rw.sha, 'superseded by a newer clip on the PC', notify=[relay] if relay else ())
 
     def link_gone(self, ch: SecureChannel, held: bool):
         """`ch` is no longer registered; `held` says whether it was the link of its peer."""
-        self.relay.link_gone(ch, held)
-        self.transfers.link_gone(ch, held, self.relay.waits)
-        self.relay.drop_link(ch)
+        self.relay_waits.link_gone(ch, held)
+        self.transfers.link_gone(ch, held, self.relay_waits.waiting)
+        self.relay_serving.drop_link(ch)
 
     def held_paths(self) -> set:
         """What prune must not touch: the files of the current clip, and every member already in of a
         group still arriving."""
         with self.lock:
             keep = {m.path for m in self.current.clip.content.files()} if self.current.clip else set()
-            for g in self.groups.values():
-                keep.update(g.paths.values())
-        return keep
+            return keep | self.groups.paths_locked()
 
     # -- a peer offers a file --
     def on_offer(self, msg: dict, origin: SecureChannel):
@@ -183,8 +178,8 @@ class FileExchange:
         # A relay's OFFER answers our RELAY_ASK and is never a clip of its own. A relay offers a file
         # twice, as it starts arriving there and once it is complete, so one can come when nobody waits
         # for it, because the file is here by then or the walk moved on.
-        rw = self.relay.waits.get(sha) if offer.relayed else None
-        from_relay = rw is not None and origin.session == self.relay.current_for(rw)
+        rw = self.relay_waits.waiting(sha) if offer.relayed else None
+        from_relay = rw is not None and origin.session == self.relay_waits.current_for(rw)
         if from_relay:
             # The version and the place in a group are the ones the originator offered it at. A relay
             # that held the file before it was asked never saw that OFFER and has none of its own to
@@ -204,12 +199,12 @@ class FileExchange:
             origin.send_json(T_HAVE, {'sha256': sha})
             log.info('offer from %s: %s already cached as %s', origin.name, name, path)
             self.cache.touch(sha)
-            self.relay.waits.pop(sha, None)        # it is here, whichever way it came
+            self.relay_waits.take(sha)             # it is here, whichever way it came
             # From here on the same as a file that has just finished. That these bytes are here
             # already does not say whether the user has just copied them or a reconnecting peer is
             # catching us up with something old, but the version in the OFFER does.
             if offer.bundle:
-                self._member_done(sha, path)
+                self.groups.arrived(sha, path)
             else:
                 self._adopt_file(path, offer, origin)
             return
@@ -218,14 +213,14 @@ class FileExchange:
                      origin.name, name, offer.size, 'lan' if origin.lan else 'internet')
         # A single file from this device replaces any older group it was still giving us.
         with self.lock:
-            self._drop_groups_locked(origin, offer.ts)
+            self.groups.drop_older_locked(origin, offer.ts)
 
         # --- Relay election ---
         # A file offered to N peers is otherwise uploaded N times, and the origin is often the
         # phone, on the link that can least afford it. Receivers coordinate and the sender does not:
         # the OFFER says who it went to, and each receiver picks the single highest-priority node in
         # `(to ∩ my LAN peers) ∪ {me} ∪ {origin if on my LAN}`, each only if its links take the file
-        # (see Relay.candidates). Us or the origin means WANT as usual; anyone else means ask
+        # (see RelayWaits.candidates). Us or the origin means WANT as usual; anyone else means ask
         # that one node to fetch it and wait.
         #
         # The *single highest* matters rather than merely someone who could serve: with a looser
@@ -238,9 +233,7 @@ class FileExchange:
             # "failed"), still moves the walk on and in the end back to the origin, where the
             # partial file resumes; and so that the origin calling the file off (its ABORT, or the
             # relay's RELAY_NO "aborted") ends it.
-            with self.lock:
-                again = rw.fetching
-                rw.fetching = True
+            again = self.relay_waits.offered(rw)
             f = self.transfers.fetching(sha)
             if again and f is not None and f.streams:
                 log.info('offer from relay %s: %s, already on its way', short_id(origin.session), name)
@@ -250,9 +243,9 @@ class FileExchange:
             log.info('offer from relay %s: %s, want directly', short_id(origin.session), name)
             self.want(offer, origin)
             return
-        self._fetch(offer, origin, offer.size, offer.limit_waived)
+        self.fetch(offer, origin, offer.size, offer.limit_waived)
 
-    def _fetch(self, offer: Offer, origin: SecureChannel, size: int, waived: bool):
+    def fetch(self, offer: Offer, origin: SecureChannel, size: int, waived: bool):
         """
         Get one offered file: from the origin, or through the relay the election names. `size` is
         what the limits are checked against, the group's total for a file of a group.
@@ -263,13 +256,13 @@ class FileExchange:
         dropping, or reporting that its own fetch failed) moves the walk on, so a stale view of who
         reaches whom costs time, never the file.
         """
-        if self.relay.renew(offer, origin):
+        if self.relay_waits.renew(offer, origin):
             self.transfers.renew(offer)
             return
         direct = waived or size <= origin.limit
-        candidates = self.relay.candidates(offer.author, origin, set(offer.to), size, waived)
+        candidates = self.relay_waits.candidates(offer.author, origin, set(offer.to), size, waived)
         if candidates and candidates[0] != session_id() and candidates[0] != offer.author:
-            self.relay.start(RelayWait(offer, origin, candidates, size, waived, direct))
+            self.relay_waits.start(RelayWait(offer, origin, candidates, size, waived, direct))
         elif direct:
             self.want(offer, origin)
         else:
@@ -289,7 +282,7 @@ class FileExchange:
         origin.send_json(T_SKIP, {'sha256': offer.sha, 'reason': f'{size} bytes > {origin.limit} ({link} link)'})
         log.info('offer from %s: %s (%d bytes) skipped, over the %s limit and no relay can take it',
                  origin.name, offer.name, size, link)
-        self.relay.tell_waiters(offer.sha, FAILED)
+        self.relay_serving.tell_waiters(offer.sha, FAILED)
 
     def _adopt_file(self, path: str, offer: Offer, origin: SecureChannel):
         item = Item.from_path(path, offer.mime, offer.sha)
@@ -307,7 +300,7 @@ class FileExchange:
         or dropped as old, without a byte moving.
 
         Each member goes through the same relay election as a single file. A relay offers the
-        member it fetched as a single file, and `_member_done` files it into its group by digest.
+        member it fetched as a single file, and Groups.arrived files it into its group by digest.
         """
         sha, total, waived = offer.sha, offer.total, offer.limit_waived
         link = 'lan' if origin.lan else 'internet'
@@ -318,7 +311,7 @@ class FileExchange:
         if known:
             origin.send_json(T_HAVE, {'sha256': sha})
             return
-        if total > origin.limit and not waived and not self.relay.candidates(
+        if total > origin.limit and not waived and not self.relay_waits.candidates(
                 offer.author, origin, set(offer.to), total, False):
             origin.send_json(T_SKIP, {'sha256': sha,
                                       'reason': f'group of {total} bytes > {origin.limit} ({link} link)'})
@@ -326,72 +319,18 @@ class FileExchange:
                 log.info('group from %s: %d files, %d bytes, skipped, over the %s limit and no relay can'
                          ' take it', origin.name, offer.count, total, link)
             return
-        with self.lock:
-            g = self.groups.get(offer.bundle)
-            if g is None:
-                # A new group from this device replaces any older one it was still giving us.
-                self._drop_groups_locked(origin, offer.ts)
-                g = self.groups[offer.bundle] = GroupFetch(offer, origin)
-                if total > origin.limit:
-                    log.info('group from %s: %d files, %d bytes, over the %s limit, %s', origin.name,
-                             offer.count, total, link,
-                             'which its sender lifted' if waived else 'so through a relay')
-            elif g.origin not in self.links.clients:
-                g.origin = origin               # the same group again, over a link that is still up
-            if offer.ts > g.offer.ts:
-                g.offer = offer                 # copied again while it was still arriving
-            g.members[offer.index] = offer
-            reoffer = sha == g.active
+        g, new, again = self.groups.add(offer, origin)
+        if new and total > origin.limit:
+            log.info('group from %s: %d files, %d bytes, over the %s limit, %s', origin.name, offer.count, total,
+                     link, 'which its sender lifted' if waived else 'so through a relay')
         path = self.cache.get(sha)
         if path is not None:
             self.cache.touch(sha)
-            with self.lock:
-                g.paths[offer.index] = path
+            self.groups.on_disk(g, offer.index, path)
             origin.send_json(T_HAVE, {'sha256': sha})
-        self._group_next(g, again=reoffer)
+        self.groups.advance(g, again)
 
-    def _group_next(self, g: GroupFetch, again: bool = False):
-        """Fetch the next member of `g` that is not here yet, or apply the group when none is left.
-
-        `again` is a member being offered a second time while it is the one being fetched, after a
-        reconnect or a catch-up: it is asked for again, which resumes it from its partial file.
-        """
-        with self.lock:
-            if self.groups.get(g.id) is not g:
-                return                          # superseded or already applied
-            complete = len(g.paths) == g.count
-            if complete:
-                del self.groups[g.id]
-            else:
-                if g.active is not None and not again:
-                    return
-                waiting = sorted(i for i in g.members if i not in g.paths)
-                if not waiting:
-                    return                      # the next member has not been offered yet
-                offer = g.members[waiting[0]]
-                g.active = offer.sha
-                origin = g.origin
-        if complete:
-            self._apply_group(g)
-        else:
-            self._fetch(offer, origin, g.total, g.offer.limit_waived)
-
-    def _member_done(self, sha: str, path: str):
-        """A file finished arriving. Every group it is a member of moves on."""
-        with self.lock:
-            waiting = [g for g in self.groups.values() if any(m.sha == sha for m in g.members.values())]
-            for g in waiting:
-                g.paths.update({i: path for i, m in g.members.items() if m.sha == sha})
-                if g.active == sha:
-                    g.active = None
-        for g in waiting:
-            self._group_next(g)
-
-    def _drop_groups_locked(self, origin: SecureChannel, ts: int):
-        for bid in [k for k, v in self.groups.items() if v.origin is origin and v.offer.ts <= ts]:
-            del self.groups[bid]
-
-    def _apply_group(self, g: GroupFetch):
+    def apply_group(self, g: GroupFetch):
         """Every member of a group is here: put them all on the clipboard, and forward the group
         where a single file would go."""
         members = [Item.from_path(g.paths[i], g.members[i].mime, g.members[i].sha) for i in range(g.count)]

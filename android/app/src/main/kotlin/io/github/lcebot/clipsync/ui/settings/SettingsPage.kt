@@ -41,10 +41,10 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
-import io.github.lcebot.clipsync.Config
-import io.github.lcebot.clipsync.ConfigProblem
-import io.github.lcebot.clipsync.Crypto
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.config.Config
+import io.github.lcebot.clipsync.config.ConfigProblem
+import io.github.lcebot.clipsync.security.Crypto
 import io.github.lcebot.clipsync.ui.common.ContentRow
 import io.github.lcebot.clipsync.ui.common.KeyboardAway
 import io.github.lcebot.clipsync.ui.common.LIST_TEXT_INSET

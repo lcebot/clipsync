@@ -86,7 +86,7 @@ class SyncState:
             self.current.clip = clip
             targets = list(self.links.clients)
             # A copy here outranks any group still arriving, so there is no use in fetching the rest.
-            self.files.groups.clear()
+            self.files.groups.clear_locked()
         self.clipboard.copy_taken()
         self.files.supersede(previous, item, targets)
         for m in item.files():

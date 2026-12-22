@@ -72,7 +72,7 @@ DEFAULTS = {
     # Relay opt-out: do not be the LAN's relay for other devices. It is the power-saving control,
     # and it works by forcing this node's declared `persistent` to false, which takes it out of
     # everyone else's relay election, plus a refusal for any RELAY_ASK that arrives anyway. See
-    # clipsync.security.identity.declaration() and Relay.on_ask.
+    # clipsync.security.identity.declaration() and RelayServing.on_ask.
     'relay_opt_out': False,
 }
 
