@@ -70,7 +70,7 @@ internal class Setting<T : Any> private constructor(
         /** Superseded keys, newest first, still accepted. */
         val PSK_OLD = Setting("psk_old", "", LIST)
         val MDNS_TIMEOUT_MS = Setting("mdns_timeout_ms", "4000", INT, SettingRange(500, 60_000, "ms"))
-        val THREADS = Setting("threads", "8", INT, SettingRange(1, 32))
+        val THREADS = Setting("threads", "8", INT, SettingRange(1, 16))
         val MAX_BYTES = Setting("max_bytes", "1048576", INT, SettingRange(KIB, 64 * MIB, "bytes", KIB, "KB"))
         val MAX_FILE_BYTES = Setting("max_file_bytes", "10485760", LONG, FILE_SIZE)
         val MAX_FILE_BYTES_LOCAL = Setting("max_file_bytes_local", "104857600", LONG, FILE_SIZE)

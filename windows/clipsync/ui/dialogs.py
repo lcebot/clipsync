@@ -89,7 +89,8 @@ def confirm(parent, title, body, yes, no, timeout=None) -> bool:
     a no too.
 
     Enter is a yes only without a `timeout`: a question that has one comes up by itself, and a key
-    meant for something else must not answer it.
+    meant for something else must not answer it. On a button that has the focus it presses that one
+    either way, see apply_theme.
     """
     win = open_dialog(parent, title)
     out = {'yes': False}

@@ -41,14 +41,12 @@ class SyncState:
         self.files = FileExchange(cfg, cache, self.links, self.keys, self.current)
         self.last_copy_at = 0.0      # monotonic time of the last local copy that went out
 
-
     def hello(self, **more) -> dict:
         """The HELLO of a control link: this node's declaration and the version of the clip it holds,
         so that the peer can decide whether to catch us up."""
         clip = self.current.clip
         return {'v': PROTOCOL_VERSION, 'clip_ts': clip.ts if clip else 0, 'clip_sha': clip.sha if clip else '',
                 **declaration(self.cfg), **more}
-
 
     def link_gone(self, ch: LinkConnection):
         """The thread of a link has ended, whether or not it still was the link of its peer."""
@@ -61,7 +59,6 @@ class SyncState:
 
     def is_current(self, item: Item) -> bool:
         return self.current.is_current(item)
-
 
     def on_local_change(self, item: Item):
         """The user copied something: it becomes the newest clip and goes to every peer.

@@ -78,6 +78,11 @@ def work_area(widget=None) -> wt.RECT:
     return wt.RECT(0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))
 
 
+def _press(event) -> str:
+    event.widget.invoke()
+    return 'break'
+
+
 def apply_theme(root) -> ttk.Style:
     """
     Sun Valley (sv-ttk), the Windows 11 look for ttk, in the light or dark variant Windows is set to,
@@ -111,6 +116,9 @@ def apply_theme(root) -> ttk.Style:
     # A switch with no text of its own, named by the label beside it. Without the padding the theme
     # gives a switch for its text, its right edge lines up with the entries and buttons above it.
     style.configure('Bare.Switch.TCheckbutton', padding=0)
+    # Enter presses the button that has the focus, as it does everywhere else in Windows. ttk has only
+    # Space do that, and the key would go on to the window, whose default answer may be the opposite.
+    root.bind_class('TButton', '<Return>', _press)
     root.update_idletasks()
     title_bar(root, dark)
     return style

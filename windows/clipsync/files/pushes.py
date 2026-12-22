@@ -81,17 +81,18 @@ class Pushes:
     def wanted(self, sha: str, ranges, control: LinkConnection):
         """A peer wants a file we offered (or that we have): whoever drives the link moves the
         bytes."""
+        # Streaming relay: a file we accepted to relay may still be arriving and not be in the cache
+        # yet, but we can forward it chunk by chunk as it lands, which is what
+        # Serving does. An ABORT here on the control connection would end that before the data
+        # connection got the chance, degrading the relay to store-and-forward and doubling the
+        # end-to-end time for every relayed file. Asked before the cache, because a finished file is in
+        # there before its fetch is over, so one of the two always knows it.
+        arriving = self.relay_serving.relaying(sha) and self.fetches.fetching(sha) is not None
         path = self.cache.get(sha)
-        if path is None:
-            # Streaming relay: a file we accepted to relay is still arriving, so by definition it is
-            # not in the cache, but we can forward it chunk by chunk as it lands, which is what
-            # Serving does. An ABORT here on the control connection would end that before the data
-            # connection got the chance, degrading the relay to store-and-forward and doubling the
-            # end-to-end time for every relayed file.
-            if not (self.relay_serving.relaying(sha) and self.fetches.fetching(sha) is not None):
-                log.warning('%s wants %s but it is not in the cache any more', control.name, sha[:12])
-                control.send_json(T_ABORT, {'sha256': sha, 'reason': 'not available any more'})
-                return
+        if path is None and not arriving:
+            log.warning('%s wants %s but it is not in the cache any more', control.name, sha[:12])
+            control.send_json(T_ABORT, {'sha256': sha, 'reason': 'not available any more'})
+            return
         key = (sha, control.device)
         drives = control.drives_transfer()
         with self.lock:

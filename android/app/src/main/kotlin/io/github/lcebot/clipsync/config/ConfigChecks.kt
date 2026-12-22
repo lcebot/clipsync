@@ -97,8 +97,12 @@ object ConfigChecks {
         }
     }
 
+    /**
+     * A PC pairs on one of the eight ports after this one (clipsync.config.checks.PAIR_PORT_SPAN), and the port
+     * travels with the key, so there is room for them on every device.
+     */
     fun checkPort(s: String): ConfigProblem? {
-        return checkRange(s, 1, 65535, "")
+        return checkRange(s, 1, 65535 - 8, "")
     }
 
     /** [checkPsk], but "no key" is a legal answer, which it is for a successor, not for a PSK. */

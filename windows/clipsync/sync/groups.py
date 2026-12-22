@@ -9,6 +9,9 @@ from clipsync.network.links import Links
 
 log = logging.getLogger('clipsync')
 
+# How many groups are kept at once, against a peer that starts them without end.
+_MOST_GROUPS = 8
+
 
 class GroupFetch:
     """A group of files being received: what its OFFERs said, and which members are here."""
@@ -55,6 +58,8 @@ class Groups:
                 # A new group from this device replaces any older one it was still giving us.
                 self.drop_older_locked(origin, offer.ts)
                 g = self.groups[offer.bundle] = GroupFetch(offer, origin)
+                while len(self.groups) > _MOST_GROUPS:
+                    del self.groups[next(iter(self.groups))]
             elif g.origin not in self.links.clients:
                 g.origin = origin               # the same group again, over a link that is still up
             if g.offer.older_than(offer):

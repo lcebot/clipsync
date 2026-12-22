@@ -156,6 +156,14 @@ class Schedule:
                 and self.is_agreed == other.is_agreed)
 
 
+def stored_time(raw: dict, key: str) -> int:
+    """A time in config.json, in ms, or 0, which is "unknown", for one that is missing or no whole number."""
+    try:
+        return int(raw.get(key) or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def schedule_from_raw(raw: dict, written_at: int) -> Schedule:
     """Build a Schedule from config.json fields.
 
@@ -169,9 +177,9 @@ def schedule_from_raw(raw: dict, written_at: int) -> Schedule:
     non-hex entry in either bricks this device: it reaches `bytes.fromhex` on the inbound path and
     every accepted connection dies there. A bad successor is treated as "no successor" and a bad ring
     entry is left out: both are recoverable states the rotation machinery already knows, whereas a
-    stored value nothing can parse is not.
+    stored value nothing can parse is not. The times are unknown in that case, see stored_time.
     """
-    since = int(raw.get('psk_since', 0) or 0)
+    since = stored_time(raw, 'psk_since')
     nxt = str(raw.get('psk_next', '')).strip().lower()
     if nxt and check_psk(nxt) is not None:
         nxt = ''
@@ -180,8 +188,8 @@ def schedule_from_raw(raw: dict, written_at: int) -> Schedule:
         nxt=nxt,
         old=[k for k in as_hex_list(raw.get('psk_old', [])) if check_psk(k) is None],
         since=since or written_at,
-        retire_at=int(raw.get('psk_retire', 0) or 0),
-        agreed_at=int(raw.get('psk_agreed', 0) or 0),
+        retire_at=stored_time(raw, 'psk_retire'),
+        agreed_at=stored_time(raw, 'psk_agreed'),
     )
 
 

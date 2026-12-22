@@ -515,8 +515,11 @@ internal class FileExchange internal constructor(
 
     /** [onWant], once it is known whether the file is here. */
     private fun serveWant(look: HeldFiles.Look, c: LinkConnection, sha: String, msg: JSONObject) {
+        // Asked first, because a finished file is held before its fetch is over, so one of the two always
+        // knows it.
+        val arriving = fetches[sha] != null && relayServing.relaying(sha)
         val f = look.any(sha)
-        if (f == null && (fetches[sha] == null || !relayServing.relaying(sha))) {
+        if (f == null && !arriving) {
             // Said also to a peer that opens the streams itself: it would open them, have each refused, and
             // go through its retries first.
             Logger.w("want: " + Frames.shortSha(sha) + " not available any more")

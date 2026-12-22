@@ -185,12 +185,12 @@ class AddressList:
     where "enter an address" has to be said while Direct connection is on.
     """
 
-    def __init__(self, parent, *, on_change, button_parent=None):
+    def __init__(self, parent, *, on_change):
         self.on_change = on_change
         self.rows = []
         self.box = ttk.Frame(parent)
         self.box.columnconfigure(0, weight=1)
-        self.add_button = ttk.Button(button_parent or parent, text=t('peer_add'),
+        self.add_button = ttk.Button(parent, text=t('peer_add'),
                                      command=lambda: self.add('', True))
         self.enabled = True
 
@@ -206,10 +206,16 @@ class AddressList:
     def remove(self, row):
         if len(self.rows) <= 1:      # the button is disabled, but be certain
             return
+        at = self.rows.index(row)
+        # Asked of Tk, because tkinter knows no widget for the list of a Combobox.
+        focused = str(self.box.tk.call('focus')).startswith(f'{row.frame}.')
         row.destroy()
         self.rows.remove(row)
         self._regrid()
         self._refresh()
+        if focused:
+            # Or the focus goes with the row, and the next Tab starts over at the bar below the page.
+            self.rows[min(at, len(self.rows) - 1)].entry.focus_set()
         self.on_change()
 
     def set_values(self, values):

@@ -171,7 +171,9 @@ class SettingsWindow:
 
     # ------------------------------------------------------------------ actions
     def apply(self):
-        if not self.form.revalidate():
+        # The button keeps the focus as it is put away after a save, and a key pressed once more would
+        # restart the service for nothing.
+        if not self.form.edited or not self.form.revalidate():
             return
         values = self.form.collect()
         values.update(self.form.key_patch(values.pop('psk')))

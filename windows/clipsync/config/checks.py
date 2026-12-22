@@ -193,8 +193,18 @@ RANGES = {
 }
 
 
+# The ports after the one ClipSync listens on that the provider of a pairing searches. A bounded search,
+# and bounded is the point: install.ps1 opens exactly this range, so a port outside it would be found
+# free, bound, advertised, and then silently unreachable behind the firewall, which is the worst of the
+# three possible failures. Android has no such problem and simply asks the OS for any free port, which is
+# why the two ends are asymmetric here and the asymmetry is not a bug: the port is advertised in the TXT
+# record, so the joiner never needs to guess it.
+PAIR_PORT_SPAN = 8
+
+
 def check_port(s: str):
-    return check_range(s, 1, 65535)
+    # Room for the ports after it. The same on Android, because the port travels with the key.
+    return check_range(s, 1, 65535 - PAIR_PORT_SPAN)
 
 
 def check_psk(s: str):

@@ -37,6 +37,14 @@ $exe   = Join-Path $app 'ClipSync.exe'
 $data  = Join-Path $here 'data'
 $stateFile = Join-Path $data 'install-state.json'
 
+# Every path here is taken literally, because a folder name may hold [ ], which PowerShell reads as a
+# pattern. Start-Process has no way to say that of its working directory, so this does not use it.
+function Open-Settings {
+    $start = New-Object Diagnostics.ProcessStartInfo $exe
+    $start.WorkingDirectory = $app
+    [void] [Diagnostics.Process]::Start($start)
+}
+
 # --- elevation -------------------------------------------------------------------------------
 # Asking is the first thing, before any work: the alternative, doing what can be done unelevated
 # and failing at the first firewall call, leaves a half-install behind and tells the user to start
@@ -49,7 +57,7 @@ $isAdmin = ([Security.Principal.WindowsPrincipal]$identity).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
     Write-Host "ClipSync needs administrator rights to add firewall rules and a scheduled task."
-    $wasInstalled = Test-Path $stateFile
+    $wasInstalled = Test-Path -LiteralPath $stateFile
     try {
         $elevated = Start-Process -FilePath (Get-Process -Id $PID).Path -Verb RunAs -PassThru -ArgumentList @(
             '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"",
@@ -69,12 +77,12 @@ if (-not $isAdmin) {
     # watches for the file and does not only wait for the process, and an elevated copy that exits
     # without writing it failed.
     if (-not $wasInstalled) {
-        while (-not (Test-Path $stateFile)) {
+        while (-not (Test-Path -LiteralPath $stateFile)) {
             if ($elevated.WaitForExit(500)) { break }
         }
-        if (Test-Path $stateFile) {
+        if (Test-Path -LiteralPath $stateFile) {
             Write-Host "Opening the settings window so you can set a key..."
-            Start-Process -FilePath $exe -WorkingDirectory $app
+            Open-Settings
         }
     }
     exit 0
@@ -94,10 +102,10 @@ $state = @{ rules = @(); task = $null; for_user = $ForUser }
 # config.json is written by Python with no BOM and may hold a files_dir or a device name that is not
 # ASCII.
 # (https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding)
-$old = if (Test-Path $stateFile) { Get-Content $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
+$old = if (Test-Path -LiteralPath $stateFile) { Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
 $firstInstall = ($null -eq $old)
 
-if (-not (Test-Path $exe)) {
+if (-not (Test-Path -LiteralPath $exe)) {
     throw "app\ClipSync.exe not found. Run this from the folder that contains app\ and ClipSync.exe."
 }
 . (Join-Path $app 'stop-service.ps1')
@@ -109,15 +117,15 @@ New-Item -ItemType Directory -Force -Path $data | Out-Null
 # the PC over mDNS on the LAN instead, and the server keeps advertising regardless.
 $port = 47521
 $conf = Join-Path $data 'config.json'
-if (Test-Path $conf) {
+if (Test-Path -LiteralPath $conf) {
     try {
-        $p = (Get-Content $conf -Raw -Encoding UTF8 | ConvertFrom-Json).port
+        $p = (Get-Content -LiteralPath $conf -Raw -Encoding UTF8 | ConvertFrom-Json).port
         if ($p) { $port = [int]$p }
     } catch {
         Write-Host "config.json is not valid JSON; opening the default port $port"
     }
 }
-# The pairing range, and it has to match clipsync.network.pairing.PAIR_PORT_SPAN: the provider
+# The pairing range, and it has to match clipsync.config.checks.PAIR_PORT_SPAN: the provider
 # searches these ports and nothing else, precisely so that a port it finds free is a port that is
 # open. A wider search would find one the firewall has never heard of, bind it, advertise it, and then
 # be unreachable in a way that looks like a pairing bug.
@@ -192,7 +200,7 @@ foreach ($name in @($old.rules)) {
 #     inherited ACEs"; /grant:r replaces rather than adds to any explicit ACE already there. The two
 #     together do the whole of what a four-line Get-Acl sequence would.
 foreach ($key in @($conf, (Join-Path $data 'identity.seed'))) {
-    if (-not (Test-Path $key)) { continue }
+    if (-not (Test-Path -LiteralPath $key)) { continue }
     $leaf = Split-Path $key -Leaf
     # $LASTEXITCODE, not $ErrorActionPreference: a native command's failure is not a PowerShell
     # error in Windows PowerShell 5.1, so 'Stop' would sail straight past it. The output is let
@@ -265,5 +273,5 @@ Write-Host "ClipSync is installed and running. Changes are recorded in install-s
 # unelevated copy started this one, that copy opens it instead, as the user.
 if ($firstInstall -and -not $Relaunched) {
     Write-Host "Opening the settings window so you can set a key..."
-    Start-Process -FilePath $exe -WorkingDirectory $app
+    Open-Settings
 }

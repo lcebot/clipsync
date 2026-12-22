@@ -37,7 +37,7 @@ $here      = $PSScriptRoot
 $data      = Join-Path $here 'data'
 $stateFile = Join-Path $data 'install-state.json'
 
-if (-not (Test-Path $stateFile)) {
+if (-not (Test-Path -LiteralPath $stateFile)) {
     # No record, so the names install.ps1 uses are reconstructed instead, from config.json, which
     # is where the port in two of the three names came from in the first place.
     #
@@ -49,9 +49,9 @@ if (-not (Test-Path $stateFile)) {
     # record of what this installation owns.
     $port = 47521
     $conf = Join-Path $data 'config.json'
-    if (Test-Path $conf) {
+    if (Test-Path -LiteralPath $conf) {
         try {
-            $p = (Get-Content $conf -Raw -Encoding UTF8 | ConvertFrom-Json).port
+            $p = (Get-Content -LiteralPath $conf -Raw -Encoding UTF8 | ConvertFrom-Json).port
             if ($p) { $port = [int]$p }
         } catch {
             Write-Host "config.json is not valid JSON; assuming the default port $port"
@@ -64,7 +64,7 @@ if (-not (Test-Path $stateFile)) {
 } else {
     # -Encoding UTF8 for the reason install.ps1 spells out: Windows PowerShell 5.1 falls back to
     # Windows-1252 for a file with no BOM.
-    $state = Get-Content $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $state = Get-Content -LiteralPath $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 
 # --- the running program ------------------------------------------------------------------------
@@ -84,7 +84,7 @@ $task = if ($state.task) { Get-ScheduledTask -TaskName $state.task -ErrorAction 
 # clipsync.config.paths.SERVICE_FLAG. With app\ already deleted by hand there is no service to stop.
 $stopper = Join-Path $here 'app\stop-service.ps1'
 $service = Get-OwnProcess | Where-Object { "$($_.CommandLine)".Contains('--service') }
-if ((Test-Path $stopper) -and ($service -or ($task -and $task.State -eq 'Running'))) {
+if ((Test-Path -LiteralPath $stopper) -and ($service -or ($task -and $task.State -eq 'Running'))) {
     . $stopper
     Stop-ClipSyncService -TaskName 'ClipSync'
 }
@@ -110,6 +110,6 @@ foreach ($r in $rules) {
     Write-Host "firewall: removed $($r.DisplayName)"
 }
 
-if (Test-Path $stateFile) { Remove-Item $stateFile }
+if (Test-Path -LiteralPath $stateFile) { Remove-Item -LiteralPath $stateFile }
 Write-Host ""
 Write-Host "ClipSync uninstalled."

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 
+from clipsync.config.checks import PAIR_PORT_SPAN
 from clipsync.config.paths import PACKAGED, PROGRAM_DIR, SERVICE_FLAG, STATE_PATH, install_state
 from clipsync.service.stop_event import signal_stop, wait_handle
 from clipsync.system import complaint, run_powershell, run_tool
@@ -99,14 +100,6 @@ def move_firewall(old_port: int, new_port: int) -> str:
              Limited), so "access denied" is an expected answer, not a bug, and the answer to it is
              install.ps1, which elevates and rebuilds the rules from config.json.
     """
-    # The span the provider searches and the span install.ps1 opened are one number, so it is taken
-    # from the module that owns it rather than written down a third time. Imported here and not at
-    # the top: clipsync.network.pairing loads OpenSSL through clipsync.security.aead, and a PC where
-    # that fails must still be able to open this window and fix its settings.
-    try:
-        from clipsync.network.pairing import PAIR_PORT_SPAN
-    except (ImportError, OSError):
-        return 'the pairing module could not be loaded, so the rules were left alone'
     result = run_powershell(_FIREWALL_SCRIPT, {
         'CLIPSYNC_OLD_PORT': str(old_port), 'CLIPSYNC_NEW_PORT': str(new_port),
         'CLIPSYNC_PAIR_SPAN': str(PAIR_PORT_SPAN)})

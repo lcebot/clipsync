@@ -5,7 +5,6 @@ import io.github.lcebot.clipsync.base.AtomicFile
 import io.github.lcebot.clipsync.base.Logger
 
 import java.io.File
-import java.io.FileInputStream
 import java.io.IOException
 import java.util.Properties
 
@@ -115,7 +114,7 @@ object ConfigFile {
         for (s in Setting.ALL) p.setProperty(s.key, s.default)
         if (f.exists()) {
             try {
-                FileInputStream(f).use { inp -> p.load(inp) }
+                f.reader().use { inp -> p.load(inp) }
             } catch (e: Exception) {
                 // Never silently: falling back to the defaults means falling back to psk="", which
                 // fails validation, which the user sees as "invalid config" with nothing in the log
@@ -153,7 +152,9 @@ object ConfigFile {
             if (!still(p)) return@locked null
             for (k in values.stringPropertyNames()) p.setProperty(k, values.getProperty(k).trim())
             val c = Config.from(p)                // throws before anything is written
-            AtomicFile.write(file) { out -> p.store(out, "written by ClipSync MainActivity") }
+            // Through a writer, which is UTF-8, as is the reader in parse. The forms that take a stream are
+            // Latin-1. Storing flushes it.
+            AtomicFile.write(file) { out -> p.store(out.writer(), "written by ClipSync") }
             invalidate()       // the next raw() must see what was just written, mtime tick or not
             c
         }

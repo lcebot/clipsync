@@ -27,6 +27,7 @@ import threading
 import time
 from typing import NamedTuple
 
+from clipsync.config.checks import PAIR_PORT_SPAN
 from clipsync.network.addresses import exclusive_bind, local_addresses, open_zeroconf
 from clipsync.network.channel import (PROTOCOL_VERSION, T_HELLO, T_PAIR_ASK, T_PAIR_KEY, AuthError, SecureChannel,
                                       VersionMismatch)
@@ -104,13 +105,6 @@ _NEXT_CONNECT_TIMEOUT = 2
 # pairing rules beside T_PAIR_ASK in clipsync/network/channel.py, which both platforms follow.
 WINDOW_S = 120
 MAX_TRIES = 5
-# Where the provider listens.  A bounded search from port+1, and bounded is the point: install.ps1
-# opens exactly this range, so a port outside it would be found free, bound, advertised, and then
-# silently unreachable behind the firewall, which is the worst of the three possible failures.
-# Android has no such problem and simply asks the OS for any free port, which is why the two ends
-# are asymmetric here and the asymmetry is not a bug: the port is advertised in the TXT record, so
-# the joiner never needs to guess it.
-PAIR_PORT_SPAN = 8
 # Long enough for the handshake, short enough that a silent caller is not standing in front of the
 # person actually pairing: callers are served one at a time.
 HANDSHAKE_TIMEOUT = 10
@@ -456,7 +450,7 @@ class Provider:
         """
         The first free port in the range install.ps1 opened.
 
-        Bounded, and an honest error if none is free, rather than walking to 65535: in practice the
+        Bounded, and an honest error if none is free, rather than walking on to the last port: in practice the
         first candidate is always free, and an unbounded scan would find a port the firewall has
         never heard of, which fails later, silently, and looks like a pairing problem.
         """

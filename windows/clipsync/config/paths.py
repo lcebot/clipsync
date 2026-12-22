@@ -4,15 +4,12 @@ ClipSync - where the program and its files live, and what install.ps1 recorded a
 import json
 import os
 
-
-
 # Packaged, the folder the user sees holds only the launcher, install.ps1, uninstall.ps1 and the
 # received files. The runtime sits in app/, and the files the program writes for itself (config,
 # log, install record) sit in data/, out of the way of anyone looking for the program. Nuitka gives
 # every compiled module a __file__ below app/, so the layout follows from that one fact, and
 # `__compiled__` is how Nuitka marks a compiled module. From source, windows/ takes the place of the
 # folder the user sees, and the package sits directly in it.
-#
 #
 # realpath rather than abspath, because a packaged program sees its folder in 8.3 form
 # (D:\Apps\#BACKG~1\...), and the long form is the one the log should show and the one Windows

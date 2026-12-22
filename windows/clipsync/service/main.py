@@ -18,7 +18,7 @@ from signal import CTRL_BREAK_EVENT, CTRL_C_EVENT
 from clipsync.clipboard.win32 import (CTRL_HANDLER, HWND_MESSAGE, WM_CLIPBOARDUPDATE, WM_QUIT, WNDCLASSW, WNDPROC,
                                       kernel32, user32)
 from clipsync.config.paths import LOG_PATH
-from clipsync.config.schedule import PRE_RETIRE_MS, now_ms, short_key
+from clipsync.config.schedule import PRE_RETIRE_MS, now_ms, short_key, stored_time
 from clipsync.config.settings import Cfg, ConfigError, NoConfigYet, read_config
 from clipsync.files.cache import FileCache
 from clipsync.network.channel import PROTOCOL_VERSION, audit_hello_sent
@@ -305,7 +305,7 @@ def main():
     # change of a setting would reset the clock and a rotation window that needs 12 hours might never be
     # reached. Write it down once.
     # Here and not in clipsync.config.settings, which must stay free of side effects.
-    if cfg.keys.psk and int(read_config().get('psk_since', 0) or 0) == 0 \
+    if cfg.keys.psk and stored_time(read_config(), 'psk_since') == 0 \
             and state.keys.persist(cfg.keys):      # cfg.keys.since is resolved already
         log.info('key age was unknown; recorded as starting when the settings were last written')
     _startup_report(cfg, state)
