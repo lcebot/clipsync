@@ -50,7 +50,6 @@ fun problemText(problem: ConfigProblem): String = when (problem) {
     ConfigProblem.HostTooLong -> stringResource(R.string.problem_host_too_long)
     ConfigProblem.BadHostName -> stringResource(R.string.problem_bad_host)
     is ConfigProblem.ListedTwice -> stringResource(R.string.peer_duplicate)
-    is ConfigProblem.IsSelf -> stringResource(R.string.peer_is_self)
     ConfigProblem.NeedsAddress -> stringResource(R.string.peer_empty_last, stringResource(R.string.switch_direct))
     ConfigProblem.NoPath -> stringResource(R.string.paths_none)
     is ConfigProblem.NotInternalStorage -> stringResource(R.string.problem_internal_storage, problem.root)

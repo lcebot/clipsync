@@ -185,11 +185,7 @@ internal fun SettingsPage(
         }
 
         // The switches are named for HOW a peer is found, not for the route to it: a listed address
-        // is very often a LAN address too. Both lists take the same two rows, one that names the
-        // list and one that holds its fields: the direct switch heads the other devices' addresses,
-        // and a plain row heads this device's own. Those come and go with direct connections, the
-        // only thing they serve: they tell a listed address that points back here apart from the
-        // rest, which is why their header has no switch of its own.
+        // is very often a LAN address too.
         Section(title = stringResource(R.string.section_connect_devices)) {
             row {
                 SwitchRow(
@@ -226,21 +222,6 @@ internal fun SettingsPage(
                         keyboardAway = keyboardAway,
                         finder = finder,
                         firstRowOverride = problem.on("peers") ?: problem.on("discovery"),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-            conditionalRow(visible = settings.direct) {
-                HeaderRow(it, stringResource(R.string.section_own), stringResource(R.string.own_help))
-            }
-            conditionalRow(visible = settings.direct) {
-                ContentRow(shape = it) {
-                    AddressListEditor(
-                        state = settings.ownAddresses,
-                        problems = validation.ownAddresses,
-                        keyboardAway = keyboardAway,
-                        finder = finder,
-                        firstRowOverride = problem.on("own_addresses"),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

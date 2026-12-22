@@ -18,12 +18,11 @@ import kotlin.math.min
  * [rows], to be drawn as it closes, but is no entry of the list: everything here that counts, reads
  * or compares entries leaves it out.
  *
- * A list that [keepsOne] always has a row to type the first address into, because it must not be
- * empty while it is switched on. One that may be empty shows no blank row for nothing: its add
- * button is the way in.
+ * It always has a row to type the first address into, because it must not be empty while it is switched
+ * on.
  */
 @Stable
-class AddressListState(initial: List<String>, val keepsOne: Boolean = true) {
+class AddressListState(initial: List<String>) {
     @Stable
     class Row internal constructor(val id: Long, val field: TextFieldState) {
         /** Whether the row is on its way out, until [drop] takes it away. */
@@ -40,11 +39,8 @@ class AddressListState(initial: List<String>, val keepsOne: Boolean = true) {
 
     private var enabledState by mutableStateOf(true)
 
-    /** The rows the list never goes below. */
-    private val minRows: Int get() = if (keepsOne) 1 else 0
-
     /**
-     * Whether the list is switched on. Switching it off drops its blank rows, down to [minRows],
+     * Whether the list is switched on. Switching it off drops its blank rows, down to one,
      * because a blank row in a disabled list is neither an entry nor something the user can act on.
      */
     var enabled: Boolean
@@ -54,12 +50,12 @@ class AddressListState(initial: List<String>, val keepsOne: Boolean = true) {
             if (!on) {
                 val entries = entries()
                 entries.asReversed().filter { it.field.text.isBlank() }
-                    .take((entries.size - minRows).coerceAtLeast(0))
+                    .take((entries.size - 1).coerceAtLeast(0))
                     .forEach { it.leaving = true }
             }
         }
 
-    val removable: Boolean get() = enabled && entries().size > minRows
+    val removable: Boolean get() = enabled && entries().size > 1
 
     init {
         setValues(initial)
@@ -68,11 +64,11 @@ class AddressListState(initial: List<String>, val keepsOne: Boolean = true) {
     /**
      * Makes the entries [values], changing no more rows than it takes, so the list opens and closes
      * only where it differs. The rows equal at either end stay; those between them take the values
-     * between, the surplus rows leave, and the missing ones open in their place. An empty list that
-     * [keepsOne] still shows one blank row to type into.
+     * between, the surplus rows leave, and the missing ones open in their place. An empty list
+     * still shows one blank row to type into.
      */
     fun setValues(values: List<String>) {
-        val wanted = values.ifEmpty { List(minRows) { "" } }
+        val wanted = values.ifEmpty { listOf("") }
         val entries = entries()
         val shorter = min(entries.size, wanted.size)
         fun same(entry: Int, value: Int) = entries[entry].field.text.toString() == wanted[value]
@@ -113,7 +109,7 @@ class AddressListState(initial: List<String>, val keepsOne: Boolean = true) {
  *
  * Validation is not stored. [validate] reads snapshot state, so a caller wrapping it in
  * `derivedStateOf` gets a result that updates on every keystroke and only then; Apply's enabled
- * state, every field's error and the own-addresses rule all come from that one pass.
+ * state and every field's error both come from that one pass.
  *
  * Empty until the first [load]; the screen is not shown before it.
  */
@@ -129,23 +125,19 @@ class SettingsState {
     val keepMb = TextFieldState()
 
     val peers = AddressListState(emptyList())
-    val ownAddresses = AddressListState(emptyList(), keepsOne = false)
 
     var discovery by mutableStateOf(true)
 
     private var directOn by mutableStateOf(false)
 
     /**
-     * Both address lists follow this switch: their rows are only editable and checked while it is
-     * on. This device's own addresses only ever answer whether a listed address is this device, so
-     * without listed addresses they have nothing to do.
+     * The address list follows this switch: its rows are only editable and checked while it is on.
      */
     var direct: Boolean
         get() = directOn
         set(on) {
             directOn = on
             peers.enabled = on
-            ownAddresses.enabled = on
         }
 
     var pskRotate by mutableStateOf(true)
@@ -194,8 +186,6 @@ class SettingsState {
         directOn = v.direct
         peers.setValues(v.peers)
         peers.enabled = v.direct
-        ownAddresses.setValues(v.ownAddresses)
-        ownAddresses.enabled = v.direct
         port.setTextAndPlaceCursorAtEnd(v.port)
         psk.setTextAndPlaceCursorAtEnd(v.psk)
         pskRotate = v.pskRotate
@@ -228,7 +218,6 @@ class SettingsState {
         discovery = discovery,
         direct = direct,
         peers = peers.texts(),
-        ownAddresses = ownAddresses.texts(),
         port = port.text.toString(),
         psk = psk.text.toString(),
         pskRotate = pskRotate,
@@ -246,7 +235,7 @@ class SettingsState {
     fun validate(): Validation = SettingsRules.validate(values())
 
     private fun comparable(v: SettingsValues): SettingsValues =
-        v.copy(peers = AddressRules.values(v.peers), ownAddresses = AddressRules.values(v.ownAddresses))
+        v.copy(peers = AddressRules.values(v.peers))
 
     /**
      * Pairing is mDNS at both ends, so it turns discovery on in the form rather than refusing: the

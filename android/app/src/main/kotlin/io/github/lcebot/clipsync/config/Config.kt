@@ -51,14 +51,6 @@ class Config private constructor(p: Properties) {
     val peers: List<String>    // host names or literal addresses, in the order entered
     val direct: Boolean        // dial the list at all
     val discovery: Boolean     // look for peers on the local network (mDNS)
-    /**
-     * The names and literals that point at THIS device, typically a domain a dynamic DNS client
-     * here keeps pointed at it. Empty unless [direct] is on: they only tell a listed address apart
-     * as this device, and discovery recognises this device by its session instead.
-     */
-    val ownAddresses: List<String>
-    /** [ownAddresses] normalised, for the membership tests that actually run. */
-    val own: Set<String>
     val port: Int
     val psk: ByteArray
     val pskHex: String
@@ -92,8 +84,6 @@ class Config private constructor(p: Properties) {
         direct = Setting.DIRECT.of(p)
         discovery = Setting.DISCOVERY.of(p)
         peers = if (direct) Setting.PEERS.of(p) else java.util.List.of()
-        ownAddresses = if (direct) Setting.OWN_ADDRESSES.of(p) else java.util.List.of()
-        own = java.util.Set.copyOf(ownAddresses)          // peerList already normalised and deduped them
         port = Setting.PORT.of(p)
         pskHex = Setting.PSK.of(p)
         // Unreachable through the ordinary path, because from() has already run checkPsk, but this
@@ -345,15 +335,8 @@ class Config private constructor(p: Properties) {
             // reach that leaves no way to find any peer at all, and it is checked for exactly that reason
             if (!direct && !Setting.DISCOVERY.of(p))
                 throw ConfigRefused(Setting.DISCOVERY.key, ConfigProblem.NoPath)
-            // Kept in the file while direct connections are off, like the peer list, but neither is
-            // read or checked then.
-            if (direct) check(Setting.OWN_ADDRESSES, p) { checkAddresses(it, true, java.util.Set.of()) }
-            // Checked against the own list, so this device's own name pasted into the peer list is
-            // refused here rather than dialled, connected, handshaken and discarded. The session comparison
-            // in HELLO stays the authority: a second name for the same host looks like any other name.
-            if (direct) check(Setting.PEERS, p) {
-                checkAddresses(it, false, java.util.Set.copyOf(Setting.OWN_ADDRESSES.of(p)))
-            }
+            // Kept in the file while direct connections are off, but neither read nor checked then.
+            if (direct) check(Setting.PEERS, p) { checkAddresses(it) }
             check(Setting.PORT, p) { checkPort(it) }
             check(Setting.PSK, p) { checkPsk(it) }
             // The successor and the ring are checked here for the same reason `psk` is: all three are
@@ -442,16 +425,11 @@ class Config private constructor(p: Properties) {
         }
 
         /**
-         * A whole address list: every entry valid, no repeats, and optionally at least one entry.
-         *
-         * Used for both lists, which is the point: `peers` and `own_addresses` accept
-         * exactly the same things and must not drift into accepting different ones. They differ in two
-         * parameters only: the peer list needs an entry while Direct connections is on and the own list
-         * never does, and a peer entry is additionally refused when it names this device.
-         *
-         * @param own normalised own-address list; empty when checking the own list itself
+         * The whole peer list: every entry valid, no repeats, and at least one entry. An address of this
+         * device is no problem: it cannot be told by its spelling, and the dialer finds out by the session
+         * in the HELLO that comes back.
          */
-        fun checkAddresses(stored: String, allowEmpty: Boolean, own: Set<String>): ConfigProblem? {
+        fun checkAddresses(stored: String): ConfigProblem? {
             val seen = ArrayList<String>()
             var any = false
             for (s in stored.split(",")) {
@@ -461,23 +439,10 @@ class Config private constructor(p: Properties) {
                 if (problem != null) return problem
                 val t = normalisePeer(s)
                 if (seen.contains(t)) return ConfigProblem.ListedTwice(t)
-                if (own.contains(t)) return ConfigProblem.IsSelf(t)
                 seen.add(t)
             }
-            if (!any && !allowEmpty) return ConfigProblem.NeedsAddress
+            if (!any) return ConfigProblem.NeedsAddress
             return null
-        }
-
-        /**
-         * Does this address name this device, as far as the declared list can tell?
-         *
-         * A string comparison on the normalised form, never a DNS lookup, because this runs on every
-         * keystroke on the UI thread, which is the same reason [isIpLiteral] uses
-         * `InetAddresses.isNumericAddress`. It therefore catches the spellings that were declared
-         * and nothing else; a second name for the same host still reaches the handshake.
-         */
-        fun isSelf(address: String, own: Set<String>): Boolean {
-            return own.contains(normalisePeer(address))
         }
 
         /**

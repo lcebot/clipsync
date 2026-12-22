@@ -40,10 +40,8 @@ class Rows:
             label.configure(wraplength=max(event.width, 1))
 
     def next(self, rows=1) -> int:
-        self.rule = None
         if self.row:
-            self.rule = ttk.Separator(self.frame)
-            self.rule.grid(row=self.row, column=0, columnspan=2, sticky='ew')
+            ttk.Separator(self.frame).grid(row=self.row, column=0, columnspan=2, sticky='ew')
             self.row += 1
         row = self.row
         self.row += rows
@@ -181,17 +179,11 @@ class _AddressRow:
 
 class AddressList:
     """
-    A list of addresses with add, per-row remove and per-row errors: the peer list and the
-    own-addresses list, which are the same widget used twice.
-
-    They accept exactly the same things and must not drift into accepting different ones, which is
-    why the differences are parameters. `keeps_one` is the one that shapes the widget: the peer list
-    always keeps a row, because that row is where "enter an address" has to be said while Direct
-    connection is on; the own list may be emptied completely, the same as on Android.
+    The peer list, with add, per-row remove and per-row errors. It always keeps a row, because that row is
+    where "enter an address" has to be said while Direct connection is on.
     """
 
-    def __init__(self, parent, *, keeps_one: bool, on_change, button_parent=None):
-        self.keeps_one = keeps_one
+    def __init__(self, parent, *, on_change, button_parent=None):
         self.on_change = on_change
         self.rows = []
         self.box = ttk.Frame(parent)
@@ -210,7 +202,7 @@ class AddressList:
         self.on_change()
 
     def remove(self, row):
-        if self.keeps_one and len(self.rows) <= 1:      # the button is disabled, but be certain
+        if len(self.rows) <= 1:      # the button is disabled, but be certain
             return
         row.destroy()
         self.rows.remove(row)
@@ -223,7 +215,7 @@ class AddressList:
             row.destroy()
         self.rows.clear()
         values = list(values)
-        for value in values or ([''] if self.keeps_one else []):
+        for value in values or ['']:
             self.add(value)
         self._refresh()
 
@@ -261,7 +253,7 @@ class AddressList:
             row.frame.grid_configure(row=i)
 
     def _refresh(self):
-        removable = len(self.rows) > 1 or not self.keeps_one
+        removable = len(self.rows) > 1
         for row in self.rows:
             row.entry.configure(state='normal' if self.enabled else 'disabled')
             row.button.configure(state='normal' if self.enabled and removable else 'disabled')

@@ -63,11 +63,9 @@ def _client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
             return
         # Refuse to talk to ourselves. Both ends hold the same PSK, so the handshake succeeds and the
         # node would enrol itself as a peer, broadcasting to itself and comparing versions against
-        # its own clips. This is the authority for that; the declared own_addresses are only a fast
-        # path that catches it before a socket is opened. Nothing else can replace this rule: a name
-        # that resolves to this machine looks like any other name, and only the session exchange
-        # knows for certain. It is easy to arrange by accident, such as the same config copied onto a
-        # second PC, a LAN address typed on the machine that owns it, or a name that resolves home,
+        # its own clips. A name that resolves to this machine looks like any other name, and only the
+        # session knows for certain. It is easy to arrange by accident, such as the same config copied
+        # onto a second PC, a LAN address typed on the machine that owns it, or a name that resolves home,
         # and a device browsing the LAN it advertises on finds itself every single time.
         if channel.session and channel.session == session_id():
             # Answer the handshake anyway, then close. The dialler is this same process, and the
@@ -79,7 +77,7 @@ def _client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
                 channel.send_json(T_HELLO, state.hello())
             except Exception:
                 pass                           # it is closing regardless
-            raise ConnectionError('that is this device')
+            return                         # the dialling thread says so in the log, once
         # The accepter answers with its own declaration, so both ends know who they are talking to.
         channel.send_json(T_HELLO, state.hello())
         ch = LinkConnection(channel, hello, bool(hello.get('lan', False)), cfg)

@@ -65,14 +65,6 @@
     <string name="peer_add">Add address</string>
     <string name="peer_remove">Remove</string>
     <string name="peer_duplicate">Already listed above</string>
-    <string name="peer_is_self">Points to this device</string>
-    <!-- This device's own addresses: the names and IPs by which OTHER devices reach this one, used
-         to recognise a listed address as this device. Shown and used only with direct connections
-         on, since discovery tells this device apart by its session. No switch: an empty list already
-         means "this device has no name of its own". -->
-    <string name="section_own">This device\'s addresses</string>
-    <!-- No full stop: nothing else on this page ends a supporting line with one. -->
-    <string name="own_help">Addresses used to connect directly to this device</string>
     <!-- Slider rows name the setting on the left and show its value on the right, so the two
          strings are separate. -->
     <string name="browse_label">mDNS search duration</string>

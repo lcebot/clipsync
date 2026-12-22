@@ -55,8 +55,7 @@ import io.github.lcebot.clipsync.ui.common.rememberHaptics
  * An editable list of addresses: one field per row, a remove control on each, an add button below.
  *
  * The remove control is the field's own trailing icon, because it belongs to that row and to nothing
- * else. In a list that keeps one row, the last row has none: zero addresses is what the list's
- * switch is for. A list that may be empty shows just the add button when it is. Each row's label is
+ * else. The last row has none: zero addresses is what the list's switch is for. Each row's label is
  * numbered, because several identical-looking fields give a screen reader nothing else to tell them
  * apart by.
  *
@@ -182,5 +181,4 @@ private fun text(problem: RowProblem, switchName: String): String = when (proble
         if (problem.lastRow) stringResource(R.string.peer_empty_last, switchName) else stringResource(R.string.peer_empty)
     is RowProblem.Invalid -> problemText(problem.problem)
     RowProblem.Duplicate -> stringResource(R.string.peer_duplicate)
-    RowProblem.IsSelf -> stringResource(R.string.peer_is_self)
 }

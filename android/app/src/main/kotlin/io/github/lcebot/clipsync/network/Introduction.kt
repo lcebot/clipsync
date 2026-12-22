@@ -63,8 +63,7 @@ internal fun SecureChannel.sendPairHello(ctx: Context) {
  * Which is the last thing this does: **if the peer's session is ours, the connection is
  * dropped.** Both ends hold the same PSK and the same identity, so the handshake succeeds and
  * the node would otherwise enrol itself as a peer, broadcasting to itself and comparing versions
- * against its own clips. The user's declared own-addresses list catches the common spellings before a socket is ever
- * opened; this catches everything else, and is the authority.
+ * against its own clips. Nothing else says so for certain: an address of this device looks like any other.
  *
  * @param listenPort see [sendHello]
  * @return the peer's HELLO: the dialler's half of catch-up reads [Hello.clipTs] and

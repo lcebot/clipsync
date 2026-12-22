@@ -142,20 +142,4 @@ private fun SettingIcon(@DrawableRes icon: Int, iconSize: Dp) {
     }
 }
 
-/**
- * A row that names the row under it and says what it holds, taking no clicks of its own, the way a
- * switch row heads the list it turns on.
- */
-@Composable
-internal fun HeaderRow(shape: Shape, title: String, supporting: String) {
-    SegmentedListItem(
-        shapes = ListItemDefaults.shapes(shape = shape),
-        colors = segmentColors(),
-        contentPadding = ROW_PADDING,
-        supportingContent = { Text(supporting) },
-    ) {
-        Text(title)
-    }
-}
-
 private val SETTING_ICON_SIZE = 40.dp

@@ -50,10 +50,6 @@ sealed interface ConfigProblem {
         override fun toString() = "listed twice: $address"
     }
 
-    data class IsSelf(val address: String) : ConfigProblem {
-        override fun toString() = "that is this device: $address"
-    }
-
     data object NeedsAddress : ConfigProblem {
         override fun toString() = "add an address, or turn direct connections off"
     }

@@ -37,7 +37,6 @@ internal class Setting<T : Any> private constructor(
         private fun trimmed(s: String): String = s.trim { it <= ' ' }
 
         val PEERS = Setting("peers", "", LIST)
-        val OWN_ADDRESSES = Setting("own_addresses", "", LIST)          // most devices have no name of their own
         val DIRECT = Setting("direct", "false", FLAG)                   // nothing to dial until the user adds an address
         val DISCOVERY = Setting("discovery", "true", FLAG)              // works with no configuration at all
         val PORT = Setting("port", "47521", INT)
@@ -65,7 +64,7 @@ internal class Setting<T : Any> private constructor(
         val KEEP_MAX_MB = Setting("keep_max_mb", "256", INT)
 
         val ALL: List<Setting<*>> = listOf(
-            PEERS, OWN_ADDRESSES, DIRECT, DISCOVERY, PORT, PSK, PSK_ROTATE, RELAY_OPT_OUT, PSK_SINCE, PSK_NEXT,
+            PEERS, DIRECT, DISCOVERY, PORT, PSK, PSK_ROTATE, RELAY_OPT_OUT, PSK_SINCE, PSK_NEXT,
             PSK_RETIRE, PSK_AGREED, PSK_OLD, MDNS_TIMEOUT_MS, THREADS, MAX_BYTES, MAX_FILE_BYTES,
             MAX_FILE_BYTES_LOCAL, FILES_DIR, KEEP_HOURS, KEEP_MAX_MB,
         )

@@ -7,10 +7,8 @@ import socket
 import threading
 import time
 
-from clipsync.config.checks import is_self
 from clipsync.config.settings import Cfg
 from clipsync.files.transfer import close_quietly
-from clipsync.network.addresses import wait_while_self
 from clipsync.network.channel import BYE_IDLE, HANDSHAKE_READ_TIMEOUT, READ_TIMEOUT, T_HELLO, SecureChannel
 from clipsync.network.link import LinkConnection
 from clipsync.security.identity import identity, session_id, short_id
@@ -23,6 +21,10 @@ log = logging.getLogger('clipsync')
 _DIAL_RETRY_MIN = 5         # seconds before re-dialling a peer that would not answer
 _DIAL_RETRY_MAX = 300       # ... doubling to here, per peer, so one dead name does not slow the rest
 _DIAL_DEFER_POLL = 5        # how often a deferred target checks whether the route that beat it is up
+
+
+class _Itself(Exception):
+    """The far end of a connection is this process."""
 
 
 def _on_lan(sock: socket.socket) -> bool:
@@ -61,21 +63,16 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
     one from there on: the same LinkConnection, the same registry, the same broadcast. Only the
     handshake differs, and only in which half of it this end performs.
     """
-    # Checked once, not each round: `own` is one of the fields of cfg that never changes while the
-    # process runs, and Apply restarts the service anyway.
-    if is_self(peer, cfg.own):
-        log.info('not dialling %s: that is this PC', peer)
-        return
     backoff = _DIAL_RETRY_MIN
     # The node the last handshake on this target reached. The link is gone by the time this loop
     # asks what its silence means, so the session has to outlive it, being the only handle on
     # Links.idle_peers, which is keyed by peer and not by target precisely because a target is not
     # who you reach.
     last_peer_session = None
+    itself = False              # whether the last connection led back here
     while True:
         sock = channel = ch = None
         defer = None
-        itself = False
         try:
             sock = socket.create_connection((peer, cfg.port), timeout=10)
             sock.settimeout(HANDSHAKE_READ_TIMEOUT)
@@ -87,8 +84,8 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
             reply = channel.read_hello()
             sock.settimeout(READ_TIMEOUT)      # it has spoken; the short leash was for silence
             if channel.session and channel.session == session_id():
-                itself = True
-                raise ConnectionError('that is this PC')
+                raise _Itself
+            itself = False
             ch = LinkConnection(channel, reply, lan, cfg)
             last_peer_session = ch.session
             state.keys.note_link(ch)
@@ -120,6 +117,13 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
                     # us by another route as well. Redialling would rebuild exactly what it just
                     # discarded.
                     defer = ch.session
+        except _Itself:
+            # Only the HELLO can say so, whatever the name or address looks like, so it is asked for again
+            # at the slowest rate: a router hands addresses round, and a name can be pointed elsewhere.
+            if not itself:
+                log.info('%s is this PC; looking again every %d s whether it still is', peer, _DIAL_RETRY_MAX)
+            itself = True
+            backoff = _DIAL_RETRY_MAX
         except Exception as e:
             log.info('dial %s: %s', peer, e)
             # This is the one branch that is a *fault*: a timeout, a refusal, a name that will not
@@ -136,13 +140,6 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
                 ch.close()
             else:
                 close_quietly(sock)         # there is no link when the handshake or the HELLO failed
-        if itself:
-            # The address was another device's when it was listed, and it may be again: a router hands
-            # addresses round, and a name can be pointed elsewhere.
-            log.info('%s: not dialling it until it or this PC has another address', peer)
-            wait_while_self(peer)
-            backoff = _DIAL_RETRY_MIN
-            continue
         if ch is not None and ch.superseded:
             defer = ch.session          # closed from the accept side as the duplicate; see above
         if last_peer_session and state.links.is_idle(last_peer_session):

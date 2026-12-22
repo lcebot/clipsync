@@ -65,7 +65,6 @@ taken to it.  `peers` is a list of host names or literal addresses that devices 
 directly, whether a dynamic DNS name, a static address, or a LAN address; all the same to the code.
 `discovery` advertises this PC on the LAN as _clipsync._tcp via mDNS (python-zeroconf), so a
 device can find it with nothing configured at all.
-`own_addresses` is the other side of `peers`: the names that point at THIS machine, which is how
-it recognises itself and refuses to dial itself.  The network side starts `start_delay` seconds
-after logon, which is 0 by default.
+A connection that leads back to this PC is told by the session in its HELLO.  The network side starts
+`start_delay` seconds after logon, which is 0 by default.
 """

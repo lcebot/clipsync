@@ -19,7 +19,7 @@ import glob
 import json
 import os
 
-from clipsync.config.checks import as_bool, as_list, check_all, check_psk, own_set
+from clipsync.config.checks import as_bool, as_list, check_all, check_psk
 from clipsync.config.paths import CONFIG_PATH, ROOT
 from clipsync.config.private_file import exclusive, retry_denied, write_private
 from clipsync.config.schedule import Schedule, schedule_from_raw, schedule_to_raw
@@ -56,18 +56,6 @@ DEFAULTS = {
     'discovery': True,
     'direct': False,
     'peers': [],
-    # The names and literals that point at THIS machine, typically a domain a dynamic DNS client here
-    # keeps pointed at it, but a static address or a LAN name serves as well. Two things read it:
-    # validation refuses an entry typed into `peers` that matches one, and the dialler skips such a
-    # target without opening a socket. Both are the cheap half of the self-connection guard, since
-    # the authority is still the session exchanged in HELLO, because a second name for this host, or
-    # a LAN address that happens to be this machine today, is not in the list and still reaches the
-    # handshake. Matching is a string comparison on the normalised form (lower-cased, brackets
-    # stripped) and never a DNS lookup, because validation runs on every keystroke.
-    #
-    # No switch of its own: empty already means "this device has no name of its own", and turning
-    # such a list off could only cause the mistakes it exists to prevent.
-    'own_addresses': [],
     'start_delay': 0,
     # Relay opt-out: do not be the LAN's relay for other devices. It is the power-saving control,
     # and it works by forcing this node's declared `persistent` to false, which takes it out of
@@ -238,9 +226,6 @@ class Cfg:
         # addresses stay in the file so they survive a round trip through the switch, but nothing
         # acts on them.
         self.peers = as_list(raw['peers']) if self.direct else []
-        # Always read, switch or no switch: it is what the node knows itself by, and that stays true
-        # whether or not it is dialling anyone.
-        self.own = own_set(raw)
         self.start_delay = int(raw['start_delay'])
         self.relay_opt_out = as_bool(raw.get('relay_opt_out', False))
         self.max_frame = frame_limit(self.max_bytes)

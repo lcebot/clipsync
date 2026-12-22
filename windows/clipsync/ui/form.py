@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from clipsync.config.checks import (Problem, ProblemKind, as_bool, as_list, check_addresses, check_all, check_psk,
-                                    check_range, own_set)
+                                    check_range)
 from clipsync.config.paths import CONFIG_PATH
 from clipsync.config.settings import DEFAULTS, key_text, read_config
 from clipsync.ui.dialogs import confirm, notice
@@ -148,22 +148,13 @@ class SettingsForm:
         row = self._switch(conn, t('switch_direct'), self.direct, self._direct_toggled,
                            help=t('direct_help'))
         # Everything the switch governs sits below it and folds away with it, the way the Android
-        # page collapses it: the addresses to dial, then this device's own addresses. The peer list
-        # is checked against the own list, which is why the two sit together.
+        # page collapses it.
         conn.row += 1
-        peers = conn.wide(row + 1, ttk.Frame(conn.frame))
+        peers = self.peers = conn.wide(row + 1, ttk.Frame(conn.frame))
         peers.columnconfigure(0, weight=1)
-        self.peer_list = AddressList(peers, keeps_one=True, on_change=self.revalidate)
+        self.peer_list = AddressList(peers, on_change=self.revalidate)
         self.peer_list.box.grid(row=0, column=0, sticky='ew')
         self.peer_list.add_button.grid(row=1, column=0, sticky='e', pady=(PAD, 0))
-        row = conn.next(2)
-        name, _ = conn.text(row, t('section_own'), t('own_help'), below=True)
-        own = conn.wide(row + 1, ttk.Frame(conn.frame))
-        own.columnconfigure(0, weight=1)
-        self.own_list = AddressList(own, keeps_one=False, on_change=self.revalidate)
-        self.own_list.box.grid(row=0, column=0, sticky='ew')
-        self.own_list.add_button.grid(row=1, column=0, sticky='e')
-        self.direct_widgets = (peers, conn.rule, name.master, own)
         self.paths_error = conn.span(ttk.Label(conn.frame, text=t('paths_none'),
                                                style='Error.TLabel', justify='left'))
         self.paths_error.grid(row=conn.row, column=0, columnspan=2, sticky='w', pady=(0, PAD * 2))
@@ -211,9 +202,7 @@ class SettingsForm:
     def _direct_toggled(self):
         on = self.direct.get()
         self.peer_list.set_enabled(on)
-        self.own_list.set_enabled(on)
-        for widget in self.direct_widgets:
-            (widget.grid if on else widget.grid_remove)()
+        (self.peers.grid if on else self.peers.grid_remove)()
         self.revalidate()
 
     # ------------------------------------------------------------------ load / collect / validate
@@ -241,7 +230,6 @@ class SettingsForm:
         for key in _BLANK_IS_ZERO:
             self.fields[key].set('' if str(raw[key]).strip() == '0' else raw[key])
         self.relay_opt_out.set(as_bool(raw.get('relay_opt_out', False)))
-        self.own_list.set_values(as_list(raw['own_addresses']))
         self.peer_list.set_values(as_list(raw['peers']))
         # The same call the checkbox makes, so a file loaded with direct off opens with the list
         # already collapsed.
@@ -256,7 +244,7 @@ class SettingsForm:
             **{key: field.get() for key, field in self.fields.items()},
             'psk_rotate': bool(self.psk_rotate.get()), 'discovery': bool(self.discovery.get()),
             'direct': bool(self.direct.get()), 'relay_opt_out': bool(self.relay_opt_out.get()),
-            'peers': tuple(self.peer_list.values()), 'own_addresses': tuple(self.own_list.values()),
+            'peers': tuple(self.peer_list.values()),
         }
 
     def collect(self) -> dict:
@@ -273,7 +261,6 @@ class SettingsForm:
             'discovery': bool(self.discovery.get()),
             'direct': bool(self.direct.get()),
             'peers': self.peer_list.values(),
-            'own_addresses': self.own_list.values(),
             'relay_opt_out': bool(self.relay_opt_out.get()),
         }
         for key, unit in _UNITS.items():
@@ -331,9 +318,8 @@ class SettingsForm:
         for key, field in self.fields.items():
             ok &= field.show(texts[key])
 
-        for rows, may_be_empty, own in ((self.own_list, True, ()), (self.peer_list, False, own_set(raw))):
-            found = check_addresses(rows.texts(), allow_empty=may_be_empty, own=own)
-            ok &= rows.show([self._row_text(p, len(found)) for p in found])
+        found = check_addresses(self.peer_list.texts())
+        ok &= self.peer_list.show([self._row_text(p, len(found)) for p in found])
 
         none = not self.discovery.get() and not self.direct.get()
         (self.paths_error.grid if none else self.paths_error.grid_remove)()

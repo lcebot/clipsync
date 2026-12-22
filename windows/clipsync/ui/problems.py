@@ -25,7 +25,6 @@ _TEXT_KEYS = {
     ProblemKind.OUT_OF_RANGE: 'problem_range',
     ProblemKind.BELOW_INTERNET: 'problem_lan_below_internet',
     ProblemKind.LISTED_TWICE: 'peer_duplicate',
-    ProblemKind.OWN_ADDRESS: 'peer_is_self',
     ProblemKind.BAD_PSK: 'problem_psk_length',
     ProblemKind.WITH_SCHEME: 'problem_scheme',
     ProblemKind.INTERFACE_NAME: 'problem_interface',
