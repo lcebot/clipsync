@@ -47,11 +47,15 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
          *              end does: they say whether the peer's clipboard is behind ours, and a peer
          *              that reconnects after our pending slot was released has no other way to be
          *              told what it missed.
+         * @param era   the [era] the connection was accepted in
          */
-        fun onControl(c: Connection, hello: Hello)
+        fun onControl(c: Connection, hello: Hello, era: Int)
 
         /** One data connection of one transfer: the peer will push chunks or pull them. */
         fun onData(c: Connection, hello: Hello)
+
+        /** Which network and configuration this is; see [Discovery.era]. */
+        fun era(): Int
 
         fun config(): Config
 
@@ -156,6 +160,7 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
         val from = remote.toString()
         var c: Connection? = null
         try {
+            val era = handler.era()        // before the configuration and the network are read
             val cm = ctx.getSystemService(ConnectivityManager::class.java)
             val net: Network? = cm?.activeNetwork
             c = Connection.accept(ctx, handler.config(), handler.trust(), s, net)
@@ -170,7 +175,7 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
                 // Pairing has its own ephemeral listener (PairProvider); it never belongs on this port.
                 throw IOException("role '" + hello.role + "' is not served on this port")
             } else {
-                handler.onControl(c, hello)
+                handler.onControl(c, hello, era)
             }
         } catch (e: Connection.SelfConnection) {
             // Reached ourselves, most often our own mDNS advertisement, since a device browses the

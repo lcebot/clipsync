@@ -9,8 +9,8 @@ import android.content.Context
  *
  * **Locking.** One monitor, [lock], held from deriving the state to writing the file. Link
  * threads, the heartbeat and the main thread all publish, and a snapshot taken outside the lock
- * could reach the file after a newer one; its signature would then match the next, correct
- * snapshot, which [write] skips as nothing new, leaving the stale file up for as long as
+ * could reach the file after a newer one; the next, correct snapshot would then equal the last one
+ * compared with, and [write] would skip it as nothing new, leaving the stale file up for as long as
  * [STATUS_MAX_QUIET_MS]. Every input is a volatile or a concurrent map read briefly, so the
  * section is one snapshot, one comparison and one small file write.
  */
@@ -58,15 +58,15 @@ internal class StatusPublisher(
         private const val STATUS_MAX_QUIET_MS = 60_000L
     }
 
-    /** Orders whole publications, so the file and [lastStatusSig] always describe the same one. */
+    /** Orders whole publications, so the file and [lastSaid] always describe the same one. */
     private val lock = Any()
 
     // The four below are read and written only under [lock].
     private var lastState: Status.State = Status.State.STOPPED
     private var lastDetail: String? = null
 
-    /** What the last status write said, so an identical one can be skipped. See [write]. */
-    private var lastStatusSig: String? = null
+    /** The last status written, but for its time, so an identical one can be skipped. See [write]. */
+    private var lastSaid: String? = null
     private var lastStatusAt: Long = 0
 
     /** The heartbeat saw this process frozen while the device was awake. */
@@ -195,44 +195,13 @@ internal class StatusPublisher(
         // calls in here every thirty seconds whether or not anything moved, and each call would be a
         // synchronous file write plus an inotify event that wakes the UI process to re-parse and
         // re-render an identical snapshot, about 2 900 of each a day on an idle phone.
-        val relaying = host.relayingCount()
-        val sig = signature(peerList, indirectPeers, targets, relaying)
+        val status = Status.describe(Node.device(), Node.session(), Node.name(), Node.type(ctx), lastState,
+                lastDetail, suspendedOnce, peerList, indirectPeers, targets, host.relayingCount())
+        val said = status.toString()
         val now = System.currentTimeMillis()
-        if (sig == lastStatusSig && now - lastStatusAt < STATUS_MAX_QUIET_MS) return
-        lastStatusSig = sig
+        if (said == lastSaid && now - lastStatusAt < STATUS_MAX_QUIET_MS) return
+        lastSaid = said
         lastStatusAt = now
-        Status.write(ctx, Node.device(), Node.session(), Node.name(), Node.type(ctx), lastState, lastDetail,
-                suspendedOnce, peerList, indirectPeers, targets, relaying)
-    }
-
-    /**
-     * Everything a status write would say except the timestamp, flattened for comparison.
-     *
-     * Field for field what [Status.write] persists, so that a change the share sheet
-     * would act on, such as a peer's limit or roster, is never held back as "nothing new". A field
-     * added to the file belongs here too.
-     */
-    private fun signature(peers: List<Status.Peer>, indirect: List<Status.IndirectPeer>,
-                          targets: List<Status.Target>, relaying: Int): String {
-        val sb = StringBuilder()
-        fun put(v: Any?) { sb.append(v).append('\u001f') }
-        fun record(kind: Char) { sb.append('\u001e').append(kind) }
-        put(Node.device()); put(Node.session()); put(Node.name()); put(Node.type(ctx))
-        put(lastState); put(lastDetail); put(suspendedOnce); put(relaying)
-        for (p in peers) {
-            record('p')
-            put(p.session); put(p.device); put(p.name); put(p.type); put(p.via); put(p.addr); put(p.lan)
-            put(p.limit); put(p.persistent); put(p.battery)
-            for (k in p.links) { put(k.session); put(k.lan); put(k.limit) }
-        }
-        for (p in indirect) {
-            record('i')
-            put(p.session); put(p.device); put(p.name); put(p.type); put(p.via)
-        }
-        for (t in targets) {
-            record('t')
-            put(t.target); put(t.reason); put(t.why); put(t.peerSession)
-        }
-        return sb.toString()
+        Status.write(ctx, status, now)
     }
 }

@@ -7,19 +7,20 @@ import android.os.SystemClock
 /**
  * One session with one peer, from the moment a socket is opened to the moment it is torn down.
  *
- * Each concern (gating, connecting, the handshake, the screen-off burst, the heartbeat, the read
- * loop, and teardown) belongs to a single Link instance, so "is this session still alive" is a
- * property of the object itself rather than an identity comparison against some shared field. That
- * also lets a device hold more than one connection at once.
+ * Each concern (connecting, the handshake, the read loop, and teardown) belongs to a single Link
+ * instance, so "is this session still alive" is a property of the object itself rather than an identity
+ * comparison against some shared field. That also lets a device hold more than one connection at once.
  *
  * The owner ([SyncService]) supplies everything shared through [Owner]. The split is
  * the point: what a Link may decide for itself is what it holds, and what belongs to the device is
- * what it has to ask for. Two things stay with the device rather than the link:
+ * what it has to ask for. Three things stay with the device rather than the link:
  *
  * - **the heartbeat.** One timer for the device, not one per link, because N pingers would wake
  *   the radio N times on a phone that has exactly one radio, and the frozen-process detector and the
  *   status timestamp must not run N times either. [ping] is all this class does of it.
  * - **the retry.** It belongs to the target, which outlives any session to it.
+ * - **the end when the screen is off.** Whether anything still moves is a question about all links
+ *   together, since a file that one of them asked for can be on its way to another.
  *
  * [delivered] is per link rather than shared across them: a clip has to reach every peer,
  * so "have I already sent this" is a question each link answers for itself.
@@ -52,12 +53,12 @@ internal class Link private constructor(
         /** This link has now delivered that clip. */
         fun delivered(link: Link, clip: Clip)
 
-        /** Is a transfer or an open offer still outstanding anywhere? */
-        fun transferBusy(): Boolean
-
         fun isRunning(): Boolean
 
         fun isScreenOn(): Boolean
+
+        /** The screen is off and this link is up: have it closed once nothing moves over it. */
+        fun fallAsleep()
 
         fun config(): Config
     }
@@ -223,6 +224,20 @@ internal class Link private constructor(
         close()
     }
 
+    /** This device closed the link because its screen is off and nothing moved. */
+    @Volatile
+    internal var asleep = false
+        private set
+
+    /** Close this link because the device sleeps. True for the first caller, who then says [bye]. */
+    internal fun startSleep(): Boolean {
+        synchronized(this) {
+            if (asleep) return false
+            asleep = true
+            return true
+        }
+    }
+
     /** A PING is on its way out. A dead link with a full buffer can hold one there for minutes. */
     private val pinging = java.util.concurrent.atomic.AtomicBoolean()
 
@@ -284,8 +299,8 @@ internal class Link private constructor(
     /**
      * Send the current local clip if this link has not already delivered it.
      *
-     * Idempotent, because it is called from three places (on connect, when a clip is captured,
-     * and after a burst), and a peer must get a clip exactly once however many of those fire.
+     * Idempotent, because it is called on connect and whenever the device has news, and a peer must get
+     * a clip exactly once however many of those fire.
      */
     @Synchronized
     internal fun deliver() {
@@ -306,55 +321,26 @@ internal class Link private constructor(
     }
 
     /**
-     * Run the session to its end. Returns when the peer goes away, the screen-off burst finishes, or
-     * the link is closed from outside.
+     * Run the session to its end. Returns when the peer goes away or the link is closed from outside.
      *
-     * @return true when this was a screen-off burst rather than a session that ended. The caller
-     *         must not back off on that: a burst finishing is the expected outcome, not a failure.
+     * With the screen off the session is a burst: it was opened to deliver a pending clip, or by a
+     * peer that does not know this device sleeps, and lasts as long as something moves.
+     *
+     * @return true when the link was closed because this device sleeps. The caller must not back off on
+     *         that: it is the expected outcome, not a failure.
      */
     internal fun run(): Boolean {
         owner.onConnected(this)
         deliver()
-        if (!owner.isScreenOn()) {
-            burst()
-            // Say why before going. Every session that ends because *this* device is asleep ends
-            // here: the one the screen-off transition interrupted, and every later one a peer
-            // opens while we stay asleep. So this is the single place the fact can be told, and
-            // the second kind matters just as much: a peer that dials a sleeping device and is cut
-            // off without a word sees a reset, which reads as a fault and is not one.
-            bye(Connection.BYE_IDLE)
-            return true
-        }
-        while (alive()) {
-            owner.onFrame(this, conn.recv())
-        }
-        return false
-    }
-
-    /**
-     * Woken only to deliver a pending clip: give the peer a moment to answer, whether a WANT for an
-     * offered file or anything newer, then let the link drop so the radio can sleep. While an offer is
-     * open or a transfer is running the window stays open, with a hard cap; otherwise one second of
-     * silence ends it.
-     */
-    private fun burst() {
-        val until = System.currentTimeMillis() + BURST_CAP_MS
+        if (!owner.isScreenOn()) owner.fallAsleep()
         try {
-            while (System.currentTimeMillis() < until) {
-                conn.setSoTimeout(if (owner.transferBusy()) BURST_BUSY_MS else BURST_IDLE_MS)
+            while (alive()) {
                 owner.onFrame(this, conn.recv())
             }
-        } catch (expected: java.net.SocketTimeoutException) {
-            // Read timeout: the burst is over, and this is the ONE clean ending it has.
         } catch (e: Exception) {
-            // Everything else, such as a frame that will not decrypt, a protocol error, or a handler
-            // that threw, is a genuine failure and must be reported as one rather than folded into "the
-            // burst finished": swallowing it here would hide a link that fails every time behind a
-            // UI that never shows a fault.
-            if (!alive()) return        // we closed it: the read failing afterwards is the consequence
-            Logger.w("burst on " + conn.peerLabel + " ended in error: " + e)
-            throw e
+            if (!asleep) throw e        // asleep, the read failing is only the close taking effect
         }
+        return asleep
     }
 
     internal companion object {
@@ -409,8 +395,6 @@ internal class Link private constructor(
             return dialled(ctx, o, target, Connection.toInstance(ctx, o.config(), inst, net))
         }
 
-        private const val BURST_CAP_MS = 120_000L
-
         /**
          * How long the link that holds a peer has to answer a PING before a newer link to that peer
          * takes its place, matching PROBE_TIMEOUT_S on Windows. Several round trips on a slow mobile
@@ -418,9 +402,5 @@ internal class Link private constructor(
          */
         internal const val PROBE_MS = 2_000L
         private const val PROBE_POLL_MS = 20L
-
-        // Int, because Connection.setSoTimeout takes one.
-        private const val BURST_BUSY_MS = 10_000
-        private const val BURST_IDLE_MS = 1_000
     }
 }

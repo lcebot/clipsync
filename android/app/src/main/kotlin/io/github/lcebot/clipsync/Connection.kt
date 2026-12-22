@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.LinkAddress
 import android.net.LinkProperties
 import android.net.Network
+import android.os.SystemClock
 
 import java.io.DataInputStream
 import java.io.EOFException
@@ -20,7 +21,6 @@ import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -213,27 +213,25 @@ class Connection : AutoCloseable {
         // notice one of them leaving.
 
         /**
-         * Targets a handshake has proved to be this device.
+         * When bytes last moved over any connection, in either direction, on
+         * [SystemClock.elapsedRealtime]. It is what tells a device whose screen is off whether anything
+         * still goes on; see [FileExchange.movedAt].
          *
-         * Held per process rather than written to the configuration: it is a *discovery*, not a
-         * setting, and a name that resolves here today may resolve elsewhere tomorrow. It is cleared
-         * whenever the configuration changes, because the user editing the list is exactly the moment to
-         * stop believing what the old list implied.
+         * Kept per piece of a frame and not per frame, because a chunk or a large text can take longer
+         * than any allowance to cross a slow link. A [keepsQuiet] frame does not count.
          */
-        private val selfTargets: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        @Volatile
+        internal var movedAt = 0L
+            private set
 
-        internal fun isKnownSelf(target: String): Boolean {
-            return selfTargets.contains(Config.normalisePeer(target))
-        }
+        /** How much of a frame is written at once, and the longest one whose arrival is not looked into. */
+        private const val PIECE = 32 * 1024
 
-        internal fun rememberSelf(target: String?) {
-            if (target != null) selfTargets.add(Config.normalisePeer(target))
-        }
-
-        /** Forget everything learned at run time about targets (the configuration changed). */
-        fun forgetLearned() {
-            selfTargets.clear()
-        }
+        /**
+         * Frames that say something about the link and carry nothing over it. A peer's PING comes for as
+         * long as its link is open, so counting it as movement could keep a sleeping device awake.
+         */
+        private fun keepsQuiet(type: Int): Boolean = type == T_PING || type == T_PONG || type == T_BYE
 
         /** The prologue of every control and data connection. */
         private val PROLOGUE_LINK = "clipsync link".toByteArray(StandardCharsets.US_ASCII)
@@ -857,7 +855,7 @@ class Connection : AutoCloseable {
         this.me = me
         this.inbound = keying !is Keying.Dial
         this.network = net
-        this.handshakeDeadline = android.os.SystemClock.elapsedRealtime() + HANDSHAKE_TIMEOUT_MS
+        this.handshakeDeadline = SystemClock.elapsedRealtime() + HANDSHAKE_TIMEOUT_MS
         socket = route.socket
         via = route.via
         remote = socket.remoteSocketAddress as InetSocketAddress
@@ -944,7 +942,7 @@ class Connection : AutoCloseable {
     private fun readByDeadline(buf: ByteArray) {
         var off = 0
         while (off < buf.size) {
-            val left = handshakeDeadline - android.os.SystemClock.elapsedRealtime()
+            val left = handshakeDeadline - SystemClock.elapsedRealtime()
             if (left <= 0) throw IOException("handshake did not finish in " + HANDSHAKE_TIMEOUT_MS / 1000 + "s")
             socket.setSoTimeout(left.toInt())
             val n = `in`.read(buf, off, buf.size - off)
@@ -1020,9 +1018,20 @@ class Connection : AutoCloseable {
         synchronized(sendLock) {
             val ct = tx.seal(pt)
             val frame = ByteBuffer.allocate(4 + ct.size).putInt(ct.size).put(ct).array()
-            out.write(frame)
-            out.flush()
+            write(type, frame, frame.size)
         }
+    }
+
+    /** The first `len` bytes of `frame`, a sealed frame of this type. Under [sendLock]. */
+    private fun write(type: Int, frame: ByteArray, len: Int) {
+        var off = 0
+        while (off < len) {
+            val n = Math.min(PIECE, len - off)
+            out.write(frame, off, n)
+            off += n
+            if (!keepsQuiet(type)) movedAt = SystemClock.elapsedRealtime()
+        }
+        out.flush()
     }
 
     /**
@@ -1094,8 +1103,7 @@ class Connection : AutoCloseable {
             val n = tx.sealInto(plain, 0, 5 + len, frame, 4)
             frame[0] = (n ushr 24).toByte(); frame[1] = (n ushr 16).toByte()
             frame[2] = (n ushr 8).toByte(); frame[3] = n.toByte()
-            out.write(frame, 0, 4 + n)
-            out.flush()
+            write(T_CHUNK, frame, 4 + n)
         }
     }
 
@@ -1121,8 +1129,17 @@ class Connection : AutoCloseable {
         }
         val ct = recvCipher
         val pt = recvPlain
-        `in`.readFully(ct, 0, len)
-        return frameOf(pt, rx.openInto(ct, 0, len, pt, 0))
+        var off = 0
+        while (off < len) {
+            val n = `in`.read(ct, off, len - off)
+            if (n < 0) throw EOFException()
+            off += n
+            // The type is known only once the frame is whole, but none that keeps quiet is this long.
+            if (len > PIECE) movedAt = SystemClock.elapsedRealtime()
+        }
+        val f = frameOf(pt, rx.openInto(ct, 0, len, pt, 0))
+        if (!keepsQuiet(f.type)) movedAt = SystemClock.elapsedRealtime()
+        return f
     }
 
     /** The frame in the first `n` bytes of `pt`, with its payload copied out of the shared buffer. */

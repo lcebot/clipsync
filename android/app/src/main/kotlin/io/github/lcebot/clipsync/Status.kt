@@ -104,13 +104,7 @@ object Status {
          * is the quietest, `colorOnSurfaceVariant`. These are footnotes explaining why a row exists
          * at all.
          */
-        NOTED,
-        /**
-         * The target reached this device itself, most often its own mDNS advertisement found on the
-         * LAN it browses. Written to the file for the log's sake but never drawn: a row for it tells
-         * the reader nothing about any other device, which is all the sheet is opened for.
-         */
-        SELF;
+        NOTED;
 
         companion object {
             internal fun of(name: String?): Why {
@@ -213,7 +207,40 @@ object Status {
         return File(ctx.applicationContext.filesDir, FILE)
     }
 
+    /** The status file's content, but for the moment it was written, which [write] adds. */
+    fun describe(device: String?, session: String?, name: String?, type: String?,
+                 state: State, detail: String?, suspended: Boolean,
+                 peers: List<Peer>, indirectPeers: List<IndirectPeer>,
+                 targets: List<Target>, relayCount: Int): JSONObject {
+        val ps = JSONArray()
+        for (p in peers) {
+            val links = JSONArray()
+            for (k in p.links) links.put(JSONObject().put("session", k.session).put("lan", k.lan).put("limit", k.limit))
+            ps.put(JSONObject().put("session", str(p.session)).put("device", str(p.device))
+                    .put("name", str(p.name)).put("type", str(p.type))
+                    .put("via", str(p.via)).put("addr", str(p.addr)).put("lan", p.lan)
+                    .put("limit", p.limit).put("persistent", p.persistent).put("battery", p.battery)
+                    .put("links", links))
+        }
+        val ips = JSONArray()
+        for (ip in indirectPeers) {
+            ips.put(JSONObject().put("session", str(ip.session)).put("device", str(ip.device)).put("name", str(ip.name))
+                    .put("type", str(ip.type)).put("via", str(ip.via)))
+        }
+        val ts = JSONArray()
+        for (t in targets) {
+            ts.put(JSONObject().put("target", str(t.target)).put("reason", str(t.reason))
+                    .put("why", t.why.name).put("peer", str(t.peerSession)))
+        }
+        return JSONObject().put("device", str(device)).put("session", str(session)).put("name", str(name))
+                .put("type", str(type)).put("state", state.toString()).put("detail", str(detail))
+                .put("suspended", suspended).put("peers", ps).put("indirect_peers", ips)
+                .put("targets", ts).put("relay_count", relayCount)
+    }
+
     /**
+     * Write `status`, as [describe] gives it, stamped with `now`.
+     *
      * Synchronized, because [StatusPublisher] orders the writes of one service instance only. A
      * service being destroyed can still have link threads publishing their teardown while the
      * instance that replaces it publishes its start.
@@ -225,37 +252,10 @@ object Status {
      * cheaper to be sure of. Only the service's process writes this file, so [Files.locked] has
      * nothing to add.
      */
-    fun write(ctx: Context, device: String?, session: String?, name: String?, type: String?,
-              state: State, detail: String?, suspended: Boolean,
-              peers: List<Peer>, indirectPeers: List<IndirectPeer>,
-              targets: List<Target>, relayCount: Int) {
+    fun write(ctx: Context, status: JSONObject, now: Long) {
         synchronized(classLock) {
             try {
-                val ps = JSONArray()
-                for (p in peers) {
-                    val links = JSONArray()
-                    for (k in p.links) links.put(JSONObject().put("session", k.session).put("lan", k.lan).put("limit", k.limit))
-                    ps.put(JSONObject().put("session", str(p.session)).put("device", str(p.device))
-                            .put("name", str(p.name)).put("type", str(p.type))
-                            .put("via", str(p.via)).put("addr", str(p.addr)).put("lan", p.lan)
-                            .put("limit", p.limit).put("persistent", p.persistent).put("battery", p.battery)
-                            .put("links", links))
-                }
-                val ips = JSONArray()
-                for (ip in indirectPeers) {
-                    ips.put(JSONObject().put("session", str(ip.session)).put("device", str(ip.device)).put("name", str(ip.name))
-                            .put("type", str(ip.type)).put("via", str(ip.via)))
-                }
-                val ts = JSONArray()
-                for (t in targets) {
-                    ts.put(JSONObject().put("target", str(t.target)).put("reason", str(t.reason))
-                            .put("why", t.why.name).put("peer", str(t.peerSession)))
-                }
-                val s = JSONObject().put("device", str(device)).put("session", str(session)).put("name", str(name))
-                        .put("type", str(type)).put("state", state.toString()).put("detail", str(detail))
-                        .put("ts", System.currentTimeMillis()).put("suspended", suspended)
-                        .put("peers", ps).put("indirect_peers", ips)
-                        .put("targets", ts).put("relay_count", relayCount).toString()
+                val s = status.put("ts", now).toString()
                 Files.atomicWrite(file(ctx)) { out -> out.write(s.toByteArray(StandardCharsets.UTF_8)) }
             } catch (ignored: Exception) {
             }

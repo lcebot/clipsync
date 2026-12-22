@@ -29,7 +29,7 @@ Protocol (must match the Android side, see Connection.kt / SyncService.kt):
   types     : 1 HELLO   2 BYE {reason}   3 PING {t1}   4 PONG {t1,t2,t3}   5 KEYS {psk,since,next}
               6 CLIP {ts,from,to,forwarded,mime,sha256,data}
               7 OFFER {seq,ts,name,mime,size,sha256,from,to,forwarded,
-                       [bundle,index,count,total], [limit_waived]}  8 WANT {sha256,ranges}
+                       [bundle,index,count,total], [limit_waived], [relayed]}  8 WANT {sha256,ranges}
               9 HAVE {sha256}  10 SKIP {sha256,reason}
              11 CHUNK u32 index||bytes  12 PULL {sha256,ranges}
              13 END {sha256}          14 ABORT {sha256,reason}

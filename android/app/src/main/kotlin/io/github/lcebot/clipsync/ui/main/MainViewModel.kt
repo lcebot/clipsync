@@ -11,6 +11,8 @@ import io.github.lcebot.clipsync.Config
 import io.github.lcebot.clipsync.ConfigRefused
 import io.github.lcebot.clipsync.Logger
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.ServiceControl
+import io.github.lcebot.clipsync.Setting
 import io.github.lcebot.clipsync.Status
 import io.github.lcebot.clipsync.ui.common.dirChanges
 import io.github.lcebot.clipsync.ui.log.LogState
@@ -49,7 +51,7 @@ class UiMessage(@StringRes val text: Int, vararg val args: Any)
  * sheet show, the state machine the service switch follows, and the form that Apply saves.
  */
 class MainViewModel(app: Application) : AndroidViewModel(app) {
-    private val service: ServiceControl = AndroidServiceControl(app)
+    private val service = ServiceControl(app)
     private val repository = StatusRepository(app)
 
     val settings = SettingsState()
@@ -91,7 +93,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val (values, first, noKey) = withContext(Dispatchers.IO) {
                 val raw = Config.raw(getApplication())
-                Triple(SettingsRules.load(raw), repository.read(), Config.checkPsk(raw.getProperty("psk", "")) != null)
+                Triple(SettingsRules.load(raw), repository.read(), Config.checkPsk(Setting.PSK.text(raw)) != null)
             }
             settings.load(values)
             publish(first)

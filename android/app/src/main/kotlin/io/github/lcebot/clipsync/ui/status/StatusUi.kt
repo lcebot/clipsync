@@ -108,11 +108,7 @@ object StatusRules {
         val indirect = if (killed) emptyList() else s.indirectPeers.map {
             IndirectPeerUi(it.device, it.session, it.name, it.type, it.via)
         }
-        // A target that turned out to be this device is left out, so it can neither fill the
-        // "not connected" group on its own nor keep the sheet from saying nothing is connected.
-        val targets = if (killed) emptyList() else s.targets
-            .filter { it.why != Status.Why.SELF }
-            .map { TargetUi(it.target, it.reason, it.why, it.peerSession) }
+        val targets = if (killed) emptyList() else s.targets.map { TargetUi(it.target, it.reason, it.why, it.peerSession) }
 
         val battery = when {
             exemptFromBatteryOptimisation && !s.suspended -> StatusUi.Battery.HIDDEN

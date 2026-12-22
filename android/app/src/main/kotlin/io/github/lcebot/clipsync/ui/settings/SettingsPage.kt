@@ -2,55 +2,24 @@
 
 package io.github.lcebot.clipsync.ui.settings
 
-import androidx.annotation.DrawableRes
-import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.OutputTransformation
-import androidx.compose.foundation.text.input.TextFieldBuffer
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.Label
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SegmentedListItem
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.SliderState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,51 +27,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import io.github.lcebot.clipsync.Config
 import io.github.lcebot.clipsync.ConfigProblem
 import io.github.lcebot.clipsync.Crypto
 import io.github.lcebot.clipsync.R
-import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
 import io.github.lcebot.clipsync.ui.common.ContentRow
-import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
-import io.github.lcebot.clipsync.ui.common.DICE_ICON
-import io.github.lcebot.clipsync.ui.common.ERROR_ICON
-import io.github.lcebot.clipsync.ui.common.HIDE_ICON
-import io.github.lcebot.clipsync.ui.common.Haptics
 import io.github.lcebot.clipsync.ui.common.KeyboardAway
 import io.github.lcebot.clipsync.ui.common.LIST_TEXT_INSET
-import io.github.lcebot.clipsync.ui.common.NoLineBreaks
 import io.github.lcebot.clipsync.ui.common.PAGE_BOTTOM
 import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
 import io.github.lcebot.clipsync.ui.common.PAGE_TOP
@@ -112,20 +57,13 @@ import io.github.lcebot.clipsync.ui.common.Reveal
 import io.github.lcebot.clipsync.ui.common.SECTION_GAP
 import io.github.lcebot.clipsync.ui.common.SECTION_TOP
 import io.github.lcebot.clipsync.ui.common.SETUP_ICON
-import io.github.lcebot.clipsync.ui.common.SHOW_ICON
 import io.github.lcebot.clipsync.ui.common.Section
-import io.github.lcebot.clipsync.ui.common.SliderGrabHaptics
 import io.github.lcebot.clipsync.ui.common.SwitchRow
 import io.github.lcebot.clipsync.ui.common.TonedAlertDialog
-import io.github.lcebot.clipsync.ui.common.WARNING_ICON
-import io.github.lcebot.clipsync.ui.common.lastNonNull
 import io.github.lcebot.clipsync.ui.common.readableWidth
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
-import io.github.lcebot.clipsync.ui.common.segmentColors
 import io.github.lcebot.clipsync.ui.common.segmentShape
 import io.github.lcebot.clipsync.ui.status.StatusUi
-import io.github.lcebot.clipsync.ui.theme.withTabularFigures
-import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.drop
 
 /**
@@ -355,7 +293,7 @@ internal fun SettingsPage(
             row {
                 val error = validation.path ?: problem.on("files_dir")
                 FieldBlock(it, R.string.setting_path, Modifier.problemSpot(finder, present = error != null)) { name ->
-                    PathField(state = settings.path, name = name, error = error)
+                    PathField(state = settings.path, name = name, problem = error?.let { e -> problemText(e) })
                 }
             }
             row {
@@ -437,65 +375,6 @@ private fun <T : Any> Notice(value: T?, content: @Composable (T) -> Unit) {
     }
 }
 
-/** How much a notice asks for: a look when convenient, or a fix before syncing works as set up. */
-private enum class NoticeLook(@DrawableRes val icon: Int, val iconSize: Dp) {
-    ATTENTION(R.drawable.ic_warning, WARNING_ICON),
-    PROBLEM(R.drawable.ic_error, ERROR_ICON),
-}
-
-@Composable
-private fun NoticeLook.color(): Color = when (this) {
-    NoticeLook.ATTENTION -> MaterialTheme.colorScheme.tertiary
-    NoticeLook.PROBLEM -> MaterialTheme.colorScheme.error
-}
-
-/**
- * What keeps syncing from working as set up, with the way to fix it where the app can help. The
- * icon and the fix share one colour, so the fix reads as part of what it fixes; the icon and the
- * text crossfade as the state changes, the fix folds away toward the end when the new state has none,
- * and the row resizes with them.
- */
-@Composable
-private fun NoticeRow(title: String, detail: String, look: NoticeLook, action: Int?, onAction: () -> Unit) {
-    val haptics = rememberHaptics()
-    val motion = MaterialTheme.motionScheme
-    val tint by animateColorAsState(look.color(), motion.fastEffectsSpec(), label = "notice-tint")
-    // Leaving, the button keeps its label.
-    val shownAction = lastNonNull(action)
-    SegmentedListItem(
-        shapes = ListItemDefaults.shapes(shape = segmentShape(0, 1)),
-        colors = segmentColors(),
-        contentPadding = ROW_PADDING,
-        verticalAlignment = Alignment.CenterVertically,
-        leadingContent = {
-            CrossfadeLabel(look, label = "notice-icon") { shown ->
-                Icon(painterResource(shown.icon), contentDescription = null, tint = tint, modifier = Modifier.size(shown.iconSize))
-            }
-        },
-        trailingContent = {
-            // On the pace the detail beside it crossfades at, which takes the room the button gives up.
-            AnimatedVisibility(
-                visible = action != null,
-                enter = fadeIn(motion.fastEffectsSpec()) + expandHorizontally(motion.fastSpatialSpec()),
-                exit = fadeOut(motion.fastEffectsSpec()) + shrinkHorizontally(motion.fastSpatialSpec()),
-            ) {
-                if (shownAction != null) {
-                    TextButton(
-                        onClick = { haptics.tap(); onAction() },
-                        colors = ButtonDefaults.textButtonColors(contentColor = tint),
-                        shapes = ButtonDefaults.shapes(),
-                    ) { Text(stringResource(shownAction)) }
-                }
-            }
-        },
-        supportingContent = {
-            CrossfadeLabel(detail, alignment = Alignment.TopStart, label = "notice-detail") { Text(it) }
-        },
-    ) {
-        Text(title)
-    }
-}
-
 /**
  * The service's own switch, above everything it governs, the way the system's settings put a main
  * switch at the top of a page. It fills with the primary container while the service runs, so the
@@ -526,331 +405,3 @@ private fun ServiceSwitch(on: Boolean, busy: Boolean, onChange: (Boolean) -> Uni
         Text(stringResource(R.string.switch_service), style = MaterialTheme.typography.titleMedium, color = content)
     }
 }
-
-/**
- * A way into a flow of its own: a round icon, what it is and what it covers, and the arrow that says
- * a tap leaves the page.
- */
-@Composable
-private fun NavRow(@DrawableRes icon: Int, iconSize: Dp, @StringRes title: Int, @StringRes summary: Int, shape: Shape, onClick: () -> Unit) {
-    val haptics = rememberHaptics()
-    SegmentedListItem(
-        onClick = {
-            haptics.tap()
-            onClick()
-        },
-        shapes = ListItemDefaults.shapes(shape = shape),
-        colors = segmentColors(),
-        contentPadding = ROW_PADDING,
-        // Deliberately centred, as the switch rows are, against the list's rule that top-aligns the
-        // icons of a row three lines tall, which a long summary or a large font makes this one.
-        verticalAlignment = Alignment.CenterVertically,
-        leadingContent = { SettingIcon(icon, iconSize) },
-        trailingContent = { Icon(painterResource(R.drawable.ic_arrow_forward), contentDescription = null) },
-        supportingContent = { Text(stringResource(summary)) },
-    ) {
-        Text(stringResource(title))
-    }
-}
-
-@Composable
-private fun SettingIcon(@DrawableRes icon: Int, iconSize: Dp) {
-    Box(
-        modifier = Modifier
-            .size(SETTING_ICON_SIZE)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.secondaryContainer),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(painterResource(icon), contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(iconSize))
-    }
-}
-
-/**
- * A short number as a row: the setting's name, and a narrow outlined field at the end holding just
- * the value, right-aligned in tabular figures so values line up down the page. A [supporting] line
- * under the name says what a special value means, and a refused value says why in its place. An
- * empty field that means something shows it as its [placeholder], so the value reads in the field
- * whether or not a number is in it.
- */
-@Composable
-private fun NumberRow(
-    shape: Shape,
-    @StringRes title: Int,
-    state: TextFieldState,
-    error: ConfigProblem?,
-    finder: ProblemFinder,
-    @StringRes supporting: Int? = null,
-    @StringRes placeholder: Int? = null,
-) {
-    val name = stringResource(title)
-    val note = error?.let { problemText(it) to MaterialTheme.colorScheme.error }
-        ?: supporting?.let { stringResource(it) to Color.Unspecified }
-    val style = MaterialTheme.typography.bodyLarge.withTabularFigures().copy(textAlign = TextAlign.End)
-    val valueWidth = with(LocalDensity.current) { style.fontSize.toDp() } * NUMBER_FIELD_EMS
-    SegmentedListItem(
-        shapes = ListItemDefaults.shapes(shape = shape),
-        colors = segmentColors(),
-        contentPadding = NUMBER_ROW_PADDING,
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.problemSpot(finder, present = error != null),
-        // The slot stays even when empty, so the row is always laid out as one with a supporting line,
-        // and the line folds in and out within the row rather than the row jumping to make room for it.
-        supportingContent = { Reveal(note) { (text, color) -> Text(text, color = color) } },
-        trailingContent = {
-            OutlinedTextField(
-                state = state,
-                isError = error != null,
-                lineLimits = TextFieldLineLimits.SingleLine,
-                textStyle = style,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, autoCorrectEnabled = false, imeAction = ImeAction.Next),
-                contentPadding = OutlinedTextFieldDefaults.contentPaddingWithoutLabel(
-                    start = NUMBER_FIELD_SIDE, top = NUMBER_FIELD_INSET, end = NUMBER_FIELD_SIDE, bottom = NUMBER_FIELD_INSET,
-                ),
-                placeholder = placeholder?.let { id ->
-                    { Text(stringResource(id), textAlign = TextAlign.End, maxLines = 1, modifier = Modifier.fillMaxWidth()) }
-                },
-                modifier = Modifier
-                    .width(valueWidth + NUMBER_FIELD_SIDE * 2)
-                    .heightIn(min = NUMBER_FIELD_HEIGHT)
-                    .semantics { contentDescription = name },
-            )
-        },
-    ) {
-        Text(name)
-    }
-}
-
-/**
- * A row that names the row under it and says what it holds, taking no clicks of its own, the way a
- * switch row heads the list it turns on.
- */
-@Composable
-private fun HeaderRow(shape: Shape, title: String, supporting: String) {
-    SegmentedListItem(
-        shapes = ListItemDefaults.shapes(shape = shape),
-        colors = segmentColors(),
-        contentPadding = ROW_PADDING,
-        supportingContent = { Text(supporting) },
-    ) {
-        Text(title)
-    }
-}
-
-/**
- * A long value as a row: the setting's name above a full-width outlined field, so a key or a path
- * has the whole width to wrap in rather than scrolling out of sight.
- */
-@Composable
-private fun FieldBlock(
-    shape: Shape,
-    @StringRes title: Int,
-    modifier: Modifier = Modifier,
-    field: @Composable (name: String) -> Unit,
-) {
-    val name = stringResource(title)
-    ContentRow(shape = shape, modifier = modifier) {
-        Column(verticalArrangement = Arrangement.spacedBy(CONTROL_GAP), modifier = Modifier.fillMaxWidth()) {
-            Text(name)
-            field(name)
-        }
-    }
-}
-
-@Composable
-private fun PathField(state: TextFieldState, name: String, error: ConfigProblem?) {
-    OutlinedTextField(
-        state = state,
-        isError = error != null,
-        // The rule stands under the field until a value breaks it, and the complaint takes its place.
-        supportingText = { Text(error?.let { problemText(it) } ?: stringResource(R.string.helper_path)) },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Next),
-        // A path wraps instead of scrolling out of sight; it is still one value, so line breaks
-        // never get into it.
-        lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
-        inputTransformation = NoLineBreaks,
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics { contentDescription = name },
-    )
-}
-
-/**
- * The key, masked by default, with its own two actions in the field's trailing slot. It wraps over
- * a few lines in monospace instead of scrolling in one, so all 64 digits, or their dots, are in view
- * and none is cut in half at the edge. The mask is a display transform only: the key can still be
- * copied out to another device's settings, which is a thing people do with it.
- */
-@Composable
-private fun PskField(state: TextFieldState, name: String, problem: String?, onGenerate: () -> Unit) {
-    val haptics = rememberHaptics()
-    var shown by rememberSaveable { mutableStateOf(false) }
-    Column {
-        OutlinedTextField(
-            state = state,
-            isError = problem != null,
-            outputTransformation = if (shown) null else MaskAll,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Next),
-            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
-            inputTransformation = NoLineBreaks,
-            // Both of the key's own actions live in the field, where the key is: a fresh random key,
-            // and showing or hiding it.
-            trailingIcon = {
-                Row {
-                    IconButton(onClick = { haptics.tap(); onGenerate() }, shapes = IconButtonDefaults.shapes()) {
-                        Icon(painterResource(R.drawable.ic_dice), stringResource(R.string.psk_generate), Modifier.size(DICE_ICON))
-                    }
-                    IconButton(onClick = { haptics.toggle(!shown); shown = !shown }, shapes = IconButtonDefaults.shapes()) {
-                        Icon(
-                            painterResource(if (shown) R.drawable.ic_visibility_off else R.drawable.ic_visibility),
-                            contentDescription = stringResource(if (shown) R.string.psk_hide else R.string.psk_show),
-                            modifier = Modifier.size(if (shown) HIDE_ICON else SHOW_ICON),
-                        )
-                    }
-                }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .semantics {
-                    contentDescription = name
-                    // The error stands outside the field, which a screen reader reads by itself.
-                    if (problem != null) error(problem)
-                },
-        )
-        FieldError(problem)
-    }
-}
-
-/** Every character drawn as a dot, one for one, so the cursor and selection still map onto the key. */
-private object MaskAll : OutputTransformation {
-    override fun TextFieldBuffer.transformOutput() {
-        replace(0, length, "\u2022".repeat(length))
-    }
-}
-
-/**
- * The number field, sized so its row stays as low as a two-line row. The 56dp of a standard text
- * field, inside a row's 12dp padding, makes an 80dp row for one short value, taller than any other
- * row on the page. At 48dp with 12dp inside, the value keeps its 24dp line, and the row keeps 8dp
- * above and below, which comes to 64dp. Under a larger font the field grows with the line. The width
- * holds the longest value a number row takes, seven digits, and is counted in ems so that it does at
- * every font size: a fixed one, since a field as wide as its value would push the name about.
- */
-private const val NUMBER_FIELD_EMS = 5
-private val NUMBER_FIELD_HEIGHT = 48.dp
-private val NUMBER_FIELD_INSET = 12.dp
-private val NUMBER_FIELD_SIDE = 16.dp
-private val NUMBER_ROW_PADDING = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
-
-private val SETTING_ICON_SIZE = 40.dp
-
-/**
- * A slider over an index into a table of unevenly spaced steps, as a row: the setting's name, with
- * its value at rest on the name's line as a list item's trailing supporting text, and under them the
- * slider across the row's full width. While held, the value also shows above the handle, in a pill
- * of the inverse surface colours, since Compose's slider draws no value indicator of its own and the
- * finger on the handle covers the row. A screen reader hears the real value ("4000 ms"), never the
- * index. Feedback on grab, on each step while dragging, and on release.
- */
-@Composable
-private fun StepSlider(
-    shape: Shape,
-    label: String,
-    values: List<String>,
-    index: Int,
-    onIndex: (Int) -> Unit,
-    haptics: Haptics,
-) {
-    val positions = values.size
-    val valueText = values[index.coerceIn(values.indices)]
-    val interactions = remember { MutableInteractionSource() }
-    SliderGrabHaptics(interactions, haptics)
-    // The state runs over 0 to 1, with one detent per position between the ends; the index is the
-    // position scaled back to the table.
-    val last = (positions - 1).toFloat()
-    val state = remember(positions) { SliderState(value = index / last, steps = positions - 2) }
-    // A reload from the file moves the thumb; a drag already has it there.
-    LaunchedEffect(index) {
-        if ((state.value * last).roundToInt() != index) state.value = index / last
-    }
-    val current by rememberUpdatedState(index)
-    SegmentedListItem(
-        shapes = ListItemDefaults.shapes(shape = shape),
-        colors = segmentColors(),
-        contentPadding = ROW_PADDING,
-        supportingContent = {
-            Slider(
-                state = state,
-                onValueChange = { v ->
-                    state.value = v
-                    // Once per step rather than per drag event, so the feedback matches the steps.
-                    val i = (v * last).roundToInt()
-                    if (i != current) {
-                        haptics.step()
-                        onIndex(i)
-                    }
-                },
-                interactionSource = interactions,
-                thumb = {
-                    Label(
-                        label = {
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minWidth = VALUE_INDICATOR_MIN_WIDTH, minHeight = VALUE_INDICATOR_MIN_HEIGHT)
-                                    .background(MaterialTheme.colorScheme.inverseSurface, CircleShape)
-                                    .padding(VALUE_INDICATOR_PADDING),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                // Every value is laid out and only the current one is drawn, so the
-                                // pill is always as wide as the widest value. The label is a popup,
-                                // and a popup that changes size as it moves is carried over by the
-                                // window with a slide that no other step gets. The slider's state
-                                // description already speaks the value, so the pill says nothing.
-                                values.forEach { v ->
-                                    Text(
-                                        v,
-                                        style = MaterialTheme.typography.labelLarge.withTabularFigures(),
-                                        color = MaterialTheme.colorScheme.inverseOnSurface,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier
-                                            .alpha(if (v == valueText) 1f else 0f)
-                                            .clearAndSetSemantics {},
-                                    )
-                                }
-                            }
-                        },
-                        interactionSource = interactions,
-                    ) {
-                        SliderDefaults.Thumb(interactionSource = interactions)
-                    }
-                },
-                modifier = Modifier
-                    .padding(top = CONTROL_GAP)
-                    .semantics {
-                        contentDescription = label
-                        stateDescription = valueText
-                    },
-            )
-        },
-    ) {
-        // Figures of one width keep the name still as the value changes.
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, modifier = Modifier.weight(1f))
-            Text(
-                valueText,
-                style = MaterialTheme.typography.labelSmall.withTabularFigures(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = CONTROL_GAP),
-            )
-        }
-    }
-}
-
-/**
- * A slider's value indicator, as Material's own slider label measures it: 10dp beside the value,
- * the value indicator's 12dp above and below it, and no smaller than 28 by 32dp.
- */
-private val VALUE_INDICATOR_PADDING = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
-private val VALUE_INDICATOR_MIN_WIDTH = 28.dp
-private val VALUE_INDICATOR_MIN_HEIGHT = 32.dp

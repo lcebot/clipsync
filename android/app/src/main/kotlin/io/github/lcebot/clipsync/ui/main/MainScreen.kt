@@ -2,7 +2,6 @@
 
 package io.github.lcebot.clipsync.ui.main
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.layout.Arrangement
@@ -71,6 +70,7 @@ import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
 import io.github.lcebot.clipsync.ui.common.Reveal
 import io.github.lcebot.clipsync.ui.common.fadeThrough
 import io.github.lcebot.clipsync.ui.common.readableWidth
+import io.github.lcebot.clipsync.ui.common.rememberBackTransition
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.rememberKeyboardAway
 import io.github.lcebot.clipsync.ui.common.showLatest
@@ -151,12 +151,6 @@ fun MainScreen(
         }
     }
 
-    // Back from the Log returns to Settings, the start destination, rather than leaving the app.
-    // Only while it means something, so the system shows its own leaving-the-app preview otherwise.
-    BackHandler(enabled = tab == Tab.LOG) {
-        tab = Tab.SETTINGS
-    }
-
     // The Log wants every pixel, so it arrives with the bar collapsed and, with no nested scroll
     // attached below, it stays that way. Settings reopens the bar when it is at the top, since a
     // collapsed bar over content that has not scrolled reads as broken. Further down it stays as the
@@ -220,11 +214,13 @@ fun MainScreen(
         val padding = combine(inner, cutout)
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                AnimatedContent(
-                    targetState = tab,
-                    transitionSpec = { fadeThrough(motion) },
-                    label = "page",
-                ) { page ->
+                // Back from the Log returns to Settings, the start destination, rather than leaving the
+                // app. Only while it means something, so the system shows its own leaving-the-app
+                // preview otherwise.
+                val pages = rememberBackTransition(tab, back = if (tab == Tab.LOG) Tab.SETTINGS else null, label = "page") {
+                    tab = Tab.SETTINGS
+                }
+                pages.AnimatedContent(transitionSpec = { fadeThrough(motion) }) { page ->
                     when (page) {
                         Tab.SETTINGS -> SettingsPage(
                             settings = settings,

@@ -79,11 +79,8 @@ class Offer:
     One OFFER: the file, who it comes from, and who already has it.
 
     `ts` is the file's version and is in this node's clock, converted once, as the frame is read.
-    Every later use of it (judging the file against the current clip, forwarding it, relaying it)
+    Every later use of it (judging the file against the current clip, forwarding it)
     therefore restamps it for the next hop simply by passing it on.
-
-    It is 0 in the OFFER of a relay that has the file and does not know which clip it was, which makes
-    it older than anything the receiver holds.
 
     `seq` and `author` together with the digest are the seen-set key, so a forwarded copy of a file
     keeps the *originator's* identity rather than acquiring that of the node that passed it on.
@@ -91,6 +88,11 @@ class Offer:
     OFFER already marked forwarded passes it to nobody. Without it a file reaching a node with two
     other peers is re-offered by each of them in turn, and in a triangle it comes back to where it
     started.
+
+    `relayed` marks a relay's answer to the RELAY_ASK of the device it goes to, and is set on nothing
+    else. It is not news of a clip, which that device had from the originator, so its version is not
+    read: the device takes that from the originator's OFFER, and ignores this one when it is not
+    waiting for it.
 
     A member of a group also says which group, where in it, and the group's total, so the receiver
     can refuse the whole group on its first OFFER rather than part of the way through.
@@ -105,6 +107,7 @@ class Offer:
     to: tuple
     forwarded: bool = False
     limit_waived: bool = False
+    relayed: bool = False
     bundle: str = ''
     index: int = 0
     count: int = 0
@@ -118,7 +121,8 @@ class Offer:
             offer = Offer(sha=str(msg['sha256']), name=name, mime=str(msg.get('mime') or guess_mime(name)),
                           size=int(msg['size']), seq=int(msg['seq']), ts=local_ts(int(msg['ts']), origin),
                           author=str(msg['from']), to=tuple(str(x) for x in msg['to']),
-                          forwarded=bool(msg.get('forwarded')), limit_waived=bool(msg.get('limit_waived')))
+                          forwarded=bool(msg.get('forwarded')), limit_waived=bool(msg.get('limit_waived')),
+                          relayed=bool(msg.get('relayed')))
             if msg.get('bundle'):
                 offer = dataclasses.replace(offer, bundle=str(msg['bundle']), index=int(msg['index']),
                                             count=int(msg['count']), total=int(msg['total']))
@@ -143,4 +147,6 @@ class Offer:
             msg.update({'bundle': self.bundle, 'index': self.index, 'count': self.count, 'total': self.total})
         if self.limit_waived:
             msg['limit_waived'] = True
+        if self.relayed:
+            msg['relayed'] = True
         return msg

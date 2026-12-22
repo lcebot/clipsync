@@ -470,15 +470,14 @@ class Relay:
     def offer_to_waiters(self, sha: str, offer: Offer = None):
         """Offer a file that is here to every waiter that asked for it via RELAY_ASK.
 
-        A normal OFFER, deliberately: there is no READY frame, because OFFER already means "I have
+        An OFFER, deliberately: there is no READY frame, because OFFER already means "I have
         this, do you want it", the digest identifies it unambiguously, and reusing it puts the
         second half of the transfer on the path that already works: data connections, chunking,
         resume, dedup.
 
         `offer` is the one the file came by, and None for a file that was in the cache before anyone
-        asked, whose OFFER this node may never have seen. The version is then that of the current
-        clip if the file belongs to it, and none otherwise: claiming the present moment would put an
-        old file over whatever the waiter holds.
+        asked, whose OFFER this node may never have seen. It then goes without a version, which the
+        waiter has from the originator.
         """
         with self.lock:
             waiters = self.accepted.pop(sha, None)
@@ -490,10 +489,9 @@ class Relay:
             path = self.files.cache.get(sha)
             if path is None:
                 return
-            item, clip = Item.from_path(path, sha=sha), self.files.current.clip
-            held = clip is not None and any(m.sha256 == sha for m in clip.content.files())
+            item = Item.from_path(path, sha=sha)
             offer = Offer(sha, self.files.cache.names.get(sha, item.name), item.mime, item.size,
-                          seq=int(time.time() * 1000), ts=clip.ts if held else 0, author=session_id(), to=())
+                          seq=0, ts=0, author=session_id(), to=())
         self._offer_on(offer, waiters, waived, 'offered %s to waiter %s')
 
     def early_offer_to_waiters(self, sha: str, f, waiters=None):
@@ -513,20 +511,16 @@ class Relay:
 
     def _offer_on(self, offer: Offer, waiters, waived: bool, what: str):
         """
-        Hand someone else's file on to the waiters that asked for it. `forwarded`, so that they pass
-        it no further, which keeps it to one hop.
-
-        `seq` and `author` stay the ORIGINATOR's. A relay must not restamp them: they are two thirds
-        of the seen-set key, so a waiter that also gets the file by the direct route has to compute
-        the same key from both copies, and the early offer and the later one have to look like the
-        same file to it. The version is restamped into this node's clock, as every forwarder's is.
+        Hand someone else's file on to the waiters that asked for it. `relayed`, because it answers
+        their RELAY_ASK and is no clip of its own, and `forwarded`, so that they pass it no further,
+        which keeps it to one hop.
         """
         for ch in waiters:
             if not self.links.is_live(ch):
                 continue
             try:
-                ch.send_json(T_OFFER, dataclasses.replace(offer, forwarded=True, to=(ch.session,), bundle='',
-                                                          limit_waived=waived).frame())
+                ch.send_json(T_OFFER, dataclasses.replace(offer, forwarded=True, relayed=True, to=(ch.session,),
+                                                          bundle='', limit_waived=waived).frame())
                 log.info('relay: ' + what, offer.name, ch.name)
             except Exception as e:
                 log.warning('relay: offer to %s failed: %s', ch.name, e)

@@ -377,7 +377,20 @@ private fun PairContent(
                 isError = entering?.error != null,
                 // Always present, so the line is reserved once: a wrong code then adds a message
                 // instead of a message and a row of height, while the user is watching for a verdict.
-                supportingText = { Text(entering?.error.orEmpty()) },
+                // An empty message keeps the line's height, and a longer one takes its room smoothly.
+                supportingText = {
+                    CrossfadeLabel(
+                        targetState = entering?.error.orEmpty(),
+                        alignment = Alignment.TopStart,
+                        label = "pair-code-error",
+                        // The field asks for this slot's height at its full width before it measures it.
+                        // Filling that width keeps the two the same size, so neither starts the resize over.
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { message ->
+                        // The slot turns back to its neutral colour at once, while the message still fades.
+                        Text(message, color = MaterialTheme.colorScheme.error)
+                    }
+                },
                 inputTransformation = CodeInput,
                 outputTransformation = CodeGrouping,
                 // A digits keyboard: the code is not a secret from the person holding the phone.

@@ -12,6 +12,6 @@ import android.content.Intent
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        context.startForegroundService(Intent(context, SyncService::class.java))
+        ServiceControl(context).start()
     }
 }

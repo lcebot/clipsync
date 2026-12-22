@@ -8,18 +8,15 @@ import org.json.JSONObject
  * device's own clip, a forward, or a relay's offer to its waiters. Written and read here only.
  *
  * @param size      -1 when the sender gave none
- * @param seq       with [from], the seen-set key. A forwarder and a relay pass on the originator's
- *                  pair and never restamp it, because a file that reaches a device by two routes has
- *                  to carry the same pair both times or the second copy looks new and lands on the
- *                  clipboard.
+ * @param seq       with [from], the seen-set key. A forwarder passes on the originator's pair and
+ *                  never restamps it, because a file that reaches a device by two routes has to carry
+ *                  the same pair both times or the second copy looks new and lands on the clipboard.
  * @param ts        the version of the clip the file belongs to, in this device's clock on both sides
- *                  of the wire: [parse] reads a received one into it, so a forward or a relay
- *                  re-normalises the version for the next hop simply by passing it on. Kept apart
- *                  from [seq] because the version has to follow each hop's clock and the seen-set
- *                  key must not change at all. 0 only from a relay that has the file and no longer
- *                  knows which clip it was, which no receiver takes for a new one.
- * @param from      the session of the device the file is offered from, or for a forward and a relay,
- *                  the originator's. It is where a relay fetches the file.
+ *                  of the wire: [parse] reads a received one into it, so a forward re-normalises the
+ *                  version for the next hop simply by passing it on. Kept apart from [seq] because the
+ *                  version has to follow each hop's clock and the seen-set key must not change at all.
+ * @param from      the session of the device the file is offered from, or for a forward, the
+ *                  originator's. It is where a relay fetches the file.
  * @param to        the sessions the sender knows of, which are about to have the clip
  * @param forwarded false when the sender is passing on a clip of its own, true for a file it
  *                  received. The flag caps forwarding at one hop, exactly as the CLIP frame's does:
@@ -27,6 +24,10 @@ import org.json.JSONObject
  *                  moved on, and lands on the clipboard over what the user copied since. A hop count
  *                  would say more; a boolean is what the text path already uses, and two mechanisms
  *                  for one rule is how they drift apart.
+ * @param relayed   a relay's answer to the RELAY_ASK of the device it goes to, and to nobody else. It
+ *                  is not news of a clip, which that device had from the originator, so its [seq], [ts]
+ *                  and [from] say nothing, and without an ask still waiting for it, it is ignored. See
+ *                  [FileExchange.onOffer].
  * @param waived    the originator lifted the size limits for this clip
  * @param place     where in a group of files this one belongs, or null for a single file
  */
@@ -42,6 +43,7 @@ internal data class Offer(
     val forwarded: Boolean,
     val waived: Boolean,
     val place: Place? = null,
+    val relayed: Boolean = false,
 ) {
     /**
      * A file's place in its group: which group, where in it, and the group's total, so the receiver
@@ -75,6 +77,7 @@ internal data class Offer(
             hdr.put("total", place.total)
         }
         if (waived) hdr.put("limit_waived", true)
+        if (relayed) hdr.put("relayed", true)
         return hdr
     }
 
@@ -101,6 +104,7 @@ internal data class Offer(
                 waived = o.optBoolean("limit_waived", false),
                 place = if (group.isEmpty()) null
                 else Place(group, o.optInt("index", -1), o.optInt("count", 0), o.optLong("total", -1)),
+                relayed = o.optBoolean("relayed", false),
             )
         }
 

@@ -9,12 +9,10 @@ import java.util.Locale
 import java.util.Properties
 
 /**
- * Everything is configured at runtime, in files/clipsync.conf, which MainActivity writes. There are
- * no compile-time defaults: a released APK carries no configuration at all, which is also why it
- * cannot carry anybody's key.
+ * Everything is configured at runtime, in files/clipsync.conf, which MainActivity writes. A released
+ * APK carries no configuration, which is also why it cannot carry anybody's key; [Setting] lists what
+ * the file can hold and what applies where it says nothing.
  *
- * Keys: peers, discovery, direct, port, psk, mdns_timeout_ms, threads, max_bytes,
- * max_file_bytes, max_file_bytes_local, files_dir, keep_hours, keep_max_mb.
  * Every value is validated in [from]; the UI runs the same checks live through
  * the `check*` helpers.
  *
@@ -87,28 +85,28 @@ class Config private constructor(p: Properties) {
     internal val keys: Keys.Schedule
 
     init {
-        direct = bool(p.getProperty("direct", "true"))
-        discovery = bool(p.getProperty("discovery", "true"))
-        peers = if (direct) peerList(p.getProperty("peers", "")) else java.util.List.of()
-        ownAddresses = if (direct) peerList(p.getProperty("own_addresses", "")) else java.util.List.of()
+        direct = Setting.DIRECT.of(p)
+        discovery = Setting.DISCOVERY.of(p)
+        peers = if (direct) Setting.PEERS.of(p) else java.util.List.of()
+        ownAddresses = if (direct) Setting.OWN_ADDRESSES.of(p) else java.util.List.of()
         own = java.util.Set.copyOf(ownAddresses)          // peerList already normalised and deduped them
-        port = jtrim(p.getProperty("port")).toInt()
-        pskHex = lower(jtrim(p.getProperty("psk")))
+        port = Setting.PORT.of(p)
+        pskHex = Setting.PSK.of(p)
         // Unreachable through the ordinary path, because from() has already run checkPsk, but this
         // constructor takes a Properties and a future caller could skip that. A null key would not
         // fail here; it would fail later, inside a handshake, as an obscure NPE on a worker thread.
         psk = Crypto.fromHex(pskHex) ?: throw IllegalArgumentException("psk: must be 64 hex characters")
-        rotate = bool(p.getProperty("psk_rotate", "true"))
-        relayOptOut = bool(p.getProperty("relay_opt_out", "false"))
+        rotate = Setting.PSK_ROTATE.of(p)
+        relayOptOut = Setting.RELAY_OPT_OUT.of(p)
         keys = schedule(p)
-        maxBytes = jtrim(p.getProperty("max_bytes")).toInt()
-        maxFileBytes = jtrim(p.getProperty("max_file_bytes")).toLong()
-        maxFileBytesLocal = jtrim(p.getProperty("max_file_bytes_local")).toLong()
-        keepHours = jtrim(p.getProperty("keep_hours")).toInt()
-        keepMaxBytes = jtrim(p.getProperty("keep_max_mb")).toLong() * 1024 * 1024
-        mdnsTimeoutMs = jtrim(p.getProperty("mdns_timeout_ms")).toInt()
-        threads = snapThreads(jtrim(p.getProperty("threads")).toInt())
-        filesDir = jtrim(p.getProperty("files_dir"))
+        maxBytes = Setting.MAX_BYTES.of(p)
+        maxFileBytes = Setting.MAX_FILE_BYTES.of(p)
+        maxFileBytesLocal = Setting.MAX_FILE_BYTES_LOCAL.of(p)
+        keepHours = Setting.KEEP_HOURS.of(p)
+        keepMaxBytes = Setting.KEEP_MAX_MB.of(p).toLong() * 1024 * 1024
+        mdnsTimeoutMs = Setting.MDNS_TIMEOUT_MS.of(p)
+        threads = snapThreads(Setting.THREADS.of(p))
+        filesDir = Setting.FILES_DIR.of(p)
         relativePath = relativePathOf(filesDir)
     }
 
@@ -124,7 +122,6 @@ class Config private constructor(p: Properties) {
     companion object {
         const val FILE = "clipsync.conf"
 
-        const val DEFAULT_FILES_DIR = "/storage/emulated/0/Download/ClipSync"
         val THREAD_STEPS = intArrayOf(1, 2, 4, 8, 16)
         val BROWSE_STEPS_MS = intArrayOf(1000, 2000, 3000, 4000, 6000, 8000, 10000)
 
@@ -164,14 +161,14 @@ class Config private constructor(p: Properties) {
          * nothing.
          */
         private fun schedule(p: Properties): Keys.Schedule {
-            val since = longOr(p, "psk_since", 0)
+            val since = Setting.PSK_SINCE.of(p)
             return Keys.Schedule(
-                lower(jtrim(p.getProperty("psk", ""))),
-                lower(jtrim(p.getProperty("psk_next", ""))),
-                peerList(p.getProperty("psk_old", "")),
+                Setting.PSK.of(p),
+                Setting.PSK_NEXT.of(p),
+                Setting.PSK_OLD.of(p),
                 if (since > 0) since else unknownAge(),
-                longOr(p, "psk_retire", 0),
-                longOr(p, "psk_agreed", 0),
+                Setting.PSK_RETIRE.of(p),
+                Setting.PSK_AGREED.of(p),
             )
         }
 
@@ -195,14 +192,6 @@ class Config private constructor(p: Properties) {
         @Volatile
         private var fileStamp = 0L
 
-        private fun longOr(p: Properties, key: String, dflt: Long): Long {
-            return try {
-                jtrim(p.getProperty(key, "")).toLong()
-            } catch (e: NumberFormatException) {
-                dflt
-            }
-        }
-
         /**
          * Record a key as newly in service: its clock starts now, and any schedule around the old one
          * is cleared.
@@ -214,23 +203,21 @@ class Config private constructor(p: Properties) {
          * twelve hours old is within minutes of being written.
          */
         fun freshKey(v: Properties, pskHex: String) {
-            v.setProperty("psk", pskHex)
-            v.setProperty("psk_since", System.currentTimeMillis().toString())
-            v.setProperty("psk_next", "")
-            v.setProperty("psk_old", "")
-            v.setProperty("psk_retire", "0")
-            v.setProperty("psk_agreed", "0")
+            v.setProperty(Setting.PSK.key, pskHex)
+            v.setProperty(Setting.PSK_SINCE.key, System.currentTimeMillis().toString())
+            for (s in listOf(Setting.PSK_NEXT, Setting.PSK_OLD, Setting.PSK_RETIRE, Setting.PSK_AGREED))
+                v.setProperty(s.key, s.default)
         }
 
         /** The schedule as the fields a configuration file holds, for [saveIf]. */
         internal fun store(s: Keys.Schedule): Properties {
             val v = Properties()
-            v.setProperty("psk", s.psk)
-            v.setProperty("psk_next", s.next)
-            v.setProperty("psk_old", s.old.joinToString(","))
-            v.setProperty("psk_since", s.since.toString())
-            v.setProperty("psk_retire", s.retireAt.toString())
-            v.setProperty("psk_agreed", s.agreedAt.toString())
+            v.setProperty(Setting.PSK.key, s.psk)
+            v.setProperty(Setting.PSK_NEXT.key, s.next)
+            v.setProperty(Setting.PSK_OLD.key, storePeers(s.old))
+            v.setProperty(Setting.PSK_SINCE.key, s.since.toString())
+            v.setProperty(Setting.PSK_RETIRE.key, s.retireAt.toString())
+            v.setProperty(Setting.PSK_AGREED.key, s.agreedAt.toString())
             return v
         }
 
@@ -319,36 +306,7 @@ class Config private constructor(p: Properties) {
         /** The defaults, then the file laid over them. The part [raw] caches. */
         private fun parse(f: File): Properties {
             val p = Properties()
-            p.setProperty("peers", "")
-            p.setProperty("own_addresses", "")     // most devices have no name of their own
-            p.setProperty("direct", "false")      // nothing to dial until the user adds an address
-            p.setProperty("discovery", "true")    // works with no configuration at all
-            p.setProperty("port", "47521")
-            p.setProperty("psk", "")
-            // Key rotation. On by default, so a key that leaks stops working within days without
-            // anyone having to remember to change it. Every Apply writes the switch, so a device
-            // whose settings were saved before keeps whatever it saved.
-            p.setProperty("psk_rotate", "true")
-            p.setProperty("relay_opt_out", "false")
-            // When the current key became active. Absent means "unknown", and unknown is read as NOW
-            // rather than as the epoch, which is the conservative direction, because the alternative is
-            // a first launch that finds a key 55 years old and rotates it before the user has finished
-            // setting up the second device.
-            p.setProperty("psk_since", "0")
-            p.setProperty("psk_next", "")
-            p.setProperty("psk_retire", "0")
-            p.setProperty("psk_agreed", "0")
-            // Superseded keys, newest first, still accepted. A comma list like `peers`, for the same
-            // reason: Properties holds strings, and this is the shape the file already uses for one.
-            p.setProperty("psk_old", "")
-            p.setProperty("mdns_timeout_ms", "4000")
-            p.setProperty("threads", "8")
-            p.setProperty("max_bytes", "1048576")
-            p.setProperty("max_file_bytes", "10485760")
-            p.setProperty("max_file_bytes_local", "104857600")
-            p.setProperty("files_dir", DEFAULT_FILES_DIR)
-            p.setProperty("keep_hours", "2")
-            p.setProperty("keep_max_mb", "256")
+            for (s in Setting.ALL) p.setProperty(s.key, s.default)
             if (f.exists()) {
                 try {
                     FileInputStream(f).use { inp -> p.load(inp) }
@@ -368,54 +326,45 @@ class Config private constructor(p: Properties) {
         }
 
         fun from(p: Properties): Config {
-            val direct = bool(p.getProperty("direct", "true"))
-            val discovery = bool(p.getProperty("discovery", "true"))
+            val direct = Setting.DIRECT.of(p)
             // discovery and direct are independent switches, so this is the one state they can jointly
             // reach that leaves no way to find any peer at all, and it is checked for exactly that reason
-            if (!direct && !discovery)
-                throw ConfigRefused("discovery", ConfigProblem.NoPath)
+            if (!direct && !Setting.DISCOVERY.of(p))
+                throw ConfigRefused(Setting.DISCOVERY.key, ConfigProblem.NoPath)
             // Kept in the file while direct connections are off, like the peer list, but neither is
             // read or checked then.
-            if (direct) fail("own_addresses", checkAddresses(p.getProperty("own_addresses", ""), true, java.util.Set.of()))
+            if (direct) check(Setting.OWN_ADDRESSES, p) { checkAddresses(it, true, java.util.Set.of()) }
             // Checked against the own list, so this device's own name pasted into the peer list is
             // refused here rather than dialled, connected, handshaken and discarded. The session comparison
             // in HELLO stays the authority: a second name for the same host looks like any other name.
-            if (direct) fail(
-                "peers",
-                checkAddresses(
-                    p.getProperty("peers", ""), false,
-                    java.util.Set.copyOf(peerList(p.getProperty("own_addresses", ""))),
-                ),
-            )
-            fail("port", checkPort(p.getProperty("port", "")))
-            fail("psk", checkPsk(p.getProperty("psk", "")))
+            if (direct) check(Setting.PEERS, p) {
+                checkAddresses(it, false, java.util.Set.copyOf(Setting.OWN_ADDRESSES.of(p)))
+            }
+            check(Setting.PORT, p) { checkPort(it) }
+            check(Setting.PSK, p) { checkPsk(it) }
             // The successor and the ring are checked here for the same reason `psk` is: all three are
             // parsed on every inbound connection, and an authenticated peer can write to psk_next and
             // psk_old through T_KEYS. Connection skips a ring entry that fails to parse rather than
             // failing the whole accept, but this is still the point where a bad value can be refused
             // outright and the user actually told about it, instead of it being silently written and
             // only skipped later.
-            fail("psk_next", checkPskOrEmpty(p.getProperty("psk_next", "")))
-            for (k in peerList(p.getProperty("psk_old", ""))) fail("psk_old", checkPsk(k))
-            fail("mdns_timeout_ms", checkRange(p.getProperty("mdns_timeout_ms", ""), 500, 60000, "ms"))
-            fail("threads", checkRange(p.getProperty("threads", ""), 1, 32, ""))
-            fail("max_bytes", checkRange(p.getProperty("max_bytes", ""), 1024, 65536L * 1024, "bytes"))
-            fail(
-                "max_file_bytes",
-                checkRange(p.getProperty("max_file_bytes", ""), 1024L * 1024, 4096L * 1024 * 1024, "bytes"),
-            )
-            fail(
-                "max_file_bytes_local",
-                checkRange(p.getProperty("max_file_bytes_local", ""), 1024L * 1024, 4096L * 1024 * 1024, "bytes"),
-            )
-            fail("files_dir", checkPath(p.getProperty("files_dir", "")))
-            fail("keep_hours", checkRange(p.getProperty("keep_hours", ""), 0, 8760, "h"))
-            fail("keep_max_mb", checkRange(p.getProperty("keep_max_mb", ""), 0, 1024L * 1024, "MB"))
+            check(Setting.PSK_NEXT, p) { checkPskOrEmpty(it) }
+            check(Setting.PSK_OLD, p) { ring -> peerList(ring).firstNotNullOfOrNull { checkPsk(it) } }
+            check(Setting.MDNS_TIMEOUT_MS, p) { checkRange(it, 500, 60000, "ms") }
+            check(Setting.THREADS, p) { checkRange(it, 1, 32, "") }
+            check(Setting.MAX_BYTES, p) { checkRange(it, 1024, 65536L * 1024, "bytes") }
+            check(Setting.MAX_FILE_BYTES, p) { checkRange(it, 1024L * 1024, 4096L * 1024 * 1024, "bytes") }
+            check(Setting.MAX_FILE_BYTES_LOCAL, p) { checkRange(it, 1024L * 1024, 4096L * 1024 * 1024, "bytes") }
+            check(Setting.FILES_DIR, p) { checkPath(it) }
+            check(Setting.KEEP_HOURS, p) { checkRange(it, 0, 8760, "h") }
+            check(Setting.KEEP_MAX_MB, p) { checkRange(it, 0, 1024L * 1024, "MB") }
             return Config(p)
         }
 
-        private fun fail(key: String, problem: ConfigProblem?) {
-            if (problem != null) throw ConfigRefused(key, problem)
+        /** Refuse the configuration if `rule` finds something wrong with the stored text of `s`. */
+        private fun check(s: Setting<*>, p: Properties, rule: (String) -> ConfigProblem?) {
+            val problem = rule(s.text(p))
+            if (problem != null) throw ConfigRefused(s.key, problem)
         }
 
         /** Validates, then writes files/clipsync.conf. Returns the parsed config. See [saveIf]. */
@@ -606,10 +555,6 @@ class Config private constructor(p: Properties) {
             val top = if (s.contains("/")) s.substring(0, s.indexOf('/')) else s
             if (top != "Download" && top != "Documents") return s to ConfigProblem.NotDownloadOrDocuments
             return s to null
-        }
-
-        private fun bool(s: String): Boolean {
-            return listOf("true", "1", "yes", "on").contains(lower(jtrim(s)))
         }
     }
 }

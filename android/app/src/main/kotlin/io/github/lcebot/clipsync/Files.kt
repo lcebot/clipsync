@@ -251,6 +251,23 @@ object Files {
         return null
     }
 
+    /**
+     * What tells, without reading it, whether a file in the received files folder has been changed: its
+     * size, and the number MediaStore gives every change to it. Null when it cannot be asked.
+     */
+    fun mark(ctx: Context, uri: Uri): String? {
+        return try {
+            ctx.contentResolver.query(
+                uri, arrayOf(MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.GENERATION_MODIFIED), null, null, null,
+            ).use { c ->
+                if (c == null || !c.moveToFirst() || c.isNull(0) || c.isNull(1)) null
+                else c.getLong(0).toString() + ":" + c.getLong(1)
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     @Throws(IOException::class)
     fun open(ctx: Context, uri: Uri): InputStream {
         if (ContentResolver.SCHEME_FILE == uri.scheme) {

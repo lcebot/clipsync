@@ -2,6 +2,7 @@ package io.github.lcebot.clipsync
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 
 import org.json.JSONObject
 import java.io.IOException
@@ -111,8 +112,8 @@ internal class FileExchange internal constructor(
 
         override fun currentShas(): Set<String> = clip.currentShas()
 
-        // Done from our side, so it no longer holds the screen-off burst open, but still servable
-        // should the peer ask again for a lost stream.
+        // Done from our side, so it is unfinished no more, but still servable should the peer ask again
+        // for a lost stream.
         override fun delivered(ref: Files.Ref, c: Connection) {
             retire(ref)
             CopyProgress.settled(c.peerSession, ref.sha256)
@@ -151,14 +152,6 @@ internal class FileExchange internal constructor(
             while (offered.size > OFFER_MEMORY) offered.remove(offered.keys.iterator().next())
         }
     }
-
-    override fun inboundOffer(sha: String): Offer? {
-        fetches[sha]?.let { return it.offer }
-        // A file of a group that is in already, while the rest of the group is still arriving.
-        synchronized(groups) { return groupOfLocked(sha)?.members?.values?.firstOrNull { it.sha == sha } }
-    }
-
-    override fun heldVersion(sha: String): Long? = clip.holding(sha)?.ts
 
     override fun cached(sha: String): Boolean {
         return cache.get(sha) != null
@@ -218,6 +211,7 @@ internal class FileExchange internal constructor(
             c.sendJson(Connection.T_OFFER, Offer(f.sha256, f.name, f.mime, f.size, seq, ts, from, to, forwarded,
                     content.limitWaived, place).toJson())
         }
+        steppedAt = SystemClock.elapsedRealtime()
         Logger.i("offered " + content + " to " + c.peerLabel + (if (forwarded) " (forwarded)" else ""))
     }
 
@@ -230,7 +224,7 @@ internal class FileExchange internal constructor(
     internal fun onOffer(l: Link, msg: JSONObject) {
         // The file's version arrives in the sender's clock and is read into this device's here,
         // once, through the link that delivered it, as a CLIP's ts is. Every later reader of this
-        // offer (applying the file, forwarding it, relaying it) then sees this device's clock.
+        // offer (applying the file, forwarding it) then sees this device's clock.
         val sent = Offer.parse(msg, l)
         val place = sent.place
         if (place != null) {
@@ -239,18 +233,22 @@ internal class FileExchange internal constructor(
         }
         val c = l.connection()
         val sha = sent.sha
-        // A file's place in the seen-set, keyed by the sender's seq the way a clip is keyed by its
-        // ts. An OFFER that has already been dealt with is dropped outright: not answered, not
-        // written to the clipboard, not passed on, which is what stops a device coming back from a
-        // week offline and re-offering last week's file into a network that has moved on.
-        //
-        // The relay we asked is the exception: its OFFER carries the originator's seq and from, so it
-        // has the very key the originator's OFFER put there, and is the answer we are waiting for. It
-        // is recorded all the same: a relay offers the file a second time when it has all of it, which
-        // can be after this device has and has stopped waiting.
-        val repeat = clip.seen(sent.seq, sent.from, sha)
-        val original = relay.originalOf(l, sent)
-        if (original == null && repeat) {
+        val original = if (sent.relayed) relay.originalOf(l, sent) else null
+        if (sent.relayed) {
+            // A relay's OFFER answers this device's RELAY_ASK and is never a clip of its own, so one that
+            // comes when nobody waits for it, because the file came another way or the walk moved on, is
+            // at most told that the file is here. A relay offers a file twice, as it starts arriving
+            // there and once it is complete, so the second one often finds the wait over.
+            if (original == null) {
+                if (cached(sha)) have(c, sha)
+                Logger.i("offer: " + sent.name + " from a relay this device is not waiting for, ignored")
+                return
+            }
+        } else if (clip.seen(sent.seq, sent.from, sha)) {
+            // A file's place in the seen-set, keyed by the sender's seq the way a clip is keyed by its
+            // ts. An OFFER that has already been dealt with is dropped outright: not answered, not
+            // written to the clipboard, not passed on, which is what stops a device coming back from a
+            // week offline and re-offering last week's file into a network that has moved on.
             Logger.i("offer: " + sent.name + " already seen, ignored")
             return
         }
@@ -337,6 +335,7 @@ internal class FileExchange internal constructor(
         receipt(f)
         // Offer it to any waiters that asked us to relay it.
         relay.offerToWaiters(f.sha)
+        steppedAt = SystemClock.elapsedRealtime()
     }
 
     /** A file has been filed: it completes a group, or it is a clip of its own. */
@@ -447,10 +446,6 @@ internal class FileExchange internal constructor(
             c.sendJson(Connection.T_SKIP, Frames.shaMsg(sha).put("reason", "malformed group offer"))
             return
         }
-        // Noted for the relay's sake alone, which offers a member again once it has all of it. When
-        // this device has the member by then and waits no longer, that OFFER would pass for a clip of
-        // its own. The answer does not matter here, where a group is offered again to resume it.
-        val _ = clip.seen(o.seq, o.from, sha)
         // Already on our clipboard: nothing to fetch, and the clipboard must not be written again.
         if (clip.agrees(id, o.ts, o.from)) {
             have(c, sha)
@@ -619,8 +614,8 @@ internal class FileExchange internal constructor(
     }
 
     /**
-     * A file no peer is waiting on any more from this offer: out of `offered`, which holds the
-     * screen-off burst open, and into `sent`, which keeps it servable for a late re-WANT.
+     * A file no peer is waiting on any more from this offer: out of `offered`, which counts as
+     * [unfinished], and into `sent`, which keeps it servable for a late re-WANT.
      */
     private fun retire(ref: Files.Ref) {
         synchronized(offered) {
@@ -666,10 +661,7 @@ internal class FileExchange internal constructor(
      */
     override fun refFor(sha: String): Files.Ref? {
         ownFile(sha)?.let { return it }
-        val cached = cache.get(sha) ?: return null
-        // Read again before it is served, because the user may have changed the file in the folder.
-        // No limit here: the cache holds only what this device accepted, waived limits included.
-        return cached.takeIf { Files.stat(ctx, it.uri, Long.MAX_VALUE)?.sha256 == sha }
+        return cache.intact(sha)
     }
 
     // ---- inbound data connections: the peer opened the link, so the peer drives the transfer ----
@@ -730,7 +722,12 @@ internal class FileExchange internal constructor(
         /** This end accepted the connection, so the peer is entitled to ask us for chunks. */
         override fun pull(c: Connection, msg: JSONObject) {
             wasPull = true
-            servePull(c, sha, msg)
+            serving.incrementAndGet()
+            try {
+                servePull(c, sha, msg)
+            } finally {
+                serving.decrementAndGet()
+            }
         }
 
         /**
@@ -928,19 +925,39 @@ internal class FileExchange internal constructor(
         synchronized(groups) { groups.clear() }
     }
 
+    /** Data connections a peer opened to pull a file from this device, and has not got all of yet. */
+    private val serving = java.util.concurrent.atomic.AtomicInteger()
+
     /**
-     * Is a transfer or an open offer still outstanding anywhere?
-     *
-     * This is what holds the screen-off disconnect open. A file a peer streams at us over connections
-     * it opened counts too, although no [Transfer] of ours is tracking it, and so does one it has yet
-     * to begin with; without that the burst would close the control link under a download in progress.
-     * A relay this device accepted counts as well: the job is not ours, but dropping it mid-flight
-     * strands the peer that asked.
+     * When this device last offered a file or filed one, on [SystemClock.elapsedRealtime]. Either is
+     * followed by a next step, an answer or the next file of a group, and hashing a large file can take
+     * long enough that nothing has moved for a while by then.
      */
-    internal fun transferBusy(): Boolean {
-        if (fetches.busy() || pushes.busy() || relay.busy()) return true
+    @Volatile
+    private var steppedAt = 0L
+
+    /**
+     * Has a file still to come or to go, in whatever way: a transfer in either direction, a stream a
+     * peer pulls from here, an offer nobody has answered, or a relay this device is or waits for?
+     *
+     * This is what keeps the links of a device whose screen is off, for as long as something moves; see
+     * [movedAt]. It says yes for longer than there is anything to wait for, because an offer whose peer
+     * has left is never answered, so by itself it is no reason to stay awake.
+     */
+    internal fun unfinished(): Boolean {
+        if (fetches.busy() || pushes.busy() || relay.busy() || serving.get() > 0) return true
         synchronized(offered) { return !offered.isEmpty() }
     }
+
+    /**
+     * Is a file asked for that others have to get ready first? A relay may have to fetch all of it before
+     * it passes on any, and a peer sends what it was asked for one file after another, so silence is
+     * normal here for longer than it is in a transfer under way.
+     */
+    internal fun awaited(): Boolean = relay.waiting() || fetches.awaited()
+
+    /** When anything last moved, or a file was last offered or filed, on [SystemClock.elapsedRealtime]. */
+    internal fun movedAt(): Long = Math.max(Connection.movedAt, steppedAt)
 
     /**
      * A link is going: stop whatever *it* was carrying, and put the clip it never got an answer about

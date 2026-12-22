@@ -128,11 +128,6 @@ internal class ClipboardBridge internal constructor(
         }
     }
 
-    /** The current clip when it is this content or has a file of this hash in it. */
-    internal fun holding(sha: String): Clip? {
-        return current?.takeIf { c -> c.sha == sha || c.content.files.any { it.sha256 == sha } }
-    }
-
     /**
      * The last 64 `ts:from:sha256` triples seen, for duplicate suppression in any topology.
      *
@@ -477,7 +472,7 @@ internal class ClipboardBridge internal constructor(
     /**
      * What happens to a clip a peer gave this device, whichever kind it is and however its bytes got
      * here: a text as it arrives, a file or a group once all of it is here, which it may have been
-     * all along. The caller has dropped exact duplicates by the seen-set.
+     * all along. A text or a file offered by itself that was seen before does not get here.
      *
      * Only a newer clip counts. One with the content already held is an [agrees], and any other
      * becomes the current clip and goes onto the clipboard. The clip waiting to go out is older than

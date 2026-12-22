@@ -4,6 +4,7 @@ package io.github.lcebot.clipsync
 
 import android.content.Context
 import android.net.Network
+import android.os.SystemClock
 
 /**
  * How this device finds its peers and how they find it: the listening socket and its mDNS
@@ -15,9 +16,10 @@ import android.net.Network
  *
  * **Locking.** The dialers sleep on the device's [lock], the gate the device notifies whenever
  * there is work. Everything else here has a monitor of its own, and none of them is held while
- * another is taken: each dialer's retry monitor carries its back-off, [browseLock] the browse
- * interval, [listenLock] keeps the listening socket and its advertisement belonging to one start,
- * and the dialer map guards itself.
+ * another is taken: each dialer's retry monitor carries its back-off, and the dialer's own whether
+ * it still takes a link; [browseLock] guards the browse interval, [era] and what a browse found;
+ * [listenLock] keeps the listening socket and its advertisement belonging to one start; and the
+ * dialer map guards itself and [selfTargets].
  */
 internal class Discovery(
     private val ctx: Context,
@@ -51,7 +53,7 @@ internal class Discovery(
         private const val LISTEN_RETRIES = 40
         private const val LISTEN_RETRY_MS = 250L
         /**
-         * How long a dialer waits after a screen-off delivery burst before trying again.
+         * How long a dialer waits, with the screen off, after a link it opened to deliver a clip.
          *
          * Not the ordinary minimum: a burst ends in success, so the doubling ladder does not apply,
          * but the gate that should close afterwards only closes once every live peer has the clip. When
@@ -240,6 +242,15 @@ internal class Discovery(
         for (d in snapshotDialers()) d.linkReleased(session)
     }
 
+    /**
+     * Targets a handshake has proved to be this device, normalised. Guarded by [dialers], because
+     * such a target has no dialer: the two change together.
+     *
+     * Held in memory rather than written to the configuration: it is a *discovery*, not a setting, and
+     * an address that leads here today may be another device's on the next network. [forget] clears it.
+     */
+    private val selfTargets: MutableSet<String> = java.util.HashSet()
+
     /** Stop every dialer and forget them all, for shutdown. */
     fun cancelDialers() {
         for (d in snapshotDialers()) d.cancel()
@@ -249,8 +260,9 @@ internal class Discovery(
     /**
      * Start a dialer for every target the configuration names, and stop the ones it no longer does.
      *
-     * Called at start-up, on every reload, and after every browse. Dialers for targets that survive
-     * are left running: a configuration change that adds a peer should not disconnect the others.
+     * Called at start-up, on every reload, and after every browse, or in its place where discovery is
+     * off, which covers a network change. Dialers for targets that survive are left running: a
+     * configuration change that adds a peer should not disconnect the others.
      */
     fun syncDialers() {
         val cfg = device.config()
@@ -266,7 +278,7 @@ internal class Discovery(
                 if (!want.contains(e.key)) { cancel.add(e.value); it.remove() }
             }
             for (t in want) {
-                if (dialers.containsKey(t)) continue
+                if (dialers.containsKey(t) || selfTargets.contains(Config.normalisePeer(t))) continue
                 val d = Dialer(t)
                 dialers[t] = d
                 val th = Thread(d, "clipsync-dial-" + (if (isMdns(t)) instanceOf(t) else t))
@@ -291,6 +303,7 @@ internal class Discovery(
     ) : Runnable {
         @Volatile
         var live: Link? = null
+            private set
         @Volatile
         private var stop = false
         @Volatile
@@ -337,7 +350,7 @@ internal class Discovery(
             lastWhy = Status.Why.WAITING
         }
         /**
-         * The back-off's own monitor, and the reason this class has two.
+         * The back-off's own monitor.
          *
          * Separate from `lock`, which is what the device's `wake()` notifies on every clipboard
          * copy: the two waits ask different questions, and sharing a monitor would answer one with
@@ -348,10 +361,28 @@ internal class Discovery(
         private val retry = Any()
 
         fun cancel() {
-            stop = true
+            val l = synchronized(this) {
+                stop = true
+                live
+            }
             synchronized(retry) { (retry as Object).notifyAll() }
-            val l = live
             l?.close()
+        }
+
+        /**
+         * Take `l`, whose opening began in `began`, as this target's link, unless it is out of date by
+         * now: the target was cancelled, or the network or the configuration changed, while it was
+         * being opened. Whoever closes the links on such a change closes the ones in [live], and until
+         * here this one was not among them. It is put there before the look at [era], so that a change
+         * in between is either seen here or finds the link.
+         */
+        private fun take(l: Link, began: Int): Boolean {
+            synchronized(this) {
+                live = l
+                if (!stop && began == era) return true
+                live = null
+                return false
+            }
         }
 
         fun resetBackoff() {
@@ -423,13 +454,17 @@ internal class Discovery(
 
                 var burst = false
                 var l: Link? = null
+                val began = era
                 try {
                     val opened = open()
                     l = opened
-                    live = opened
                     lastPeerSession = opened.peerSession()
-                    val winner = peers.register(opened)
-                    if (winner == null) {
+                    val current = take(opened, began)
+                    val winner = if (current) peers.register(opened) else null
+                    if (!current) {
+                        Logger.i("$target: closed, the network or the settings changed while it was connecting")
+                        backoff = BACKOFF_MIN_MS
+                    } else if (winner == null) {
                         backoff = BACKOFF_MIN_MS
                         connected()
                         burst = opened.run()
@@ -446,26 +481,29 @@ internal class Discovery(
                         Logger.i(target + ": deferring to " + winner.target + " while that link is open")
                     }
                 } catch (e: Connection.SelfConnection) {
-                    // One rule for both kinds of target. A listed address that is this device
-                    // stays wrong until the user edits it; and an advertisement that is this device
-                    // is *our own*, which no amount of retrying will change either, because the device
-                    // advertises on the same LAN it browses, so it finds itself every time. Marking
-                    // the target as self is what stops the discovery loop recreating this dialer.
+                    // One rule for both kinds of target. A listed address that is this device stays so
+                    // on this network; and an advertisement that is this device is *our own*, which no
+                    // amount of retrying will change either, because the device advertises on the same
+                    // LAN it browses, so it finds itself every time. Marking the target as self is what
+                    // stops the discovery loop recreating this dialer, and leaving the map is what lets
+                    // a new one start once forget() has cleared the mark. Without a dialer the sheet
+                    // has no row for the target, and it needs none: there is nothing here to fix.
                     Logger.i(e.message.toString())
-                    Connection.rememberSelf(target)
-                    // Not a fault either: a device that advertises on the LAN it browses finds itself
-                    // every time, and there is nothing here for the user to fix, so the sheet leaves
-                    // the row out.
-                    note(ctx.getString(R.string.peer_is_self), Status.Why.SELF)
-                    Logger.i("not retrying $target until the configuration changes")
-                    host.refreshStatus()                // ... and the sheet has to say so
+                    val current = synchronized(dialers) {
+                        if (dialers[target] === this) dialers.remove(target)
+                        // One reached before the network or the configuration changed says nothing about
+                        // what the address is now.
+                        (began == era).also { if (it) selfTargets.add(Config.normalisePeer(target)) }
+                    }
+                    if (current) Logger.i("not retrying $target until the network or the configuration changes")
+                    else syncDialers()
                     return
                 } catch (e: Exception) {
                     if (l != null && !l.isOpen()) {
-                        // We closed it: the screen went off, the network changed, the configuration
-                        // was reloaded, or the heartbeat found it dead. The read failing afterwards
+                        // We closed it: the network changed, the configuration was reloaded, or the
+                        // heartbeat found it dead. The read failing afterwards
                         // is the consequence, not the cause, and calling it a fault would put a red
-                        // "Socket closed" against every target every time the phone is locked.
+                        // "Socket closed" against every target every time the phone changes network.
                         // Only the catch can tell these apart, because by the time the finally runs
                         // the link has been closed either way.
                         note(ctx.getString(R.string.peer_disconnected), Status.Why.WAITING)
@@ -523,8 +561,9 @@ internal class Discovery(
                     // Closed on purpose, reason unknown or no longer relevant. Redialling straight
                     // away would rebuild exactly the link that was just discarded.
                     backoff = backoffMax()
-                } else if (burst) {
-                    // A burst ending is success, so no back-off ladder, but not *no delay*, and not
+                } else if (burst && !device.isScreenOn()) {
+                    // With the screen on again there is every reason to be back at once. Off, a burst
+                    // ending is success, so no back-off ladder, but not *no delay*, and not
                     // a 1 s floor either. The gate normally closes right after, because
                     // the clip has been released; it does not when another live peer has yet to take
                     // the same clip, or when a send failed before it could be marked delivered. Then
@@ -584,8 +623,17 @@ internal class Discovery(
     /** Why nothing has been found, for the sheet; null once discovery has a peer of its own. */
     @Volatile
     private var discoveryState: String? = null
+    /**
+     * Counts the networks and configurations there have been. What was begun in an earlier one, a
+     * browse or a link being opened, is about somewhere else by the time it ends, and is dropped.
+     */
+    @Volatile
+    internal var era = 0
+        private set
     /** Its own monitor, for the same reason the back-off has one: a clipboard copy is not news here. */
     private val browseLock = Any()
+    /** Counts the calls of [rebrowse], so that one made while a browse runs is not lost on it. */
+    private var browseAsked = 0
     private var browser: Thread? = null
 
     fun state(): String? {
@@ -593,12 +641,17 @@ internal class Discovery(
     }
 
     /**
-     * Forget every advertisement seen so far: the LAN they were on is not the one this device is on
-     * now, or the settings that found them have changed. The browse repopulates it, and a stale
-     * instance is worse than none.
+     * Forget everything learned about targets so far: every advertisement seen, and which of the
+     * targets are this device. The LAN they were on is not the one this device is on now, or the
+     * settings that found them have changed. The browse repopulates it, and a stale instance is worse
+     * than none.
      */
     fun forget() {
-        discovered.clear()
+        synchronized(browseLock) {
+            era++
+            discovered.clear()
+        }
+        synchronized(dialers) { selfTargets.clear() }
     }
 
     fun startBrowsing() {
@@ -614,33 +667,49 @@ internal class Discovery(
 
     private fun browseLoop() {
         while (device.isRunning()) {
+            val asked = synchronized(browseLock) { browseAsked }
             if (device.config().discovery && device.hasNetwork() && (device.isScreenOn() || host.worthWaking())) browse()
-            else discoveryState = null
+            else {
+                discoveryState = null
+                // A listed address that was this device on the last network may be another on this one.
+                if (!device.config().discovery) syncDialers()
+            }
+            val until = SystemClock.elapsedRealtime() + REBROWSE_MS
             synchronized(browseLock) {
-                try { (browseLock as Object).wait(REBROWSE_MS) } catch (e: InterruptedException) { return }
+                // Not entered at all when a browse was asked for while the last one ran: that one looked
+                // at the network as it was before.
+                while (browseAsked == asked) {
+                    val left = until - SystemClock.elapsedRealtime()
+                    if (left <= 0) break
+                    try { (browseLock as Object).wait(left) } catch (e: InterruptedException) { return }
+                }
             }
         }
     }
 
     /** A network arrived, the screen came on, or the configuration changed: look again now. */
     fun rebrowse() {
-        synchronized(browseLock) { (browseLock as Object).notifyAll() }
+        synchronized(browseLock) {
+            browseAsked++
+            (browseLock as Object).notifyAll()
+        }
     }
 
     private fun browse() {
+        val began = era
         val net = host.activeNetwork()
         val found = Mdns.discover(ctx, net, device.config().mdnsTimeoutMs.toLong())
-        for (i in found) {
-            // Our own advertisement is on the same LAN we are browsing, so we find ourselves every
-            // time. The handshake is what proves it: the peer's HELLO comes back with our own
-            // session; and this remembers the verdict so that the next browse does not rebuild a dialer
-            // we already know leads back here.
-            if (Connection.isKnownSelf(MDNS + i.name)) continue
-            discovered[i.name] = i
+        synchronized(browseLock) {
+            if (began != era) return        // see [era]; the loop browses again at once
+            // Our own advertisement is on the same LAN we are browsing, so we find ourselves every time.
+            // The handshake is what proves it, and syncDialers() leaves out what it proved.
+            for (i in found) discovered[i.name] = i
+            val now = System.currentTimeMillis()
+            discovered.values.removeIf { i -> now - i.foundAt > MDNS_FORGET_MS }
         }
-        val now = System.currentTimeMillis()
-        discovered.values.removeIf { i -> now - i.foundAt > MDNS_FORGET_MS }
-        discoveryState = if (discovered.isEmpty()) ctx.getString(R.string.discovery_none) else null
+        // This device's own advertisement is no peer found.
+        val none = synchronized(dialers) { discovered.keys.all { Config.normalisePeer(MDNS + it) in selfTargets } }
+        discoveryState = if (none) ctx.getString(R.string.discovery_none) else null
         syncDialers()
         host.refreshStatus()    // the sheet's list of targets just changed; do not wait for a heartbeat
     }

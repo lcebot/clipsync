@@ -32,6 +32,8 @@ internal object CopyProgress {
 
     /**
      * @param sha     the clip's hash, so the sheet knows the progress is about its own copy
+     * @param total   the bytes each device needs. Files with the same content travel once, so they
+     *                count once here, and this can be less than the sizes of all files together
      * @param done    the average over the devices of what each has received, so it runs from 0 to
      *                [total] once, not once per device
      * @param current the file moving right now
@@ -53,6 +55,7 @@ internal object CopyProgress {
     private class Watch(
         val sha: String,
         val members: Map<String, Pair<String, Long>>,   // member sha: (name, size)
+        val files: Int,
         val total: Long,
         val peers: MutableSet<String>,
     ) {
@@ -68,16 +71,19 @@ internal object CopyProgress {
      */
     @Synchronized
     fun deliver(sha: String, members: List<Files.Ref>, peers: Set<String>) {
-        val total = members.sumOf { it.size }
+        val total = bytesOf(members)
         if (peers.isEmpty() || total == 0L) {
             // Empty files move no bytes to count, so they are as good as there.
             watch = null
             flow.value = State(sha, Outcome.DONE, members.size, total, total, null, peers.size)
             return
         }
-        watch = Watch(sha, members.associate { it.sha256 to Pair(it.name, it.size) }, total, HashSet(peers))
+        watch = Watch(sha, members.associate { it.sha256 to Pair(it.name, it.size) }, members.size, total, HashSet(peers))
         flow.value = State(sha, Outcome.RUNNING, members.size, total, 0, members[0].name, peers.size)
     }
+
+    /** What a device needs to receive for these files: each content once. */
+    private fun bytesOf(files: List<Files.Ref>): Long = files.distinctBy { it.sha256 }.sumOf { it.size }
 
     /** `n` more bytes of member `sha` went to `peer`. */
     fun sent(peer: String?, sha: String, n: Long) {
@@ -140,7 +146,7 @@ internal object CopyProgress {
     @Synchronized
     fun overtaken(content: Content) {
         if (watch != null) return
-        flow.value = State(content.sha, Outcome.REPLACED, content.files.size, content.files.sumOf { it.size }, 0, null, 0)
+        flow.value = State(content.sha, Outcome.REPLACED, content.files.size, bytesOf(content.files), 0, null, 0)
     }
 
     @Synchronized
@@ -153,7 +159,7 @@ internal object CopyProgress {
         val sum = w.got.filterKeys { it.substringBefore(':') in w.peers }.values.sum()
         val complete = sum >= w.total * w.peers.size
         flow.value = State(
-            w.sha, if (complete) Outcome.DONE else Outcome.RUNNING, w.members.size, w.total, Math.min(sum / w.peers.size, w.total),
+            w.sha, if (complete) Outcome.DONE else Outcome.RUNNING, w.files, w.total, Math.min(sum / w.peers.size, w.total),
             current ?: flow.value?.current, w.peers.size,
         )
         if (complete) watch = null

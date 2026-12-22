@@ -11,7 +11,8 @@ import io.github.lcebot.clipsync.PairJoiner
 import io.github.lcebot.clipsync.PairProvider
 import io.github.lcebot.clipsync.Pairing
 import io.github.lcebot.clipsync.R
-import io.github.lcebot.clipsync.SyncService
+import io.github.lcebot.clipsync.ServiceControl
+import io.github.lcebot.clipsync.Setting
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -144,12 +145,12 @@ class PairController(
      */
     private fun offerStored() {
         val p = Config.raw(app)
-        val psk = p.getProperty("psk", "")
+        val psk = Setting.PSK.text(p)
         if (Config.checkPsk(psk) != null) {
             finish(offering = true, message = app.getString(R.string.pair_no_key))
             return
         }
-        openWindow(psk, p.getProperty("port", "").trim().toIntOrNull() ?: 0)
+        openWindow(psk, Setting.PORT.of(p))
     }
 
     /**
@@ -162,7 +163,7 @@ class PairController(
             try {
                 val v = Properties()
                 Config.freshKey(v, Crypto.randomPskHex())
-                v.setProperty("discovery", "true")
+                v.setProperty(Setting.DISCOVERY.key, "true")
                 Config.save(app, v)
             } catch (e: Exception) {
                 Logger.w("pairing: cannot generate a key: $e")
@@ -170,7 +171,7 @@ class PairController(
                 return@launchIo
             }
             events.keyChanged()
-            SyncService.startOrReload(app)
+            ServiceControl(app).startOrReload()
             if (!isClosed()) offerStored()
         }
     }
@@ -284,7 +285,7 @@ class PairController(
                 // even if the sheet has gone: otherwise the next Apply would save the old key back
                 // over the one just paired.
                 events.keyChanged()
-                SyncService.startOrReload(app)
+                ServiceControl(app).startOrReload()
                 finish(offering = false, message = app.getString(R.string.pair_join_done, r.name))
             } catch (e: Exception) {
                 Logger.i("pairing: $e")

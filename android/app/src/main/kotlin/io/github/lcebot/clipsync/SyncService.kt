@@ -46,7 +46,7 @@ import java.util.concurrent.Executors
  * one [heartbeat]), one network, one screen; the end of a link, which most of the parts have a
  * stake in; and the control-frame switch, which is the only place that knows every frame type.
  *
- * **The lock.** There is exactly one, [lock], held here and handed to [ClipboardBridge] and
+ * **The lock.** The parts share exactly one, [lock], held here and handed to [ClipboardBridge] and
  * [Discovery] at construction, because the two halves of what it guards are one invariant: a
  * dialer sleeps on this monitor until there is work, and "is there work" is a question about the
  * clipboard's pending slot. [FileExchange] and [RelayCoordinator] do not take it at all, because
@@ -82,27 +82,6 @@ class SyncService : Service() {
         const val ACTION_RELOAD = "io.github.lcebot.clipsync.RELOAD"
 
         /**
-         * Get the service running on whatever the configuration now says.
-         *
-         * Two branches, and which one applies is not the caller's business: a running service takes a
-         * reload in place (no restart, no process churn, no reconnect storm), and one that was never
-         * started has to be started. Here rather than in an Activity because pairing reaches it from
-         * two screens, and a second copy would be a second thing to keep in step.
-         *
-         * @return true if this was a cold start, which is the only case with anything to wait for
-         */
-        @JvmStatic
-        fun startOrReload(ctx: Context): Boolean {
-            val svc = Intent(ctx, SyncService::class.java)
-            if (Status.read(ctx).alive()) {
-                ctx.startService(svc.setAction(ACTION_RELOAD))
-                return false
-            }
-            ctx.startForegroundService(svc)
-            return true
-        }
-
-        /**
          * Does this link survive the loss of `gone`?
          *
          * Only if it is demonstrably on another network. A link whose network is unknown is closed
@@ -128,6 +107,24 @@ class SyncService : Service() {
          * them too; this is for the device that receives none for days.
          */
         private const val PRUNE_MS = 3_600_000L
+
+        /**
+         * With the screen off, the links are kept while something moves. A second without a byte is
+         * enough to call them quiet when nothing is under way, since a peer that wants what it was
+         * offered says so at once. A transfer gets longer, because a stream that has stalled for a moment
+         * is not one that has ended. A file that others have to get ready first gets the longest, enough
+         * for a relay that never starts to be given up on and the next one to be asked.
+         */
+        private const val QUIET_MS = 1_000L
+        private const val STALLED_MS = 10_000L
+        private const val AWAITED_MS = 60_000L
+
+        /** How long a peer's goodbye may take to be written before its link is closed without it. */
+        private const val GOODBYE_MS = 2_000L
+
+        /** How often the links of a sleeping device are looked at, and the CPU is held between looks. */
+        private const val SLEEP_POLL_MS = 250L
+        private const val AWAKE_MS = 15_000L
     }
 
     /**
@@ -267,10 +264,7 @@ class SyncService : Service() {
      */
     private fun disableAutoStart() {
         try {
-            packageManager.setComponentEnabledSetting(
-                    android.content.ComponentName(this, BootReceiver::class.java),
-                    android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                    android.content.pm.PackageManager.DONT_KILL_APP)
+            ServiceControl(this).setAutoStart(false)
             Logger.i("auto-start disabled so the watchdog stops relaunching us; Apply re-enables it")
         } catch (e: RuntimeException) {
             Logger.w("could not disable auto-start: $e")
@@ -342,7 +336,6 @@ class SyncService : Service() {
             // The size limits may be exactly what just changed, so a clip already reported as stuck
             // deserves to be judged again rather than stay silently written off.
             clip.forgetStaleReport()
-            Connection.forgetLearned()
             discovery.forget()
             dropConnection()                 // the dialers reconnect with the new settings
             discovery.syncDialers()          // ... and the set of targets may itself have changed
@@ -410,15 +403,12 @@ class SyncService : Service() {
                 status.refresh()
             } else if (Intent.ACTION_SCREEN_OFF == i.action) {
                 screenOn = false
-                // On a worker, because saying goodbye is a socket write and this is the main thread.
-                // Worth saying: a link that simply closes leaves the peer unable to tell a device
-                // that went to sleep from one that crashed, for as long as its read timeout, and
-                // the two call for opposite responses, redial soon versus leave it alone.
+                fallAsleep()
                 try {
-                    pushWorker.execute { goIdle(); status.refresh() }
-                } catch (e: java.util.concurrent.RejectedExecutionException) {
-                    dropConnection()   // shutting down: the close alone still ends the links
-                    status.refresh()   // ... and say so, even when there was no link to lose
+                    // Also when there is no link whose end would say so, and off the main thread.
+                    pushWorker.execute { status.refresh() }
+                } catch (ignored: java.util.concurrent.RejectedExecutionException) {
+                    // shutting down
                 }
             }
         }
@@ -458,10 +448,11 @@ class SyncService : Service() {
             if (readNetwork(nc) || moved) {
                 Logger.i("network: " + (if (onLan) "lan" else "mobile") + (if (hasNetwork) "" else " (no internet)"))
                 discovery.resetBackoff()   // a new network is a new chance for every target at once
-                dropConnection()           // a session bound to the old network is dead anyway
                 // A different network is a different LAN with different peers on it, so what was
-                // discovered on the old one is not merely stale, it is about somewhere else.
+                // discovered on the old one is not merely stale, it is about somewhere else. Before the
+                // links are dropped, so that one still being opened there is not kept either.
                 discovery.forget()
+                dropConnection()           // a session bound to the old network is dead anyway
                 discovery.rebrowse()
                 wake()
             }
@@ -476,10 +467,11 @@ class SyncService : Service() {
             // still up has no reason to be torn down. Sockets are bound to the network they were
             // dialled on (Connection.network), which is what makes the question answerable at all.
             //
-            // Close first, then publish: the other order writes "no network" beside a peer list that
-            // is about to be emptied, and a sheet opened in that window lists dead peers as live.
-            dropConnection(n)
+            // Forget first, so that a link still being opened there is not kept once it is up. Publish
+            // last: "no network" beside a peer list that is about to be emptied lists dead peers as live
+            // to a sheet opened in that window.
             discovery.forget()     // that LAN's peers are not reachable from wherever we are next
+            dropConnection(n)
             status.refresh()
         }
     }
@@ -559,8 +551,7 @@ class SyncService : Service() {
     // ------------------------------------------------------------------ control frames
 
     /**
-     * One place for every frame type on a control connection, used by both the normal loop and the
-     * screen-off burst.
+     * One place for every frame type on a control connection.
      *
      * It is the only one of the app's three read loops that understands the session: CLIP, KEYS,
      * BYE and the roster exist nowhere else, and CHUNK/PULL/END, the entire vocabulary of the two
@@ -681,16 +672,81 @@ class SyncService : Service() {
         t
     }
 
-    /**
-     * Announce that this device is going idle, then close every link.
-     *
-     * Called on a worker: [Link.bye] writes a frame before it closes.
-     */
-    private fun goIdle() {
-        for (l in peers.links()) {
-            if (l.isOpen()) l.bye(Connection.BYE_IDLE)
+    private val sleepLock = Any()
+
+    /** One [sleepLinks] runs at a time, for all links. Under [sleepLock]. */
+    private var fallingAsleep = false
+
+    /** The screen is off: close the links as soon as nothing moves over them any longer. */
+    private fun fallAsleep() {
+        synchronized(sleepLock) {
+            if (fallingAsleep) return
+            fallingAsleep = true
         }
-        dropConnection()
+        val t = Thread(this::sleepLinks, "clipsync-sleep")
+        t.isDaemon = true
+        t.start()
+    }
+
+    /**
+     * Keep the links of a device whose screen is off while a transfer or an answer is still coming,
+     * then say goodbye on each and close it. Ends with the last link, or when the screen comes on.
+     *
+     * Both kinds of link end here: the ones the screen going off found open, and every later one, which
+     * this device opens to deliver a clip or a peer opens to a device it does not know sleeps.
+     *
+     * The goodbye is worth its frame. A link that simply closes leaves the peer unable to tell a device
+     * that went to sleep from one that crashed, for as long as its read timeout, and the two call for
+     * opposite responses, redial soon versus leave it alone. A peer that has just dialled would see a
+     * reset, which reads as a fault and is not one.
+     *
+     * What counts is whether bytes move, not how long it has taken: a file is limited in size, and one
+     * that is cut off costs a new connection and the rest of the file again later. The CPU is held
+     * meanwhile, because with the screen off nothing else keeps it running between two chunks. Each look
+     * renews the hold for a few seconds, so that it lapses by itself whatever becomes of this thread.
+     */
+    private fun sleepLinks() {
+        val cpu = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "clipsync:transfer")
+        cpu.setReferenceCounted(false)
+        var goodbyeAt = 0L
+        while (true) {
+            // Looked at under the lock, so that a link which comes up as this ends either is seen here or
+            // finds nothing running and starts it again.
+            val open = synchronized(sleepLock) {
+                val all = peers.links().filter { it.isOpen() }
+                val links = if (!running || screenOn) emptyList<Link>() else all
+                fallingAsleep = links.isNotEmpty()
+                // One that was said goodbye to is of no more use. Its goodbye may be stuck, and the link
+                // would hold off a new one to the same peer until its read timed out.
+                if (links.isEmpty()) for (l in all) if (l.asleep) l.close()
+                links
+            }
+            if (open.isEmpty()) {
+                if (cpu.isHeld) cpu.release()
+                return
+            }
+            cpu.acquire(AWAKE_MS)
+            val now = SystemClock.elapsedRealtime()
+            val patience = if (files.awaited()) AWAITED_MS else if (files.unfinished()) STALLED_MS else QUIET_MS
+            if (now - files.movedAt() >= patience) {
+                if (goodbyeAt == 0L) goodbyeAt = now
+                // On the workers, since a goodbye to a peer that has gone blocks once the link's buffer
+                // is full. Closing the link is what ends that.
+                if (now - goodbyeAt >= GOODBYE_MS) dropConnection()
+                else for (l in open) if (l.startSleep()) sayGoodbye(l)
+            } else {
+                goodbyeAt = 0L        // a link opened since, which gets a goodbye of its own
+            }
+            Thread.sleep(SLEEP_POLL_MS)
+        }
+    }
+
+    private fun sayGoodbye(l: Link) {
+        try {
+            pushWorker.execute { l.bye(Connection.BYE_IDLE) }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            l.close()        // shutting down: the close alone still ends the link
+        }
     }
 
     /** Close every live link. Network loss, reload and shutdown all mean this. */
@@ -769,19 +825,17 @@ class SyncService : Service() {
 
         override fun delivered(link: Link, clip: Clip) { this@SyncService.clip.releasePending(clip) }
 
-        override fun transferBusy(): Boolean {
-            return files.transferBusy()
-        }
-
         override fun isRunning(): Boolean { return running }
 
         override fun isScreenOn(): Boolean { return screenOn }
+
+        override fun fallAsleep() { this@SyncService.fallAsleep() }
 
         override fun config(): Config { return cfg }
     }
 
     private val serverHandler: Server.Handler = object : Server.Handler {
-        override fun onControl(c: Connection, hello: Hello) { serveInbound(c, hello) }
+        override fun onControl(c: Connection, hello: Hello, era: Int) { serveInbound(c, hello, era) }
 
         override fun onData(c: Connection, hello: Hello) {
             // A data connection rides on a live link: the session it names has to be one, and the
@@ -794,6 +848,8 @@ class SyncService : Service() {
             }
             files.serveData(c, hello)
         }
+
+        override fun era(): Int { return discovery.era }
 
         override fun config(): Config { return cfg }
 
@@ -863,11 +919,16 @@ class SyncService : Service() {
      * broadcast, which is the
      * property that makes a peer a peer regardless of who reached whom.
      */
-    private fun serveInbound(c: Connection, hello: Hello) {
+    private fun serveInbound(c: Connection, hello: Hello, era: Int) {
         val l = Link.accepted(this, linkOwner, c, hello)
         try {
             val winner = peers.register(l)
             if (winner != null) return      // a duplicate; register() has already said goodbye
+            // Once registered, so that a change from here on finds the link and closes it.
+            if (era != discovery.era) {
+                Logger.i("inbound " + c.peer + ": closed, the network or the settings changed while it was connecting")
+                return
+            }
             l.run()
         } finally {
             teardown(l)

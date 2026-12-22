@@ -141,7 +141,7 @@ T_KEYS = 5
 # reads, so sending it would break the link, and the catch-up on the next one would send it again.
 T_CLIP = 6
 
-# File transfer.  OFFER {seq,ts,name,mime,size,sha256,from,to,forwarded} is answered with HAVE
+# File transfer.  OFFER {seq,ts,name,mime,size,sha256,from,to,forwarded,relayed} is answered with HAVE
 # (already on disk, nothing moves, and the copy on disk is applied by version as if it had just
 # arrived), SKIP (over this link's size limit), or WANT {ranges of missing
 # chunks}; then the bytes move over up to N parallel data connections, as CHUNK (u32 index || bytes)
@@ -149,9 +149,10 @@ T_CLIP = 6
 #
 # An OFFER carries two stamps because it needs two things that a CLIP gets from one.  `ts` is the
 # file's version and behaves exactly like a CLIP's: the originator sets it to its `seq`, every
-# forwarder and relay re-normalises it into its own clock domain on the way out, and a receiver
-# compares `ts` minus the delivering link's clock_offset against its current clip.  `seq` and `from`
-# are the originator's and pass through every hop untouched, because with the digest they are the
+# forwarder re-normalises it into its own clock domain on the way out, and a receiver compares `ts`
+# minus the delivering link's clock_offset against its current clip.  Neither stamp is read from a
+# `relayed` OFFER, whose receiver has them from the originator.  `seq` and `from`
+# are the originator's and pass through every forward untouched, because with the digest they are the
 # seen-set key, and a file that reaches a node by two routes has to carry the same key both times.
 # Every member of a group carries the group's `seq` and `ts`.
 #
@@ -216,10 +217,15 @@ T_PAIR_ASK, T_PAIR_KEY = 15, 16
 # RELAY_OK accepts; RELAY_NO declines with a reason that says whether to come back: `busy`
 # (retryable, because the relay is itself waiting for this file, which caps the depth at one hop by
 # construction rather than by assumption) or `refused` (final, because it is over its size limit, or
-# opted out). On acceptance the relay sends a normal OFFER when it has the data, and the waiter
-# answers with a normal WANT: there is deliberately no READY frame, because OFFER already means "I
-# have this, do you want it" and reusing it puts the second half of the transfer on the existing,
-# debugged path.
+# opted out). On acceptance the relay sends an OFFER when it has the data, and the waiter answers
+# with a normal WANT: there is deliberately no READY frame, because OFFER already means "I have this,
+# do you want it" and reusing it puts the second half of the transfer on the existing, debugged path.
+#
+# That OFFER carries `relayed: true`, and only one a relay sends to a device that asked it does.  It
+# answers the RELAY_ASK and is never a clip of its own: a waiter still waiting on that relay takes the
+# version, the originator and the place in a group from the originator's OFFER, and any other device
+# answers HAVE if the file is here and otherwise ignores it.  It is never looked up in the seen-set or
+# noted there.
 #
 # A relay that fails is not a jump back to the origin: the waiter walks *down* its candidate list,
 # which it fixed when the OFFER arrived and never recomputes.  Jumping to the origin would throw the

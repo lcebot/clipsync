@@ -14,7 +14,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * LAN discovery of the Windows server via mDNS/DNS-SD (`_clipsync._tcp`), using the
+ * Finding peers on the LAN, and being found there, via mDNS/DNS-SD (`_clipsync._tcp`), using the
  * platform NsdManager (no extra permissions, works from a background service).
  * Uses the API 34+ `registerServiceInfoCallback` resolution path (minSdk 35).
  *
@@ -48,8 +48,8 @@ object Mdns {
      *
      * **No TXT record on this service type**, deliberately, and note that the pairing type is
      * the opposite case, which is the whole of the reasoning. The Windows side advertises
-     * `{"v": "5"}` here and nobody browses for it: neither this end nor the Windows side has any
-     * code that reads a peer's TXT on `_clipsync._tcp`. Matching it would look like a version
+     * its protocol version here as `v`, and nobody reads it: neither end has any code that looks at a
+     * peer's TXT record on `_clipsync._tcp`. Matching it would look like a version
      * filter without being one, and a real one is not worth having here, because the version gate
      * belongs in the handshake (`Connection.readHello`) where both ends have said who they
      * are. A pre-dial filter would trade one avoided connection to a peer that cannot talk to us,

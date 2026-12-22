@@ -69,15 +69,6 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         /** Remember this file as offered, so a WANT for it can be answered. */
         fun rememberOffered(sha: String, f: Files.Ref)
 
-        /**
-         * The OFFER this file is arriving by, or null, for its originator's seq and from and its
-         * version, which is already in this device's clock.
-         */
-        fun inboundOffer(sha: String): Offer?
-
-        /** The version of the current clip when this file is part of it, or null. */
-        fun heldVersion(sha: String): Long?
-
         /** Is the complete file already in the cache? */
         fun cached(sha: String): Boolean
 
@@ -298,17 +289,20 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
     }
 
     /**
-     * Is a relay this device accepted still outstanding?
+     * Is a relay still outstanding: one this device accepted, or one it waits for?
      *
-     * A non-empty *set*, not a non-empty map, because a key whose waiters have all gone is a
-     * finished relay, not an outstanding one, and treating it as outstanding would hold the device
-     * "busy" indefinitely. [onLinkGone] removes those keys; this is the belt to that pair of
-     * braces.
+     * A non-empty *set* of waiters, not a non-empty map, because a key whose waiters have all gone is
+     * a finished relay, and treating it as outstanding would keep the links of a sleeping device up for
+     * nothing. [onLinkGone] removes those keys; this is the belt to that pair of braces.
      */
     internal fun busy(): Boolean {
+        if (waiting()) return true
         for (w in relayAccepted.values) if (!w.isEmpty()) return true
         return false
     }
+
+    /** Does this device wait for a relay to pass a file on, or to say whether it will? */
+    internal fun waiting(): Boolean = !relayWaits.isEmpty()
 
     /** Are there waiters for this hash, i.e. is this device relaying it? */
     internal fun hasWaiters(sha: String): Boolean {
@@ -318,15 +312,14 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
     /**
      * When [offer] is the relay we asked, answering: the originator's OFFER of the file, else null.
      *
-     * The caller takes the version, the originator and the place in a group from it. That is where
-     * this device read them, while a relay that held the file before it was asked may not know which
-     * clip it was of, and offers it under its own session; and a relay's OFFER never names a group.
+     * The caller takes the version, the originator and the place in a group from it, none of which a
+     * relay's OFFER names: this device read them from the originator itself, while a relay that held the
+     * file before it was asked may not know which clip it was of.
      *
-     * A relay's OFFER is always a forward. One that is not is the user of that device copying the file
-     * there, which is a clip of its own.
+     * Only for a [relayed][Offer.relayed] one. Any other OFFER from the same device is news of a clip,
+     * which its user copied there or which it passes on.
      */
     internal fun originalOf(l: Link, offer: Offer): Offer? {
-        if (!offer.forwarded) return null
         val rw = relayWaits[offer.sha] ?: return null
         val lid = l.peerSession() ?: return null
         return if (lid == currentRelayFor(rw)) rw.offer else null
@@ -696,29 +689,6 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
         }, jitter, TimeUnit.MILLISECONDS)
     }
 
-    /** What a relay's OFFER says about where a file came from; see [relayOrigin]. */
-    private class Origin(val seq: Long, val ts: Long, val from: String)
-
-    /**
-     * The originator's `seq` and `from` for a file we are relaying, if we still know them, and the
-     * file's version.
-     *
-     * A relay must not restamp `seq` and `from`. They are two thirds of the seen-set key, so a
-     * waiter that also receives the file directly has to compute the same key from both copies or
-     * it treats the second as new. The version is the opposite: `Offer.parse` read it into this
-     * device's clock, so passing it on is what re-normalises it for the waiter.
-     *
-     * @return the values from the OFFER that brings this file in, or for one that was here already,
-     *         this device's own with the version of its clip. A file that is no longer of its clip
-     *         goes out without one, because claiming the present moment would put an old file over
-     *         whatever the waiter holds.
-     */
-    private fun relayOrigin(sha: String): Origin {
-        val o = host.inboundOffer(sha)
-            ?: return Origin(System.currentTimeMillis(), host.heldVersion(sha) ?: 0, Node.session())
-        return Origin(o.seq, o.ts, o.from)
-    }
-
     /**
      * Send OFFER to every waiter that asked for this file via RELAY_ASK.
      * Called once the complete file is in the cache.
@@ -749,19 +719,18 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
     }
 
     /**
-     * One OFFER per waiter. The early offer and the completed one carry the same seq and from, so the
-     * waiter does not see one file as two: both describe this transfer.
+     * One OFFER per waiter. It names no version, no group and no originator, because the waiter has the
+     * originator's own OFFER, which this one answers for: see [originalOf].
      */
     private fun offerTo(waiters: Collection<Link>, name: String, mime: String, size: Long, sha: String,
                         waived: Boolean, early: Boolean) {
-        val o = relayOrigin(sha)
         for (w in waiters) {
             if (!w.isOpen()) continue
             try {
                 // A relay is a forward: the waiter asked us for this file and must not pass it on
                 // again, or the two of us hand it round the LAN between us.
-                w.connection().sendJson(Connection.T_OFFER, Offer(sha, name, mime, size, o.seq, o.ts, o.from,
-                    setOfNotNull(w.peerSession()), forwarded = true, waived = waived).toJson())
+                w.connection().sendJson(Connection.T_OFFER, Offer(sha, name, mime, size, 0, 0, Node.session(),
+                    setOfNotNull(w.peerSession()), forwarded = true, waived = waived, relayed = true).toJson())
                 Logger.i(if (early) "relay: early offer $name to waiter ${Node.shortId(w.peerSession())} (streaming)"
                     else "relay: offered $name to waiter ${Node.shortId(w.peerSession())}")
             } catch (e: Exception) {
@@ -846,8 +815,7 @@ internal class RelayCoordinator internal constructor(private val ctx: Context, p
      *
      * Removing the empty sets is not tidiness. [busy] asks whether any hash still has a
      * waiter, so a finished relay left as an empty set would read as "busy" for the life of the
-     * process, and the screen-off disconnect would never fire again, so the phone would hold its
-     * links, and its radio, indefinitely.
+     * process, and a device whose screen goes off would keep its links up longer than it has to.
      */
     internal fun onLinkGone(l: Link) {
         val pid = l.peerSession()

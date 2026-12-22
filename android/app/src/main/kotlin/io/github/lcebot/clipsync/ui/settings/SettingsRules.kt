@@ -3,6 +3,7 @@ package io.github.lcebot.clipsync.ui.settings
 import androidx.compose.runtime.Immutable
 import io.github.lcebot.clipsync.Config
 import io.github.lcebot.clipsync.ConfigProblem
+import io.github.lcebot.clipsync.Setting
 import java.util.Properties
 
 /**
@@ -77,26 +78,24 @@ data class Validation(
  * what to do with [toProperties], which is also why a save that fails comes back to the caller.
  */
 object SettingsRules {
-    const val DEFAULT_PORT = "47521"
-
     fun load(p: Properties): SettingsValues {
-        val threads = Config.snapThreads(longOf(p, "threads", 8).toInt())
-        val browse = Config.snapBrowse(longOf(p, "mdns_timeout_ms", 4000).toInt())
+        val threads = Config.snapThreads(Setting.THREADS.of(p))
+        val browse = Config.snapBrowse(Setting.MDNS_TIMEOUT_MS.of(p))
         return SettingsValues(
-            discovery = bool(p.getProperty("discovery", "true")),
-            direct = bool(p.getProperty("direct", "false")),
-            peers = Config.peerList(p.getProperty("peers", "")),
-            ownAddresses = Config.peerList(p.getProperty("own_addresses", "")),
-            port = p.getProperty("port", DEFAULT_PORT),
-            psk = p.getProperty("psk", ""),
-            pskRotate = bool(p.getProperty("psk_rotate", "true")),
-            relayOptOut = bool(p.getProperty("relay_opt_out", "false")),
-            textKb = (longOf(p, "max_bytes", 1_048_576) / 1024).toString(),
-            fileMb = (longOf(p, "max_file_bytes", 10_485_760) / MIB).toString(),
-            fileMbLocal = (longOf(p, "max_file_bytes_local", 104_857_600) / MIB).toString(),
-            path = p.getProperty("files_dir", Config.DEFAULT_FILES_DIR),
-            keepHours = unlimitedAsBlank(longOf(p, "keep_hours", 2)),
-            keepMb = unlimitedAsBlank(longOf(p, "keep_max_mb", 256)),
+            discovery = Setting.DISCOVERY.of(p),
+            direct = Setting.DIRECT.of(p),
+            peers = Setting.PEERS.of(p),
+            ownAddresses = Setting.OWN_ADDRESSES.of(p),
+            port = Setting.PORT.text(p),
+            psk = Setting.PSK.text(p),
+            pskRotate = Setting.PSK_ROTATE.of(p),
+            relayOptOut = Setting.RELAY_OPT_OUT.of(p),
+            textKb = (Setting.MAX_BYTES.of(p) / 1024).toString(),
+            fileMb = (Setting.MAX_FILE_BYTES.of(p) / MIB).toString(),
+            fileMbLocal = (Setting.MAX_FILE_BYTES_LOCAL.of(p) / MIB).toString(),
+            path = Setting.FILES_DIR.text(p),
+            keepHours = unlimitedAsBlank(Setting.KEEP_HOURS.of(p)),
+            keepMb = unlimitedAsBlank(Setting.KEEP_MAX_MB.of(p)),
             threadsIndex = indexOf(Config.THREAD_STEPS, threads),
             browseIndex = indexOf(Config.BROWSE_STEPS_MS, browse),
         )
@@ -113,22 +112,22 @@ object SettingsRules {
      */
     fun toProperties(v: SettingsValues, loadedPsk: String): Properties {
         val p = Properties()
-        p.setProperty("discovery", v.discovery.toString())
-        p.setProperty("direct", v.direct.toString())
-        p.setProperty("peers", Config.storePeers(AddressRules.values(v.peers)))
-        p.setProperty("own_addresses", Config.storePeers(AddressRules.values(v.ownAddresses)))
-        p.setProperty("port", v.port)
-        p.setProperty("psk_rotate", v.pskRotate.toString())
-        p.setProperty("relay_opt_out", v.relayOptOut.toString())
+        p.setProperty(Setting.DISCOVERY.key, v.discovery.toString())
+        p.setProperty(Setting.DIRECT.key, v.direct.toString())
+        p.setProperty(Setting.PEERS.key, Config.storePeers(AddressRules.values(v.peers)))
+        p.setProperty(Setting.OWN_ADDRESSES.key, Config.storePeers(AddressRules.values(v.ownAddresses)))
+        p.setProperty(Setting.PORT.key, v.port)
+        p.setProperty(Setting.PSK_ROTATE.key, v.pskRotate.toString())
+        p.setProperty(Setting.RELAY_OPT_OUT.key, v.relayOptOut.toString())
         if (keyEdited(v.psk, loadedPsk)) Config.freshKey(p, v.psk)
-        p.setProperty("mdns_timeout_ms", snap(Config.BROWSE_STEPS_MS, v.browseIndex).toString())
-        p.setProperty("threads", snap(Config.THREAD_STEPS, v.threadsIndex).toString())
-        p.setProperty("max_bytes", scaled(v.textKb, 1024))
-        p.setProperty("max_file_bytes", scaled(v.fileMb, MIB))
-        p.setProperty("max_file_bytes_local", scaled(v.fileMbLocal, MIB))
-        p.setProperty("files_dir", v.path)
-        p.setProperty("keep_hours", blankAsUnlimited(v.keepHours))
-        p.setProperty("keep_max_mb", blankAsUnlimited(v.keepMb))
+        p.setProperty(Setting.MDNS_TIMEOUT_MS.key, snap(Config.BROWSE_STEPS_MS, v.browseIndex).toString())
+        p.setProperty(Setting.THREADS.key, snap(Config.THREAD_STEPS, v.threadsIndex).toString())
+        p.setProperty(Setting.MAX_BYTES.key, scaled(v.textKb, 1024))
+        p.setProperty(Setting.MAX_FILE_BYTES.key, scaled(v.fileMb, MIB))
+        p.setProperty(Setting.MAX_FILE_BYTES_LOCAL.key, scaled(v.fileMbLocal, MIB))
+        p.setProperty(Setting.FILES_DIR.key, v.path)
+        p.setProperty(Setting.KEEP_HOURS.key, blankAsUnlimited(v.keepHours))
+        p.setProperty(Setting.KEEP_MAX_MB.key, blankAsUnlimited(v.keepMb))
         return p
     }
 
@@ -178,8 +177,6 @@ object SettingsRules {
 
     private const val MIB = 1024L * 1024L
 
-    private fun bool(s: String): Boolean = s.trim().lowercase() in setOf("true", "1", "yes", "on")
-
     /** A count of units in bytes; anything that is not a number is passed through for the check to name. */
     private fun scaled(s: String, unit: Long): String =
         s.trim().toLongOrNull()?.let { (it * unit).toString() } ?: s
@@ -190,16 +187,13 @@ object SettingsRules {
      * empty field has only the one reading. The file keeps its 0, which every other reader of it
      * understands.
      */
-    private fun unlimitedAsBlank(v: Long): String = if (v == 0L) "" else v.toString()
+    private fun unlimitedAsBlank(v: Int): String = if (v == 0) "" else v.toString()
 
     private fun blankAsUnlimited(s: String): String = if (s.isBlank()) "0" else s
 
     /** Empty for no limit, or a limit of at least 1, so no limit has one way to be written. */
     private fun checkOptionalLimit(s: String, max: Long, unit: String): ConfigProblem? =
         if (s.isBlank()) null else Config.checkRange(s, 1, max, unit)
-
-    private fun longOf(p: Properties, key: String, default: Long): Long =
-        p.getProperty(key, default.toString()).trim().toLongOrNull() ?: default
 }
 
 /**

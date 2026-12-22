@@ -56,13 +56,7 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
         private const val FILE_AGE_NOTE = "the configuration file's modification time"
 
         /** What the file itself says about when the key started; 0 means "it does not say". */
-        private fun storedKeyAge(ctx: Context): Long {
-            try {
-                return Config.raw(ctx).getProperty("psk_since", "0").trim { it <= ' ' }.toLong()
-            } catch (e: NumberFormatException) {
-                return 0
-            }
-        }
+        private fun storedKeyAge(ctx: Context): Long = Setting.PSK_SINCE.of(Config.raw(ctx))
 
         /** Is `secret` the key this hex names? */
         private fun matches(secret: ByteArray, hex: String?): Boolean {

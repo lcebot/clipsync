@@ -180,23 +180,24 @@ class FileExchange:
             self._on_group_offer(offer, origin)
             return
         sha, name = offer.sha, offer.name
-        # Files go through the same seen-set as text, keyed on the OFFER's `seq` where text uses its
-        # `ts`. Hitting the set means we have already decided about this exact file from this
-        # exact sender, so answer HAVE if we have it, and otherwise say nothing.
-        #
-        # The relay we asked is the exception: its OFFER carries the originator's seq and from, so it
-        # has the very key the originator's OFFER put in the set, and is the answer we are waiting for.
-        rw = self.relay.waits.get(sha)
+        # A relay's OFFER answers our RELAY_ASK and is never a clip of its own. A relay offers a file
+        # twice, as it starts arriving there and once it is complete, so one can come when nobody waits
+        # for it, because the file is here by then or the walk moved on.
+        rw = self.relay.waits.get(sha) if offer.relayed else None
         from_relay = rw is not None and origin.session == self.relay.current_for(rw)
         if from_relay:
             # The version and the place in a group are the ones the originator offered it at. A relay
             # that held the file before it was asked never saw that OFFER and has none of its own to
             # give, and a relay's OFFER never names a group.
             offer = offer.at(rw.offer)
-        if self.current.seen(offer.seq, offer.author, sha) and not from_relay:
+        # Files go through the same seen-set as text, keyed on the OFFER's `seq` where text uses its
+        # `ts`. Hitting the set means we have already decided about this exact file from this
+        # exact sender, so answer HAVE if we have it, and otherwise say nothing.
+        elif offer.relayed or self.current.seen(offer.seq, offer.author, sha):
             if self.cache.get(sha) is not None:
                 origin.send_json(T_HAVE, {'sha256': sha})
-            log.info('offer from %s: %s already seen, ignored', origin.name, name)
+            log.info('offer from %s: %s %s, ignored', origin.name, name,
+                     'relayed here, but not waited for' if offer.relayed else 'already seen')
             return
         path = self.cache.get(sha)
         if path is not None:
@@ -310,10 +311,6 @@ class FileExchange:
         """
         sha, total, waived = offer.sha, offer.total, offer.limit_waived
         link = 'lan' if origin.lan else 'internet'
-        # Noted for the relay's sake alone, which offers a member again once it has all of it. When
-        # this node has the member by then and waits no longer, that OFFER would pass for a clip of
-        # its own. The answer does not matter here, where a group is offered again to resume it.
-        self.current.seen(offer.seq, offer.author, sha)
         with self.lock:
             known = self.current.clip is not None and self.current.clip.sha == offer.bundle
             if known:

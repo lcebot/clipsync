@@ -195,6 +195,13 @@ internal class Fetches internal constructor(
 
     internal fun busy(): Boolean = !fetches.isEmpty()
 
+    /** Is a file asked for that nothing carries yet? */
+    internal fun awaited(): Boolean {
+        synchronized(this) {
+            return fetches.values.any { it.calledOff == null && !it.finishing && !it.running() }
+        }
+    }
+
     /** Is this device pulling `sha` right now? */
     internal fun downloading(sha: String): Boolean {
         synchronized(this) { return fetches[sha]?.downloading() == true }

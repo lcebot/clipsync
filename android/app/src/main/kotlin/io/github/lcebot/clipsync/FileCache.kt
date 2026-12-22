@@ -15,10 +15,11 @@ import java.nio.charset.StandardCharsets
  * housekeeping ("last used" is tracked here, since MediaStore dates are not ours to set).
  * Persisted as files/cache.json so it survives process death.
  *
- * The digests are only ever computed once, when the content passes through, and are read back
- * from this file afterwards; nothing is ever re-hashed at start-up. (The Windows side keeps a
- * separate digest index in %TMP% to reach the same position: it owns a folder rather than a set of
- * MediaStore rows, so it cannot assume the folder only changes through it.)
+ * The digests are computed when the content passes through and are read back from this file
+ * afterwards; nothing is ever re-hashed at start-up, and [intact] hashes a file only once it has
+ * changed. (The Windows side keeps a separate digest index in %TMP% to reach the same position: it
+ * owns a folder rather than a set of MediaStore rows, so it cannot assume the folder only changes
+ * through it.)
  */
 class FileCache(ctx: Context) {
     companion object {
@@ -33,6 +34,9 @@ class FileCache(ctx: Context) {
         lateinit var mime: String
         var size = 0L
         var used = 0L
+
+        /** [Files.mark] of the file when its content was last known to match. Null when it had none. */
+        var mark: String? = null
     }
 
     private val ctx: Context = ctx.applicationContext
@@ -75,6 +79,7 @@ class FileCache(ctx: Context) {
                     e.mime = o.optString("mime", "application/octet-stream")
                     e.size = o.optLong("size", 0)
                     e.used = o.optLong("used", 0)
+                    e.mark = o.optString("mark").ifEmpty { null }
                     entries[sha] = e
                 }
             }
@@ -98,7 +103,8 @@ class FileCache(ctx: Context) {
                 root.put(
                     me.key,
                     JSONObject().put("uri", e.uri).put("name", e.name)
-                        .put("mime", e.mime).put("size", e.size).put("used", e.used),
+                        .put("mime", e.mime).put("size", e.size).put("used", e.used)
+                        .put("mark", e.mark),
                 )
             }
             Files.atomicWrite(file) { out -> out.write(root.toString().toByteArray(StandardCharsets.UTF_8)) }
@@ -128,6 +134,7 @@ class FileCache(ctx: Context) {
         e.mime = mime
         e.size = size
         e.used = System.currentTimeMillis()
+        e.mark = Files.mark(ctx, uri)
         entries[sha] = e
         store()
     }
@@ -149,6 +156,34 @@ class FileCache(ctx: Context) {
         storeSoon()
         return Files.Ref(u, e.name, e.mime, e.size, sha)
     }
+
+    /** One file is hashed at a time, and the eight streams of a transfer that ask together hash it once. */
+    private val hashing = Any()
+
+    /**
+     * [get], if the file still holds the content it was filed under: the folder is the user's, who may
+     * have edited it since. That is told by its [mark][Files.mark], and only a file whose mark has moved
+     * is read, because every data connection of a transfer asks this again.
+     */
+    fun intact(sha: String): Files.Ref? {
+        val f = get(sha) ?: return null
+        if (unmoved(sha, Files.mark(ctx, f.uri))) return f
+        synchronized(hashing) {
+            // Taken before the file is read, so that an edit during the read moves it again.
+            val mark = Files.mark(ctx, f.uri)
+            if (unmoved(sha, mark)) return f
+            // No limit: the cache holds only what this device accepted, waived limits included.
+            if (Files.stat(ctx, f.uri, Long.MAX_VALUE)?.sha256 != sha) return null
+            synchronized(this) {
+                entries[sha]?.mark = mark
+                store()
+            }
+            return f
+        }
+    }
+
+    @Synchronized
+    private fun unmoved(sha: String, mark: String?): Boolean = mark != null && mark == entries[sha]?.mark
 
     private fun readable(u: Uri): Boolean {
         return try {

@@ -12,6 +12,7 @@ import io.github.lcebot.clipsync.CopyProgress
 import io.github.lcebot.clipsync.Files
 import io.github.lcebot.clipsync.Logger
 import io.github.lcebot.clipsync.R
+import io.github.lcebot.clipsync.Setting
 import io.github.lcebot.clipsync.SharedFiles
 import io.github.lcebot.clipsync.Status
 import io.github.lcebot.clipsync.SyncService
@@ -160,8 +161,8 @@ internal object ShareJob {
         val described = uris.map { Files.describe(ctx, it) }
         val total = described.sumOf { Math.max(0L, it.second) }
         val p = Config.raw(ctx)
-        val internet = p.getProperty("max_file_bytes")?.trim()?.toLongOrNull() ?: DEFAULT_INTERNET
-        val lan = p.getProperty("max_file_bytes_local")?.trim()?.toLongOrNull() ?: DEFAULT_LAN
+        val internet = Setting.MAX_FILE_BYTES.of(p)
+        val lan = Setting.MAX_FILE_BYTES_LOCAL.of(p)
         val status = Status.read(ctx)
         val alive = status.alive()
         val peers = if (alive) status.peers else emptyList()
@@ -296,7 +297,10 @@ internal object ShareJob {
             last = s
             val running = s.outcome == CopyProgress.Outcome.RUNNING
             if (running) {
-                val sent = if (halves == 2) (total + s.done) / 2 else s.done
+                // Of all the files, the way the bar counts them: a content that is in the share twice
+                // travels once, so the devices need fewer bytes than were copied here.
+                val done = if (s.total > 0) (s.done.toDouble() / s.total * total).toLong() else total
+                val sent = if (halves == 2) (total + done) / 2 else done
                 show(job, Ui.Copying(refs.size, s.devices, sent, total, s.current))
             }
             !running
@@ -332,7 +336,4 @@ internal object ShareJob {
      * says it is on this device. Normally a moment; the clip still goes out whenever it is taken.
      */
     private const val HANDOFF_MS = 10_000L
-
-    private const val DEFAULT_INTERNET = 10L * 1024 * 1024
-    private const val DEFAULT_LAN = 100L * 1024 * 1024
 }

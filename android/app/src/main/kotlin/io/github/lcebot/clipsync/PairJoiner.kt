@@ -181,11 +181,11 @@ object PairJoiner {
         // freshKey resets the whole schedule (activation time, successor, old-key ring), so the
         // paired key starts clean rather than inheriting the previous key's rotation state.
         Config.freshKey(v, r.pskHex)
-        v.setProperty("discovery", "true")
+        v.setProperty(Setting.DISCOVERY.key, "true")
         // Only when the provider named one. Writing a 0 would be worse than writing nothing: the
         // port is the one setting a joiner cannot discover, and overwriting a working value with a
         // guess turns a pairing into a device that is configured and unreachable.
-        if (r.port > 0) v.setProperty("port", r.port.toString())
+        if (r.port > 0) v.setProperty(Setting.PORT.key, r.port.toString())
         Config.save(ctx, v)
     }
 }

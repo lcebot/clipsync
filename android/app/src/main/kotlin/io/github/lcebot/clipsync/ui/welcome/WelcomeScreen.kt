@@ -2,7 +2,6 @@
 
 package io.github.lcebot.clipsync.ui.welcome
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -67,6 +66,7 @@ import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
 import io.github.lcebot.clipsync.ui.common.PAGE_TOP
 import io.github.lcebot.clipsync.ui.common.SECTION_GAP
 import io.github.lcebot.clipsync.ui.common.SECTION_TOP
+import io.github.lcebot.clipsync.ui.common.rememberBackTransition
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.sharedAxisX
 
@@ -89,17 +89,15 @@ fun WelcomeScreen(
 
     // Only the second page consumes back. On the first, back is the system's, so its predictive
     // animation shows the user where they are going.
-    BackHandler(enabled = page == 1) {
+    val pages = rememberBackTransition(page, back = if (page == 1) 0 else null, label = "welcome page") {
         haptics.tap()
         page = 0
     }
 
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
-        AnimatedContent(
-            targetState = page,
+        pages.AnimatedContent(
             // Shared X axis: the two pages are steps in a sequence, which is what lateral motion means.
             transitionSpec = { sharedAxisX(targetState > initialState, motion) },
-            label = "welcome page",
             modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
         ) { p ->
             if (p == 0) {
