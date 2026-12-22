@@ -5,7 +5,6 @@ import io.github.lcebot.clipsync.base.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileInputStream
 import java.nio.charset.StandardCharsets
 
 /**
@@ -26,25 +25,40 @@ object Status {
 
     /**
      * A live link, as the UI needs to show it. [device] is who is there, as its handshake proved it.
+     *
+     * @param limit      the file limit on the link, the smaller of the two ends' own
+     * @param persistent its relay priority, with [type], as its HELLO declared it
+     * @param links      the links it reported in its roster: who it reaches, on its LAN or not, and how large
      */
-    class Peer internal constructor(
+    class Peer(
         val device: String?,
         val name: String?,
         val type: String?,
-        val via: String?,
         val addr: String?,
         val lan: Boolean,
-        /** The file limit on the link, the smaller of the two ends' own. */
-        val limit: Long = 0,
-        /** Its relay priority, as its HELLO declared it. */
-        val persistent: Boolean = false,
-        val battery: String = "medium",
-        /** The links it reported in its roster: who it reaches, on its LAN or not, and how large. */
-        val links: List<Leg> = emptyList(),
-    )
+        val limit: Long,
+        val persistent: Boolean,
+        val links: List<Leg>,
+    ) {
+        fun toJson(): JSONObject = JSONObject().put("device", device).put("name", name).put("type", type)
+            .put("addr", addr).put("lan", lan).put("limit", limit).put("persistent", persistent)
+            .put("links", array(links, Leg::toJson))
+
+        companion object {
+            fun of(o: JSONObject) = Peer(device = text(o, "device"), name = text(o, "name"), type = text(o, "type"),
+                addr = text(o, "addr"), lan = o.optBoolean("lan"), limit = o.optLong("limit"),
+                persistent = o.optBoolean("persistent"), links = list(o, "links") { Leg.of(it) })
+        }
+    }
 
     /** One link a peer reported, by the device at its far end. */
-    class Leg internal constructor(val device: String, val lan: Boolean, val limit: Long)
+    class Leg(val device: String, val lan: Boolean, val limit: Long) {
+        fun toJson(): JSONObject = JSONObject().put("device", device).put("lan", lan).put("limit", limit)
+
+        companion object {
+            fun of(o: JSONObject) = Leg(device = o.optString("device"), lan = o.optBoolean("lan"), limit = o.optLong("limit"))
+        }
+    }
 
     /**
      * What the device as a whole is doing. Each one answers "what do I do now" differently, which is
@@ -115,47 +129,56 @@ object Status {
 
     /**
      * A peer this device knows about only because a direct peer listed it in its roster (T_PEERS),
-     * so it is two hops away rather than connected. [device] is as the reporter gave it.
+     * so it is two hops away rather than connected. [device] is as the reporter gave it, and [via] is what
+     * the reporter calls itself.
      */
-    class IndirectPeer internal constructor(
-        val device: String?,
-        val name: String?,
-        val type: String?,
-        val via: String?,
-    )
+    class IndirectPeer(val device: String?, val name: String?, val type: String?, val via: String?) {
+        fun toJson(): JSONObject = JSONObject().put("device", device).put("name", name).put("type", type).put("via", via)
+
+        companion object {
+            fun of(o: JSONObject) = IndirectPeer(device = text(o, "device"), name = text(o, "name"),
+                type = text(o, "type"), via = text(o, "via"))
+        }
+    }
 
     /**
      * A configured target that is not connected, and why. [device] is the one it reached
      * last time, when it has reached one, so the sheet can show the row as that device moving between
      * groups rather than as one row leaving and another arriving.
      */
-    class Target internal constructor(target: String?, reason: String?, why: Why?, device: String?) {
-        val target: String? = target
-        val reason: String? = reason
-        val why: Why = why ?: Why.WAITING
-        val device: String? = device
+    class Target(val target: String?, val reason: String?, val why: Why, val device: String?) {
+        fun toJson(): JSONObject =
+            JSONObject().put("target", target).put("reason", reason).put("why", why.name).put("device", device)
+
+        companion object {
+            fun of(o: JSONObject) = Target(target = text(o, "target"), reason = text(o, "reason"),
+                why = Why.of(o.optString("why")), device = text(o, "device"))
+        }
     }
 
-    class Snapshot internal constructor(
-        /** This installation's `device`, from its identity key; null when the service has not said. */
+    /**
+     * Everything the file says.
+     *
+     * @param device       this installation's `device`; null when the service has not said
+     * @param name         this device's name as its peers see it, and [type] likewise
+     * @param suspended    The heartbeat caught the process being frozen at least once **while the device was
+     *                     awake**. Being suspended along with the device is the intended outcome, not a
+     *                     fault, because the service drops its links and idles with the screen off on
+     *                     purpose, so counting that would advise the user against a power saving that works.
+     * @param relayCount   the number of files this device is fetching on a LAN peer's behalf
+     * @param ts           wall clock in ms of the last write, which [write] stamps
+     */
+    class Snapshot(
         val device: String?,
-        /** This device's name and type as its peers see them. */
         val name: String?,
         val type: String?,
         val state: State,
-        /** Free text for the states that have somewhere to go but nowhere to be. */
-        val detail: String?,
-        val ts: Long,           // wall-clock ms of the last write
-        // the heartbeat caught the process being frozen at least once WHILE THE DEVICE WAS AWAKE.
-        // Being suspended along with the device is the intended outcome, not a fault, because the
-        // service drops its links and idles with the screen off on purpose, so counting that would
-        // advise the user against a power saving that is working.
         val suspended: Boolean,
         val peers: List<Peer>,
         val indirectPeers: List<IndirectPeer>,
         val targets: List<Target>,
-        /** Number of files this device is currently fetching on a LAN peer's behalf. */
         val relayCount: Int,
+        val ts: Long = 0,
     ) {
         /** The service process wrote recently and is not stopped. */
         fun alive(): Boolean {
@@ -173,24 +196,33 @@ object Status {
         fun count(): Int {
             return peers.size
         }
+
+        /** The file's content, but for [ts], so that two snapshots that say the same compare equal. */
+        fun toJson(): JSONObject = JSONObject().put("device", device).put("name", name).put("type", type)
+            .put("state", state.toString()).put("suspended", suspended).put("peers", array(peers, Peer::toJson))
+            .put("indirect_peers", array(indirectPeers, IndirectPeer::toJson))
+            .put("targets", array(targets, Target::toJson)).put("relay_count", relayCount)
+
+        companion object {
+            /** What stands in for a file that is missing or cannot be read. */
+            val NONE = Snapshot(device = null, name = null, type = null, state = State.STOPPED, suspended = false,
+                peers = emptyList(), indirectPeers = emptyList(), targets = emptyList(), relayCount = 0)
+
+            fun of(o: JSONObject) = Snapshot(device = text(o, "device"), name = text(o, "name"),
+                type = text(o, "type"), state = State.of(text(o, "state")), suspended = o.optBoolean("suspended"),
+                peers = list(o, "peers") { Peer.of(it) }, indirectPeers = list(o, "indirect_peers") { IndirectPeer.of(it) },
+                targets = list(o, "targets") { Target.of(it) }, relayCount = o.optInt("relay_count"), ts = o.optLong("ts"))
+        }
     }
 
-    // Factories rather than public constructors: the service builds these, the UI only reads them.
-    fun peer(device: String?, name: String?, type: String?, via: String?, addr: String?,
-             lan: Boolean, limit: Long, persistent: Boolean, battery: String, links: List<Leg>): Peer {
-        return Peer(device, name, type, via, addr, lan, limit, persistent, battery, links)
-    }
+    /** The text at `key`, or null: a null is written by leaving the key out, as [JSONObject.put] does. */
+    private fun text(o: JSONObject, key: String): String? = if (o.isNull(key)) null else o.optString(key)
 
-    fun leg(device: String, lan: Boolean, limit: Long): Leg {
-        return Leg(device, lan, limit)
-    }
+    private fun <T> array(items: List<T>, toJson: (T) -> JSONObject): JSONArray = JSONArray(items.map(toJson))
 
-    fun indirectPeer(device: String?, name: String?, type: String?, via: String?): IndirectPeer {
-        return IndirectPeer(device, name, type, via)
-    }
-
-    fun target(target: String?, reason: String?, why: Why?, device: String? = null): Target {
-        return Target(target, reason, why, device)
+    private fun <T : Any> list(o: JSONObject, key: String, of: (JSONObject) -> T): List<T> {
+        val a = o.optJSONArray(key) ?: return emptyList()
+        return (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(of) }
     }
 
     /**
@@ -203,39 +235,8 @@ object Status {
         return File(ctx.applicationContext.filesDir, FILE)
     }
 
-    /** The status file's content, but for the moment it was written, which [write] adds. */
-    fun describe(device: String?, name: String?, type: String?,
-                 state: State, detail: String?, suspended: Boolean,
-                 peers: List<Peer>, indirectPeers: List<IndirectPeer>,
-                 targets: List<Target>, relayCount: Int): JSONObject {
-        val ps = JSONArray()
-        for (p in peers) {
-            val links = JSONArray()
-            for (k in p.links) links.put(JSONObject().put("device", k.device).put("lan", k.lan).put("limit", k.limit))
-            ps.put(JSONObject().put("device", str(p.device))
-                    .put("name", str(p.name)).put("type", str(p.type))
-                    .put("via", str(p.via)).put("addr", str(p.addr)).put("lan", p.lan)
-                    .put("limit", p.limit).put("persistent", p.persistent).put("battery", p.battery)
-                    .put("links", links))
-        }
-        val ips = JSONArray()
-        for (ip in indirectPeers) {
-            ips.put(JSONObject().put("device", str(ip.device)).put("name", str(ip.name))
-                    .put("type", str(ip.type)).put("via", str(ip.via)))
-        }
-        val ts = JSONArray()
-        for (t in targets) {
-            ts.put(JSONObject().put("target", str(t.target)).put("reason", str(t.reason))
-                    .put("why", t.why.name).put("device", str(t.device)))
-        }
-        return JSONObject().put("device", str(device)).put("name", str(name))
-                .put("type", str(type)).put("state", state.toString()).put("detail", str(detail))
-                .put("suspended", suspended).put("peers", ps).put("indirect_peers", ips)
-                .put("targets", ts).put("relay_count", relayCount)
-    }
-
     /**
-     * Write `status`, as [describe] gives it, stamped with `now`.
+     * Write `status`, as [Snapshot.toJson] gives it, stamped with `now`.
      *
      * Synchronized, because [StatusPublisher] orders the writes of one service instance only. A
      * service being destroyed can still have link threads publishing their teardown while the
@@ -258,64 +259,11 @@ object Status {
         }
     }
 
-    private fun str(s: String?): Any {
-        return s ?: JSONObject.NULL
-    }
-
-    private fun get(o: JSONObject, k: String): String? {
-        return if (o.isNull(k)) null else o.optString(k)
-    }
-
     fun read(ctx: Context): Snapshot {
-        try {
-            FileInputStream(file(ctx)).use { input ->
-                val o = JSONObject(String(input.readAllBytes(), StandardCharsets.UTF_8))
-                val peers = ArrayList<Peer>()
-                val ps = o.optJSONArray("peers")
-                var i = 0
-                while (ps != null && i < ps.length()) {
-                    val p = ps.optJSONObject(i)
-                    if (p != null) {
-                        val links = ArrayList<Leg>()
-                        val ks = p.optJSONArray("links")
-                        for (k in 0 until (ks?.length() ?: 0)) {
-                            val e = ks!!.optJSONObject(k) ?: continue
-                            links.add(Leg(e.optString("device"), e.optBoolean("lan"), e.optLong("limit")))
-                        }
-                        peers.add(Peer(get(p, "device"), get(p, "name"), get(p, "type"),
-                                get(p, "via"), get(p, "addr"), p.optBoolean("lan"), p.optLong("limit"),
-                                p.optBoolean("persistent"), p.optString("battery", "medium"), links))
-                    }
-                    i++
-                }
-                val indirectPeers = ArrayList<IndirectPeer>()
-                val ips = o.optJSONArray("indirect_peers")
-                i = 0
-                while (ips != null && i < ips.length()) {
-                    val ip = ips.optJSONObject(i)
-                    if (ip != null) {
-                        indirectPeers.add(IndirectPeer(get(ip, "device"), get(ip, "name"),
-                                get(ip, "type"), get(ip, "via")))
-                    }
-                    i++
-                }
-                val targets = ArrayList<Target>()
-                val ts = o.optJSONArray("targets")
-                i = 0
-                while (ts != null && i < ts.length()) {
-                    val t = ts.optJSONObject(i)
-                    if (t != null) {
-                        targets.add(Target(get(t, "target"), get(t, "reason"), Why.of(t.optString("why")), get(t, "device")))
-                    }
-                    i++
-                }
-                return Snapshot(get(o, "device"), get(o, "name"), get(o, "type"),
-                        State.of(get(o, "state")), get(o, "detail"),
-                        o.optLong("ts", 0), o.optBoolean("suspended"), peers, indirectPeers, targets,
-                        o.optInt("relay_count", 0))
-            }
+        return try {
+            Snapshot.of(JSONObject(file(ctx).readText()))
         } catch (e: Exception) {
-            return Snapshot(null, null, null, State.STOPPED, null, 0, false, ArrayList(), ArrayList(), ArrayList(), 0)
+            Snapshot.NONE
         }
     }
 }

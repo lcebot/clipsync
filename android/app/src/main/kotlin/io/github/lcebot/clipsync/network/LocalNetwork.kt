@@ -27,3 +27,9 @@ object LocalNetwork {
     fun granted(context: Context): Boolean =
         !required() || context.checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED
 }
+
+/**
+ * May this device look for peers on the LAN and be found there: both the setting and the system have to
+ * allow it. Asked each time, because the permission can be granted while the service runs.
+ */
+internal fun DeviceState.usesLocalNetwork(ctx: Context): Boolean = config().discovery && LocalNetwork.granted(ctx)

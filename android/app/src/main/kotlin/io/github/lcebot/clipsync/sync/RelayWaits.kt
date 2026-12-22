@@ -69,31 +69,6 @@ internal class RelayWaits internal constructor(
     internal enum class Route { RELAY, DIRECT, SKIP }
 
     companion object {
-        // ------------------------------------------------------------------ election
-
-        /**
-         * Priority key for relay election.  Lower array = higher priority; elements are compared
-         * left to right, and `device` breaks ties (the lower wins).  The order is total, so every
-         * node computes the same answer from the same HELLO fields without exchanging an election
-         * message.
-         *
-         * Battery is not in it. A relay on low battery refuses RELAY_ASK on its live reading and the
-         * walk moves on, so the order does not need it, and leaving it out keeps the order the same
-         * on every node however batteries move between one HELLO and the next.
-         */
-        internal fun priorityKey(persistent: Boolean, type: String): IntArray {
-            val typeRank = if ("pc" == type) 2 else if ("tablet" == type) 1 else 0
-            return intArrayOf(if (persistent) 0 else 1, -typeRank)
-        }
-
-        internal fun comparePriority(a: IntArray, deviceA: String, b: IntArray, deviceB: String): Int {
-            for (i in 0 until Math.min(a.size, b.size)) {
-                val c = Integer.compare(a[i], b[i])
-                if (c != 0) return c
-            }
-            return deviceA.compareTo(deviceB)
-        }
-
         /**
          * The two clocks on one step of the relay fallback walk. "Will not do it" comes back at once
          * as RELAY_NO and a relay that dies closes its link, so these only catch one that is alive
@@ -126,47 +101,32 @@ internal class RelayWaits internal constructor(
     }
 
     /**
-     * Compute the candidate list for relay election, sorted by priority (best first).
+     * The devices that can bring a file of `size` here from `offerFrom`, best first, see [RelayElection].
      *
-     * Only nodes that can carry the file are in it: this device and the origin when our own link to
-     * the origin takes `size`, and a LAN peer when its link to the origin, as its roster reports it,
-     * and its link to us both do. A peer whose roster names no link to the origin cannot fetch from
-     * it, so it is no candidate at all. With the limits lifted, every one of them can.
+     * A LAN peer counts only with a link to the origin, as its roster reports it: one that names none
+     * cannot fetch from it. This device is rated by the frozen values every HELLO of its own declares,
+     * because that is how every peer rates it (see [Node.election]).
      */
     internal fun buildCandidateList(offerFrom: String, originConn: LinkConnection, recipients: Set<String>,
                                     size: Long, waived: Boolean): List<String> {
         val cfg = device.config()
-        val direct = waived || size <= originConn.fileLimit(cfg)
-        // Each candidate: [device, persistent, type].
-        val cands = ArrayList<Array<String>>()
-        // Me, by the frozen values every HELLO of mine declares: that is how every peer rates
-        // this device (see Node.frozen).
-        if (direct) {
-            val me = Node.election(ctx)
-            cands.add(arrayOf(Node.device(), me.persistent.toString(), me.type))
-        }
-        // Origin, if on LAN.
-        if (originConn.peerInfo.lan && direct) {
-            cands.add(arrayOf(offerFrom, originConn.peerInfo.persistent.toString(), originConn.peerInfo.type))
-        }
-        // LAN peers that are in the recipient list.
+        val me = Node.election(ctx)
+        val ways = ArrayList<RelayElection.Way>()
         for (peer in peers.links()) {
             val pid = peer.peerDevice()
             if (!peer.isOpen() || pid == offerFrom) continue
             val pc = peer.connection()
             if (!pc.peerInfo.lan || !recipients.contains(pid)) continue
             val leg = peers.leg(pid, offerFrom) ?: continue
-            val mine = pc.fileLimit(cfg)
-            if (waived || size <= Math.min(mine, leg)) {
-                cands.add(arrayOf(pid, pc.peerInfo.persistent.toString(), pc.peerInfo.type))
-            }
+            ways.add(RelayElection.Way(RelayCandidate(pid, pc.peerInfo.persistent, pc.peerInfo.type),
+                    Math.min(pc.fileLimit(cfg), leg)))
         }
-        cands.sortWith { a, b ->
-            comparePriority(
-                priorityKey(java.lang.Boolean.parseBoolean(a[1]), a[2]), a[0],
-                priorityKey(java.lang.Boolean.parseBoolean(b[1]), b[2]), b[0])
-        }
-        return cands.map { it[0] }
+        return RelayElection.order(
+            fetcher = RelayCandidate(Node.device(), me.persistent, me.type),
+            origin = RelayCandidate(offerFrom, originConn.peerInfo.persistent, originConn.peerInfo.type),
+            sameLan = originConn.peerInfo.lan, direct = originConn.fileLimit(cfg),
+            ways = ways, size = size, waived = waived,
+        ).map { it.device }
     }
 
     // ------------------------------------------------------------------ waiting

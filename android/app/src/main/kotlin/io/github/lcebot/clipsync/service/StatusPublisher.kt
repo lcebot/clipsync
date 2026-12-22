@@ -30,7 +30,7 @@ internal class StatusPublisher(
         fun relayingCount(): Int
 
         /** Every dialer, for the targets that are not up. */
-        fun dialers(): List<Discovery.Dialer>
+        fun dialers(): List<Dialer>
 
         /** Why local discovery has found nothing, or null when it has a peer or is not looking. */
         fun discoveryState(): String?
@@ -65,9 +65,8 @@ internal class StatusPublisher(
     /** Orders whole publications, so the file and [lastSaid] always describe the same one. */
     private val lock = Any()
 
-    // The four below are read and written only under [lock].
+    // The three below are read and written only under [lock].
     private var lastState: Status.State = Status.State.STOPPED
-    private var lastDetail: String? = null
 
     /** The last status written, but for its time, so an identical one can be skipped. See [write]. */
     private var lastSaid: String? = null
@@ -79,10 +78,9 @@ internal class StatusPublisher(
     }
 
     /** Say this state, as it is, and write it. */
-    fun set(state: Status.State, detail: String? = null) {
+    fun set(state: Status.State) {
         synchronized(lock) {
             lastState = state
-            lastDetail = detail
             write()
         }
     }
@@ -115,7 +113,7 @@ internal class StatusPublisher(
                 set(if (host.relayingCount() == 0) Status.State.CONNECTED else Status.State.RELAY)
                 return
             }
-            if (!device.isScreenOn()) { set(Status.State.IDLE, "screen off"); return }
+            if (!device.isScreenOn()) { set(Status.State.IDLE); return }
             set(Status.State.CONNECTING)
         }
     }
@@ -131,11 +129,10 @@ internal class StatusPublisher(
             // the address we happened to reach it at. It is that address for a peer that gives no name,
             // so there is never a blank. Its roster too, which is what the share sheet works out the
             // relays from.
-            val links = ArrayList<Status.Leg>()
-            for (e in peers.roster(c.peerDevice) ?: emptyList()) links.add(Status.leg(e.device, e.lan, e.limit))
-            peerList.add(Status.peer(c.peerDevice, i.label, i.type, c.via.toString(),
-                    c.remote.toString().replaceFirst(Regex("^[^/]*/"), ""), i.lan,
-                    c.fileLimit(device.config()), i.persistent, i.battery, links))
+            peerList.add(Status.Peer(device = c.peerDevice, name = i.label, type = i.type,
+                    addr = c.remote.toString().replaceFirst(Regex("^[^/]*/"), ""), lan = i.lan,
+                    limit = c.fileLimit(device.config()), persistent = i.persistent,
+                    links = peers.roster(c.peerDevice).orEmpty().map { Status.Leg(it.device, it.lan, it.limit) }))
         }
         // Indirect peers: ones this device knows about only because a direct peer listed them in its
         // roster (T_PEERS), so they are reachable in two hops but not connected to us.
@@ -153,7 +150,8 @@ internal class StatusPublisher(
                 val pid = entry.device
                 if (pid.isEmpty() || direct.contains(pid) || pid == Node.device()) continue
                 if (!seenIndirect.add(pid)) continue   // dedup across reporters
-                indirectPeers.add(Status.indirectPeer(pid, entry.name, entry.type, reporterName))
+                indirectPeers.add(Status.IndirectPeer(device = pid, name = entry.name, type = entry.type,
+                        via = reporterName))
             }
         }
         // Everything configured that is not up, with its last reason. Three addresses of which one
@@ -180,7 +178,7 @@ internal class StatusPublisher(
             val lastPeer = d.lastPeer
             val byOther = peers.linkTo(lastPeer)
             if (byOther != null && byOther.isOpen()) continue
-            targets.add(Status.target(name, d.lastError, d.lastWhy, lastPeer))
+            targets.add(Status.Target(target = name, reason = d.lastError, why = d.lastWhy, device = lastPeer))
         }
         // Discovery itself, when it is on and has nothing to show for it. Without this the sheet is
         // simply empty in exactly the case someone opens it to understand: the switch is on, no peer
@@ -189,14 +187,16 @@ internal class StatusPublisher(
         // Waiting, not a fault: browsing and finding nothing is a fact about the network, not a
         // failure of this device, and the three ordinary causes are all outside it.
         if (searching != null) {
-            targets.add(Status.target(ctx.getString(R.string.target_discovery), searching, Status.Why.WAITING))
+            targets.add(Status.Target(target = ctx.getString(R.string.target_discovery), reason = searching,
+                    why = Status.Why.WAITING, device = null))
         }
         // Nothing new to say, and something said recently enough: don't say it again. The heartbeat
         // calls in here every thirty seconds whether or not anything moved, and each call would be a
         // synchronous file write plus an inotify event that wakes the UI process to re-parse and
         // re-render an identical snapshot, about 2 900 of each a day on an idle phone.
-        val status = Status.describe(Node.device(), Node.name(), Node.type(ctx), lastState,
-                lastDetail, suspendedOnce, peerList, indirectPeers, targets, host.relayingCount())
+        val status = Status.Snapshot(device = Node.device(), name = Node.name(), type = Node.type(ctx), state = lastState,
+                suspended = suspendedOnce, peers = peerList, indirectPeers = indirectPeers, targets = targets,
+                relayCount = host.relayingCount()).toJson()
         val said = status.toString()
         val now = System.currentTimeMillis()
         if (said == lastSaid && now - lastStatusAt < STATUS_MAX_QUIET_MS) return

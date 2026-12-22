@@ -36,8 +36,10 @@ import io.github.lcebot.clipsync.network.PeerRegistry
 import io.github.lcebot.clipsync.network.SecureChannel
 import io.github.lcebot.clipsync.security.Node
 import io.github.lcebot.clipsync.security.TrustList
+import io.github.lcebot.clipsync.service.Dialer
 import io.github.lcebot.clipsync.service.Discovery
 import io.github.lcebot.clipsync.service.Heartbeat
+import io.github.lcebot.clipsync.service.Listener
 import io.github.lcebot.clipsync.service.Root
 import io.github.lcebot.clipsync.service.Server
 import io.github.lcebot.clipsync.service.ServiceControl
@@ -64,8 +66,9 @@ import java.util.concurrent.Executors
  * - [PeerRegistry]: the live link to each peer, the rosters they report, and letting a peer go;
  * - [KeyRotation]: the key schedule, and agreeing on it with every peer;
  * - [StatusPublisher]: what the UI is told, and when it is worth telling it again;
- * - [Discovery]: the listening socket, the LAN browse and advertisement, and one
- *   [Discovery.Dialer] per target with its own back-off;
+ * - [Listener]: the listening socket and its advertisement on the LAN;
+ * - [Discovery]: the targets and the LAN browse, with one [Dialer] per target that has its own
+ *   back-off;
  * - [FrameRouter]: which of them a frame on a control connection is for;
  * - [Heartbeat]: the PINGs, and the end of a link whose peer takes nothing any more;
  * - [SleepKeeper]: when the links are closed once the screen is off;
@@ -162,7 +165,7 @@ class SyncService : Service() {
      * The device's one monitor.
      *
      * It guards two things that are really one: the clipboard state in [ClipboardBridge],
-     * and the gate every [Discovery.Dialer] sleeps on. The gate's condition reads the pending clip,
+     * and the gate every [Dialer] sleeps on. The gate's condition reads the pending clip,
      * so publishing a clip and waking the diallers has to happen under the same monitor or a dialler
      * can go to sleep a microsecond before the work it was waiting for appears. That is why it is
      * created here and passed in rather than living inside the clipboard: the sleeper is on this
@@ -193,7 +196,7 @@ class SyncService : Service() {
             Node.setLimits(cfg)
         } catch (e: RuntimeException) {
             Logger.w("invalid config: " + e.message + "; open the app and fix it")
-            status.set(Status.State.STOPPED, "invalid config")
+            status.set(Status.State.STOPPED)
             disableAutoStart()
             stopSelf()
             return
@@ -228,7 +231,7 @@ class SyncService : Service() {
         // The handle is seeded here, before the callback exists, and that ordering is the whole
         // point. registerDefaultNetworkCallback delivers the current network immediately, so an
         // unseeded netHandle (0) would make that first delivery look like a network change and
-        // trigger a re-advertisement on top of the one startListening() just made. NsdManager's
+        // trigger a re-advertisement on top of the one the listener just made. NsdManager's
         // unregister is asynchronous, so the two registrations would race, mDNS would resolve the
         // name collision by suffixing, and the device would end up advertising as both "NAME" and
         // "NAME (2)", finding both, building a dialer for each, and recognising itself twice.
@@ -238,7 +241,7 @@ class SyncService : Service() {
         connectivity.registerDefaultNetworkCallback(netCallback)
 
         discovery.syncDialers()
-        discovery.startListening()
+        listener.start()
         heartbeat.start()
         discovery.startBrowsing()
         status.set(Status.State.CONNECTING)
@@ -336,10 +339,10 @@ class SyncService : Service() {
             discovery.forget()
             closeLinks(null, Link::finish)   // the dialers reconnect with the new settings
             discovery.syncDialers()          // ... and the set of targets may itself have changed
-            discovery.startListening()       // the port or the discovery switch may have changed too
+            listener.start()       // the port or the discovery switch may have changed too
             // The service may have been stopped since this was queued, and have closed its listener
             // before the line above opened another.
-            if (!running) discovery.stopListening()
+            if (!running) listener.stop()
             discovery.rebrowse()
             wake()
             files.prune()                    // the retention settings may have changed as well
@@ -353,7 +356,7 @@ class SyncService : Service() {
             unregisterReceiver(screenReceiver)
             try { connectivity.unregisterNetworkCallback(netCallback) } catch (ignored: Exception) {}
             discovery.cancelDialers()
-            discovery.stopListening()
+            listener.stop()
             dropConnection()
             heartbeat.stop()
             discovery.stopBrowsing()
@@ -432,7 +435,7 @@ class SyncService : Service() {
                 // Our advertisement belongs to the network it was registered on. Without this, a
                 // phone that changes Wi-Fi goes on browsing successfully and is never found by
                 // anybody again: no exception, no log line, nothing to notice.
-                discovery.republishAdvert("after a network change")
+                listener.republish("after a network change")
             }
             if (readNetwork(nc) || moved) {
                 Logger.i("network: " + (if (onLan) "lan" else "mobile") + (if (hasNetwork) "" else " (no internet)"))
@@ -731,11 +734,15 @@ class SyncService : Service() {
         override fun links(): Iterable<Link> { return peers.links() }
     })
 
-    private val discovery: Discovery = Discovery(this, lock, peers, serverHandler, linkOwner, device,
+    private val listener = Listener(this, serverHandler, device)
+
+    private val discovery: Discovery = Discovery(this, lock, peers, linkOwner, device,
             object : Discovery.Host {
         override fun onLan(): Boolean { return onLan }
 
         override fun activeNetwork(): Network? { return connectivity.activeNetwork }
+
+        override fun advertiseIfAllowed() { listener.advertiseIfAllowed() }
 
         override fun worthWaking(): Boolean { return clip.worthWaking() }
 
@@ -747,7 +754,7 @@ class SyncService : Service() {
     private val status = StatusPublisher(this, peers, device, object : StatusPublisher.Host {
         override fun relayingCount(): Int { return this@SyncService.relayingCount() }
 
-        override fun dialers(): List<Discovery.Dialer> { return discovery.snapshotDialers() }
+        override fun dialers(): List<Dialer> { return discovery.snapshotDialers() }
 
         override fun discoveryState(): String? { return discovery.state() }
     })
@@ -755,7 +762,7 @@ class SyncService : Service() {
     /**
      * One session with a peer that dialled us.
      *
-     * The mirror of [Discovery.Dialer]'s body with everything about retrying removed, because there
+     * The mirror of [Dialer]'s body with everything about retrying removed, because there
      * is nothing to retry: we did not choose this link and cannot rebuild it. Past the handshake the
      * two are the same thing, using the same [Link], the same registry, and the same
      * broadcast, which is the
