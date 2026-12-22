@@ -25,10 +25,10 @@ DATA_DIR = os.path.join(ROOT, 'data')
 # Here because the launcher, the settings window and nothing else need it, and both import this module.
 SERVICE_FLAG = '--service'
 CONFIG_PATH = os.path.join(DATA_DIR, 'config.json')
-# This installation's identity: an X25519 private key as 64 hex digits, created by
+# What this PC's identity key is derived from, together with the id of the PC: 64 hex digits, created by
 # clipsync.security.identity on first need and never sent anywhere. Secret, so it is written like
 # config.json (see write_private).
-IDENTITY_PATH = os.path.join(DATA_DIR, 'identity.key')
+IDENTITY_PATH = os.path.join(DATA_DIR, 'identity.seed')
 # Which devices have connected with which key (clipsync.security.trust). Holds key ids, not keys, so
 # it is not secret.
 TRUST_PATH = os.path.join(DATA_DIR, 'trust.json')

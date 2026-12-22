@@ -12,7 +12,6 @@ from clipsync.config.settings import Cfg, KeyReplaced, save_schedule
 from clipsync.network.channel import T_KEYS
 from clipsync.network.link import LinkConnection
 from clipsync.network.links import Links
-from clipsync.security.identity import device, short_id
 from clipsync.security.trust import TrustList
 
 log = logging.getLogger('clipsync')
@@ -74,11 +73,6 @@ class KeyRotation:
     def note_link(self, ch: LinkConnection):
         """A control link's HELLO is in, its `device` matching its handshake: put it on the trust
         list of the key that handshake used, on whichever end dialled."""
-        if ch.device == device():
-            # Not refused, because a copied data folder is a working setup until somebody notices,
-            # and the session tells the two apart everywhere it matters.
-            log.warning('%s [%s] holds this PC\'s own identity key; was the data folder copied?',
-                        ch.name, short_id(ch.session))
         self.trust.record(ch.matched_secret, ch.device)
 
     def current(self) -> bytes:

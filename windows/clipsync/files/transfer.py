@@ -46,12 +46,12 @@ from clipsync.network.channel import (HANDSHAKE_READ_TIMEOUT, PROTOCOL_VERSION, 
 from clipsync.network.link import LinkConnection
 from clipsync.network.key_rotation import KeyRotation
 from clipsync.network.links import Links
-from clipsync.security.identity import device, identity, node_name, session_id
+from clipsync.security.identity import device, identity, node_name
 
 log = logging.getLogger('clipsync')
 
 
-_WANT_RETRIES = 3           # how often the receiver re-asks for missing chunks in one session
+_WANT_RETRIES = 3           # how often the receiver re-asks for missing chunks over one link
 _REASK_DEBOUNCE_S = 2.0     # see Transfers.schedule_reask
 # Parallel data connections this end opens for one file, matching Android's `threads` default. Not
 # a configuration key here on purpose: there is no settings window field for it and the number that
@@ -107,7 +107,7 @@ class Fetch:
 
 
 class Push:
-    """One file on its way out to one peer session. Transfers.lock guards the fields."""
+    """One file on its way out to one peer. Transfers.lock guards the fields."""
 
     __slots__ = ('streams', 'stopped')
 
@@ -117,9 +117,9 @@ class Push:
 
 
 def same_peer(a, b) -> bool:
-    """Whether two links reach one device. By session as well as by object, because a link
+    """Whether two links reach one device. By `device` as well as by object, because a link
     displaced by a newer one to the same peer still names the transfers it started."""
-    return a is b or (a is not None and b is not None and bool(a.session) and a.session == b.session)
+    return a is b or (a is not None and b is not None and a.device == b.device)
 
 
 def _hang_up(streams: list):
@@ -160,7 +160,7 @@ class Transfers:
         self.relay_serving, self.host = relay_serving, host
         self.lock = threading.Lock()
         self.fetches: dict[str, Fetch] = {}
-        self.pushes: dict[tuple, Push] = {}          # by (sha, peer session)
+        self.pushes: dict[tuple, Push] = {}          # by (sha, the peer's device)
         # Held while a fetch is looked up and, when there is none, its Partial opened: two links that
         # offer the same file at once must not each open one.
         self.opening = threading.Lock()
@@ -442,7 +442,7 @@ class Transfers:
         """
         with self.lock:
             if held:
-                for key in [k for k in self.pushes if k[1] == ch.session]:
+                for key in [k for k in self.pushes if k[1] == ch.device]:
                     self.pushes.pop(key).stopped = True
             stranded = [f for f in self.fetches.values() if f.over is None and f.origin is ch and not f.running
                         and (held or waiting(f.sha) is None)]
@@ -459,10 +459,10 @@ class Transfers:
         if f is not None:
             self.end(f, how)
 
-    def stop_push(self, sha: str, session: str):
+    def stop_push(self, sha: str, peer: str):
         """A peer called off what this device sends it."""
         with self.lock:
-            p = self.pushes.get((sha, session))
+            p = self.pushes.get((sha, peer))
             if p is not None:
                 p.stopped = True
 
@@ -509,11 +509,10 @@ class Transfers:
             # read the file, so the short handshake leash ends here.
             sock.settimeout(READ_TIMEOUT)
             # A data connection's HELLO is deliberately short: it enrols nothing, so it carries only
-            # what the accepter needs to route it: who we are, and which file this stream is for. The
-            # session names the link it belongs to, which the accepter checks against the identity
-            # this handshake proved.
-            ch.send_json(T_HELLO, {'v': PROTOCOL_VERSION, 'session': session_id(), 'device': device(),
-                                   'name': node_name(), 'role': 'data', 'sha256': sha})
+            # what the accepter needs to route it: who we are, which is also whose link it belongs to,
+            # and which file this stream is for.
+            ch.send_json(T_HELLO, {'v': PROTOCOL_VERSION, 'device': device(), 'name': node_name(),
+                                   'role': 'data', 'sha256': sha})
         except Exception:
             close_quietly(sock)
             raise
@@ -607,7 +606,7 @@ class Transfers:
                 log.warning('%s wants %s but it is not in the cache any more', control.name, sha[:12])
                 control.send_json(T_ABORT, {'sha256': sha, 'reason': 'not available any more'})
                 return
-        key = (sha, control.session)
+        key = (sha, control.device)
         drives = control.drives_transfer()
         with self.lock:
             p = self.pushes.get(key)

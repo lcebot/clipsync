@@ -23,7 +23,7 @@ internal class Push(val ref: FileRef, val ranges: List<IntArray>, val c: LinkCon
     @Volatile private var transfer: Transfer? = null
 
     /** The same file to the same device, which can be over two links while one replaces the other. */
-    fun sameAs(o: Push): Boolean = sha == o.sha && c.peerInfo.session == o.c.peerInfo.session
+    fun sameAs(o: Push): Boolean = sha == o.sha && c.peerDevice == o.c.peerDevice
 
     /** Run `t` for this push, unless it has been stopped by now. */
     fun run(t: Transfer) {
@@ -174,7 +174,7 @@ internal class Pushes internal constructor(
 
     /** The peer at the other end of `c` wants no more of `sha`. */
     internal fun peerAborted(sha: String, c: LinkConnection, reason: String) {
-        for (p in end { it.sha == sha && it.c.peerInfo.session == c.peerInfo.session })
+        for (p in end { it.sha == sha && it.c.peerDevice == c.peerDevice })
             Logger.i("peer aborted upload of " + p.ref.name + ": " + reason)
     }
 

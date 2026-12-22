@@ -61,7 +61,7 @@ internal class FrameRouter(
                 l.ended(Link.End.PEER_BYE)
                 // Recorded against the peer rather than the link, because the dialler that needs to
                 // know may not be the one this arrived on. See PeerRegistry.markIdle.
-                if (Wire.BYE_IDLE == why) peers.markIdle(c.peerInfo.session)
+                if (Wire.BYE_IDLE == why) peers.markIdle(c.peerDevice)
                 l.close()
             }
             Wire.T_RELAY_ASK -> files.relayServing.onRelayAsk(l, Frames.json(f))

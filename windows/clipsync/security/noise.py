@@ -60,7 +60,7 @@ def _load():
 _lib = _load()
 
 
-def generate_private() -> bytes:
+def _generate_private() -> bytes:
     """32 random bytes; X25519 clamps them itself, so any 32 bytes are a valid private key."""
     return os.urandom(_DH_LEN)
 
@@ -216,7 +216,7 @@ class Handshake:
     # -- tokens --
     def _write_e(self, out: bytearray):
         if self.e is None:
-            self.e = generate_private()
+            self.e = _generate_private()
         self.e_pub = public_key(self.e)
         out += self.e_pub
         self.sym.mix_hash(self.e_pub)

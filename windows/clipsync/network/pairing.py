@@ -328,7 +328,7 @@ def join(addrs, salt: bytes, code: str, name: str) -> dict:
             sock.settimeout(_CONNECT_TIMEOUT)
             ch = SecureChannel(sock, identity(), _MAX_FRAME, initiator=True,
                                pair_key=lambda e: _channel_key(code, salt, e))
-            # role=pair, and nothing a configured node would claim: no session, no cursor, no
+            # role=pair, and nothing a configured node would claim: no device, no cursor, no
             # capability flags.  A device without a key has no business enrolling itself into the
             # machinery those fields drive, and its `device` is in the handshake already.
             ch.send_json(T_HELLO, {'v': PROTOCOL_VERSION, 'role': 'pair', 'name': name, 'type': 'pc'})

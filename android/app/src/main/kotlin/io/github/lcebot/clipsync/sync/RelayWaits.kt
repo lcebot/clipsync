@@ -23,7 +23,7 @@ import java.util.concurrent.ConcurrentHashMap
  * beside each other on Wi-Fi. Without this, both pull the whole file over the slow link and the PC
  * uploads it twice. With it, both ends of the LAN compute the *same* priority order from
  * fields that were already in HELLO: a node that can hold a connection while idle beats one that
- * cannot, a PC beats a tablet beats a phone, and the session breaks ties, so the winner pulls from
+ * cannot, a PC beats a tablet beats a phone, and `device` breaks ties, so the winner pulls from
  * the origin and the losers ask the winner to pass it on. The order is
  * total and computed identically everywhere, which is what lets them agree without an election
  * message.
@@ -73,7 +73,7 @@ internal class RelayWaits internal constructor(
 
         /**
          * Priority key for relay election.  Lower array = higher priority; elements are compared
-         * left to right, and the session breaks ties (lower session wins).  The order is total, so every
+         * left to right, and `device` breaks ties (the lower wins).  The order is total, so every
          * node computes the same answer from the same HELLO fields without exchanging an election
          * message.
          *
@@ -86,12 +86,12 @@ internal class RelayWaits internal constructor(
             return intArrayOf(if (persistent) 0 else 1, -typeRank)
         }
 
-        internal fun comparePriority(a: IntArray, sessionA: String, b: IntArray, sessionB: String): Int {
+        internal fun comparePriority(a: IntArray, deviceA: String, b: IntArray, deviceB: String): Int {
             for (i in 0 until Math.min(a.size, b.size)) {
                 val c = Integer.compare(a[i], b[i])
                 if (c != 0) return c
             }
-            return sessionA.compareTo(sessionB)
+            return deviceA.compareTo(deviceB)
         }
 
         /**
@@ -137,13 +137,13 @@ internal class RelayWaits internal constructor(
                                     size: Long, waived: Boolean): List<String> {
         val cfg = device.config()
         val direct = waived || size <= originConn.fileLimit(cfg)
-        // Each candidate: [session, persistent, type].
+        // Each candidate: [device, persistent, type].
         val cands = ArrayList<Array<String>>()
         // Me, by the frozen values every HELLO of mine declares: that is how every peer rates
         // this device (see Node.frozen).
         if (direct) {
             val me = Node.election(ctx)
-            cands.add(arrayOf(Node.session(), me.persistent.toString(), me.type))
+            cands.add(arrayOf(Node.device(), me.persistent.toString(), me.type))
         }
         // Origin, if on LAN.
         if (originConn.peerInfo.lan && direct) {
@@ -151,14 +151,14 @@ internal class RelayWaits internal constructor(
         }
         // LAN peers that are in the recipient list.
         for (peer in peers.links()) {
-            val peerSession = peer.peerSession()
-            if (!peer.isOpen() || peerSession == offerFrom) continue
+            val pid = peer.peerDevice()
+            if (!peer.isOpen() || pid == offerFrom) continue
             val pc = peer.connection()
-            if (!pc.peerInfo.lan || !recipients.contains(peerSession)) continue
-            val leg = peers.leg(peerSession, offerFrom) ?: continue
+            if (!pc.peerInfo.lan || !recipients.contains(pid)) continue
+            val leg = peers.leg(pid, offerFrom) ?: continue
             val mine = pc.fileLimit(cfg)
             if (waived || size <= Math.min(mine, leg)) {
-                cands.add(arrayOf(peerSession, pc.peerInfo.persistent.toString(), pc.peerInfo.type))
+                cands.add(arrayOf(pid, pc.peerInfo.persistent.toString(), pc.peerInfo.type))
             }
         }
         cands.sortWith { a, b ->
@@ -166,9 +166,7 @@ internal class RelayWaits internal constructor(
                 priorityKey(java.lang.Boolean.parseBoolean(a[1]), a[2]), a[0],
                 priorityKey(java.lang.Boolean.parseBoolean(b[1]), b[2]), b[0])
         }
-        val sessions = ArrayList<String>()
-        for (c in cands) sessions.add(c[0])
-        return sessions
+        return cands.map { it[0] }
     }
 
     // ------------------------------------------------------------------ waiting
@@ -188,7 +186,7 @@ internal class RelayWaits internal constructor(
     private class RelayWait(
         @Volatile var offer: Offer,
         @Volatile var origin: Link,
-        val candidates: List<String>,       // priority-sorted sessions (walk order)
+        val candidates: List<String>,       // their devices, best first (walk order)
         val size: Long,
     ) {
         val sha256: String = offer.sha
@@ -218,7 +216,7 @@ internal class RelayWaits internal constructor(
      */
     internal fun originalOf(l: Link, offer: Offer): Offer? {
         val rw = waits[offer.sha] ?: return null
-        return if (l.peerSession() == currentRelayFor(rw)) rw.offer else null
+        return if (l.peerDevice() == currentRelayFor(rw)) rw.offer else null
     }
 
     /**
@@ -283,7 +281,7 @@ internal class RelayWaits internal constructor(
     internal fun legStopped(sha: String, l: Link) {
         if (!l.isOpen()) return
         val rw = waits[sha] ?: return
-        val pid = l.peerSession()
+        val pid = l.peerDevice()
         synchronized(rw) {
             if (pid != currentRelayFor(rw) || rw.over == null) return
             rw.over = null
@@ -310,7 +308,7 @@ internal class RelayWaits internal constructor(
         val candidateIds = buildCandidateList(offer.from, l.connection(), offer.to, size, offer.waived)
         if (candidateIds.isEmpty()) return Route.SKIP
         val best = candidateIds[0]
-        if (best == Node.session() || best == offer.from) return Route.DIRECT
+        if (best == Node.device() || best == offer.from) return Route.DIRECT
         // A higher-priority LAN peer should relay; ask it.
         val wait = RelayWait(offer, l, candidateIds, size)
         waits[sha] = wait
@@ -331,7 +329,7 @@ internal class RelayWaits internal constructor(
         synchronized(rw) {
             if (waits[rw.sha256] !== rw) return false
             val older = offer.olderThan(rw.offer)
-            if (l.peerSession() == rw.origin.peerSession()) {
+            if (l.peerDevice() == rw.origin.peerDevice()) {
                 rw.origin = l
             } else if (!older && !rw.origin.isOpen()) {
                 waits.remove(rw.sha256, rw)
@@ -342,11 +340,11 @@ internal class RelayWaits internal constructor(
         }
     }
 
-    /** @return the session of the relay we are currently asking, or null. */
+    /** @return the `device` of the relay we are currently asking, or null. */
     private fun currentRelayFor(rw: RelayWait): String? {
         if (rw.nextIdx < rw.candidates.size) {
-            val session = rw.candidates[rw.nextIdx]
-            if (session != Node.session() && session != rw.origin.peerSession()) return session
+            val pid = rw.candidates[rw.nextIdx]
+            if (pid != Node.device() && pid != rw.origin.peerDevice()) return pid
         }
         return null
     }
@@ -395,7 +393,7 @@ internal class RelayWaits internal constructor(
         while (rw.nextIdx < rw.candidates.size) {
             if (waits[rw.sha256] !== rw) return false
             val cid = rw.candidates[rw.nextIdx]
-            if (cid == Node.session() || cid == rw.origin.peerSession()) break // reached self or origin
+            if (cid == Node.device() || cid == rw.origin.peerDevice()) break // reached self or origin
             if (rw.failed.contains(cid)) { rw.nextIdx++; continue }
             val relay = peers.linkTo(cid)
             if (relay == null || !relay.isOpen()) { rw.failed.add(cid); rw.nextIdx++; continue }
@@ -445,7 +443,7 @@ internal class RelayWaits internal constructor(
         // Only that we are still waiting on this sha matters; an OK for a wait that has since been
         // satisfied or abandoned is stale and says nothing worth logging.
         val rw = waits[sha] ?: return
-        val pid = l.peerSession()
+        val pid = l.peerDevice()
         synchronized(rw) {
             // Under the wait's lock, where its steps are taken, so that an answer which comes as the
             // relay times out cannot take the clock from the candidate asked next.
@@ -466,7 +464,7 @@ internal class RelayWaits internal constructor(
         val sha: String = msg.optString("sha256")
         val reason: String = msg.optString("reason", "")
         val rw = waits[sha] ?: return
-        val pid = l.peerSession()
+        val pid = l.peerDevice()
         if (Fetch.End.ABORTED.relayNo == reason) {
             // Removed under the wait's lock, where every step of the walk is taken: a walk that
             // passed this relay first leaves the answer stale, and one that would pass it later
@@ -503,20 +501,20 @@ internal class RelayWaits internal constructor(
                 // candidate, whose turn this must not take.
                 if (waits[sha] !== rw || currentRelayFor(rw) != pid) return@schedule
                 try {
-                    val relay = peers.linkTo(l.peerSession())
+                    val relay = peers.linkTo(l.peerDevice())
                     if (relay != null && relay.isOpen()) {
                         relay.connection().sendJson(Wire.T_RELAY_ASK, relayAsk(rw))
-                        armTimeout(rw, l.peerSession(), RELAY_ASK_TIMEOUT_MS)
-                        Logger.i("relay: retrying " + Node.shortId(l.peerSession()) + " for " + Frames.shortSha(sha))
+                        armTimeout(rw, l.peerDevice(), RELAY_ASK_TIMEOUT_MS)
+                        Logger.i("relay: retrying " + Node.shortId(l.peerDevice()) + " for " + Frames.shortSha(sha))
                         false
                     } else {
-                        rw.failed.add(l.peerSession())
+                        rw.failed.add(l.peerDevice())
                         rw.nextIdx++
                         true
                     }
                 } catch (e: Exception) {
-                    Logger.w("relay: retry to " + Node.shortId(l.peerSession()) + " failed: " + e)
-                    rw.failed.add(l.peerSession())
+                    Logger.w("relay: retry to " + Node.shortId(l.peerDevice()) + " failed: " + e)
+                    rw.failed.add(l.peerDevice())
                     rw.nextIdx++
                     true
                 }
@@ -534,8 +532,8 @@ internal class RelayWaits internal constructor(
      */
     internal fun originAborted(sha: String, l: Link): Boolean {
         val rw = waits[sha] ?: return false
-        val pid = l.peerSession()
-        if (pid != rw.origin.peerSession() || !waits.remove(sha, rw)) return false
+        val pid = l.peerDevice()
+        if (pid != rw.origin.peerDevice() || !waits.remove(sha, rw)) return false
         Logger.i("relay: origin " + Node.shortId(pid) + " called off " + Frames.shortSha(sha) + ", stopped waiting")
         return true
     }
@@ -545,12 +543,12 @@ internal class RelayWaits internal constructor(
      *
      * Called once per peer, by whoever let it go, so a candidate is never marked failed twice.
      */
-    internal fun onPeerGone(peerSession: String) {
+    internal fun onPeerGone(pid: String) {
         for (rw in ArrayList(waits.values)) {
             val walkOn = synchronized(rw) {
-                val waitingOnIt = peerSession == currentRelayFor(rw)
+                val waitingOnIt = pid == currentRelayFor(rw)
                 if (waitingOnIt) {
-                    rw.failed.add(peerSession)
+                    rw.failed.add(pid)
                     rw.nextIdx++
                 }
                 waitingOnIt
@@ -569,7 +567,7 @@ internal class RelayWaits internal constructor(
      * ended there, so nobody would send RELAY_NO, and the fetching stage runs no clock.
      */
     internal fun onLinkGone(l: Link) {
-        val pid = l.peerSession()
+        val pid = l.peerDevice()
         for (rw in ArrayList(waits.values)) {
             val again = synchronized(rw) { pid == currentRelayFor(rw) && rw.over === l }
             if (again) askRelay(rw)         // stepWalk asks the same candidate, over its live link

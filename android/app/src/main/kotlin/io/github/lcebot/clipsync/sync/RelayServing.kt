@@ -99,7 +99,7 @@ internal class RelayServing internal constructor(
         val no = refusal(l, sha, msg.optString("from", ""), msg.optLong("size", -1), lifted)
         if (no != null) {
             c.sendJson(Wire.T_RELAY_NO, Frames.shaMsg(sha).put("reason", no.reason))
-            Logger.i("relay: declined " + Frames.shortSha(sha) + " from " + l.peerSession() + " (" + no.why + ")")
+            Logger.i("relay: declined " + Frames.shortSha(sha) + " from " + Node.shortId(l.peerDevice()) + " (" + no.why + ")")
             return
         }
         c.sendJson(Wire.T_RELAY_OK, Frames.shaMsg(sha))
@@ -107,7 +107,7 @@ internal class RelayServing internal constructor(
         // map, and a waiter put into it afterwards would never hear of the file again.
         accepted.compute(sha) { _, w -> (w ?: ConcurrentHashMap.newKeySet<Link>()).apply { add(l) } }
         if (lifted) waivedShas.add(sha)
-        Logger.i("relay: accepted " + Frames.shortSha(sha) + " for " + Node.shortId(l.peerSession()))
+        Logger.i("relay: accepted " + Frames.shortSha(sha) + " for " + Node.shortId(l.peerDevice()))
         host.whenKnown(l, sha) {
             // If we already have the file, offer immediately.
             if (host.cached(sha)) {
@@ -191,13 +191,13 @@ internal class RelayServing internal constructor(
             try {
                 // A relay is a forward: the waiter asked us for this file and must not pass it on
                 // again, or the two of us hand it round the LAN between us.
-                w.connection().sendJson(Wire.T_OFFER, Offer(sha, name, mime, size, 0, 0, Node.session(),
-                    setOf(w.peerSession()), forwarded = true, waived = waived, relayed = true).toJson())
-                Logger.i(if (early) "relay: early offer $name to waiter ${Node.shortId(w.peerSession())} (streaming)"
-                    else "relay: offered $name to waiter ${Node.shortId(w.peerSession())}")
+                w.connection().sendJson(Wire.T_OFFER, Offer(sha, name, mime, size, 0, 0, Node.device(),
+                    setOf(w.peerDevice()), forwarded = true, waived = waived, relayed = true).toJson())
+                Logger.i(if (early) "relay: early offer $name to waiter ${Node.shortId(w.peerDevice())} (streaming)"
+                    else "relay: offered $name to waiter ${Node.shortId(w.peerDevice())}")
             } catch (e: Exception) {
                 Logger.w("relay: " + (if (early) "early offer" else "offer") + " to " +
-                    Node.shortId(w.peerSession()) + " failed: " + e)
+                    Node.shortId(w.peerDevice()) + " failed: " + e)
             }
         }
     }
@@ -223,9 +223,9 @@ internal class RelayServing internal constructor(
             try {
                 w.connection().sendJson(Wire.T_RELAY_NO, Frames.shaMsg(sha).put("reason", how.relayNo))
                 Logger.i("relay: cannot pass on " + Frames.shortSha(sha) + " (" + how.relayNo + "), told " +
-                    Node.shortId(w.peerSession()))
+                    Node.shortId(w.peerDevice()))
             } catch (e: Exception) {
-                Logger.w("relay: telling " + Node.shortId(w.peerSession()) + " so did not work: " + e)
+                Logger.w("relay: telling " + Node.shortId(w.peerDevice()) + " so did not work: " + e)
             }
         }
     }

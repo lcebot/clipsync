@@ -1,7 +1,6 @@
 package io.github.lcebot.clipsync.network
 
 import android.content.Context
-import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.security.Node
 
@@ -44,26 +43,21 @@ class Introduction internal constructor(val hello: Hello, val info: PeerInfo) {
 /**
  * Our half of a pairing declaration: who is asking, and nothing that only a configured node has.
  *
- * Deliberately not [sendHello]: that one carries a session, the version of a clip and the
- * capability flags of a peer, none of which a device without a key has any business claiming,
- * and the session is what the self-check and the dedup map key on, so an unpaired device
- * offering one would be enrolling itself into machinery it is not part of yet.
+ * Deliberately not [sendHello]: that one carries the version of a clip and the capability flags of a
+ * peer, none of which a device without a key has any business claiming.
  */
 internal fun SecureChannel.sendPairHello(ctx: Context) {
     sendJson(Wire.T_HELLO, Hello.pair(Node.name(), Node.type(ctx)).toJson())
 }
 
 /**
- * The control handshake: declare ourselves, then read what the peer declares back.
+ * The dialler's half of the introduction: declare ourselves, then read what the peer declares back.
  *
- * Both directions matter: each end has to learn who the other is in order to tell two peers
- * apart, to notice that two addresses lead to one machine, or to notice that one of them leads
- * back here.
- *
- * Which is the last thing this does: **if the peer's session is ours, the connection is
- * dropped.** Both ends hold the same PSK and the same identity, so the handshake succeeds and
- * the node would otherwise enrol itself as a peer, broadcasting to itself and comparing versions
- * against its own clips. Nothing else says so for certain: an address of this device looks like any other.
+ * Before either, **a connection that led back here is dropped.** Both ends hold the same PSK and the
+ * same identity, so the handshake succeeds, and the node would otherwise enrol itself as a peer,
+ * broadcasting to itself and comparing versions against its own clips. Only the `device` the handshake
+ * proved says so for certain: an address of this device looks like any other. The accepting end sees
+ * the same and closes, see `Server`.
  *
  * @param listenPort see [sendHello]
  * @return the peer's HELLO: the dialler's half of catch-up reads [Hello.clipTs] and
@@ -73,6 +67,7 @@ internal fun SecureChannel.sendPairHello(ctx: Context) {
  * @throws Introduction.SelfConnection when the peer turns out to be this device
  */
 internal fun SecureChannel.hello(ctx: Context, listenPort: Int, clipTs: Long, clipSha: String?): Introduction {
+    if (peerDevice == me.device) throw Introduction.SelfConnection(peerName)
     sendHello(ctx, listenPort, clipTs, clipSha)
     return readHello()
 }
@@ -92,7 +87,7 @@ internal fun SecureChannel.sendHello(ctx: Context, listenPort: Int, clipTs: Long
     // one this channel supplies is onMyLan, which is the dialler's verdict on whether the
     // two are on one LAN. The accepter takes it as final, and so has none of its own to declare.
     val election = Node.election(ctx)
-    val mine = Hello.control(Node.session(), me.device, Node.name(), election.type,
+    val mine = Hello.control(me.device, Node.name(), election.type,
         election.persistent, Node.battery(ctx), clipTs, clipSha, if (inbound) null else onMyLan, listenPort,
         Node.maxText, Node.maxFile, Node.maxFileLocal)
     // Once per process, and here rather than at start-up because this is the only place a real
@@ -108,12 +103,11 @@ internal fun SecureChannel.sendHello(ctx: Context, listenPort: Int, clipTs: Long
  * Parsing is [Hello.parse]'s job; what is left here is everything that is about
  * *this connection* rather than about the message: the version gate, the fields that
  * become a [PeerInfo], the check that the declared `device` is the one the handshake
- * proved, the self-check, and raising the read timeout now that the peer has proved it is one.
+ * proved, and raising the read timeout now that the peer has proved it is one.
  *
  * @return the peer's declaration, both as sent, for the fields only the caller cares about
  *         ([Hello.clipTs], [Hello.clipSha], and on an accepted connection
  *         [Hello.role] and [Hello.sha256]), and as this end takes it
- * @throws Introduction.SelfConnection when the peer turns out to be this device
  */
 internal fun SecureChannel.readHello(): Introduction {
     val f = try {
@@ -142,17 +136,6 @@ internal fun SecureChannel.readHello(): Introduction {
         throw IOException("HELLO names device " + theirs.device + " but the handshake proved " + peerDevice)
     if (Hello.ROLE_DATA == theirs.role) return who
     theirs.audit(them.label)
-    // Protocol 2's premise is that a peer can name itself, and everything downstream assumes it:
-    // a link with no session cannot be deduplicated, cannot be recognised as this device, and
-    // would sit outside the map that the heartbeat, the broadcast and the status all iterate,
-    // running but reaching nobody. Refusing here is much easier to diagnose than that.
-    if (them.session.isEmpty()) throw IOException("peer sent no session")
-    if (them.session == Node.session()) throw Introduction.SelfConnection(peerName)
-    // Not refused: the other device holds a copy of this one's identity file, so the two share a
-    // `device` and trust lists cannot tell them apart. Sessions still can, so the link works.
-    if (remoteStatic.contentEquals(me.publicKey))
-        Logger.w(them.label + " proved this device's own identity key; was identity.key copied" +
-            " from here?")
     return who
 }
 

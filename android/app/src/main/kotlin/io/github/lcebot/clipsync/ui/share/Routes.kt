@@ -16,7 +16,7 @@ import io.github.lcebot.clipsync.sync.RelayWaits
 internal object Routes {
 
     /**
-     * The way to one device. [via] is the relay's session, or null when it fetches from here. [limit] is
+     * The way to one device. [via] is the relay's `device`, or null when it fetches from here. [limit] is
      * the smallest limit along the way, and [over] says the copy only gets there with the limits
      * lifted.
      */
@@ -24,11 +24,12 @@ internal object Routes {
 
     fun plan(ctx: Context, peers: List<Status.Peer>, size: Long): List<Route> {
         // Rated by the frozen values it declares to its peers, as they and RelayWaits rate it.
-        // This sheet runs in the service's process, which froze them.
+        // This sheet runs in the service's process, which froze them. The identity is asked for with the
+        // context, because the sheet can be there before the service has loaded it.
         val d = Node.election(ctx)
-        val me = Candidate(Node.session(), d.persistent, d.type)
+        val me = Candidate(Node.identity(ctx).device, d.persistent, d.type)
         return peers.mapNotNull { p ->
-            if (p.session == null) return@mapNotNull null
+            if (p.device == null) return@mapNotNull null
             // The way it takes as things stand, and otherwise the way it would take with the limits
             // lifted, which is what the question offers.
             elect(me, p, peers, size, waived = false)?.let { (via, limit) -> Route(p, via, limit, false) }
@@ -36,7 +37,7 @@ internal object Routes {
         }
     }
 
-    private class Candidate(val session: String, persistent: Boolean, type: String) {
+    private class Candidate(val device: String, persistent: Boolean, type: String) {
         val key = RelayWaits.priorityKey(persistent, type)
     }
 
@@ -46,12 +47,12 @@ internal object Routes {
      * both legs. The relay has to fetch the copy straight from here, which is all the receiving side
      * can count on too.
      *
-     * @return the relay's session (null for straight from here) and the limit along the way, or null when
+     * @return the relay's `device` (null for straight from here) and the limit along the way, or null when
      *         no way takes the copy
      */
     private fun elect(me: Candidate, p: Status.Peer, peers: List<Status.Peer>, size: Long,
                       waived: Boolean): Pair<String?, Long>? {
-        val pid = p.session ?: return null
+        val pid = p.device ?: return null
         val direct = waived || size <= p.limit
         val cands = ArrayList<Pair<Candidate, Long>>()
         if (direct) {
@@ -59,15 +60,15 @@ internal object Routes {
             if (p.lan) cands.add(me to p.limit)
         }
         for (leg in p.links) {
-            if (!leg.lan || leg.session == pid || leg.session == me.session) continue
-            val r = peers.firstOrNull { it.session == leg.session } ?: continue
+            if (!leg.lan || leg.device == pid || leg.device == me.device) continue
+            val r = peers.firstOrNull { it.device == leg.device } ?: continue
             if (!waived && size > r.limit) continue
             val cap = if (leg.limit > 0) Math.min(r.limit, leg.limit) else r.limit
-            if (waived || size <= cap) cands.add(Candidate(leg.session, r.persistent, r.type ?: "phone") to cap)
+            if (waived || size <= cap) cands.add(Candidate(leg.device, r.persistent, r.type ?: "phone") to cap)
         }
         val best = cands.minWithOrNull { a, b ->
-            RelayWaits.comparePriority(a.first.key, a.first.session, b.first.key, b.first.session)
+            RelayWaits.comparePriority(a.first.key, a.first.device, b.first.key, b.first.device)
         } ?: return null
-        return if (best.first.session == pid || best.first.session == me.session) null to p.limit else best.first.session to best.second
+        return if (best.first.device == pid || best.first.device == me.device) null to p.limit else best.first.device to best.second
     }
 }

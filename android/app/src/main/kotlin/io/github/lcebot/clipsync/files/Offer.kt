@@ -19,9 +19,9 @@ import org.json.JSONObject
  *                  of the wire: [parse] reads a received one into it, so a forward re-normalises the
  *                  version for the next hop simply by passing it on. Kept apart from [seq] because the
  *                  version has to follow each hop's clock and the seen-set key must not change at all.
- * @param from      the session of the device the file is offered from, or for a forward, the
+ * @param from      the `device` the file is offered from, or for a forward, the
  *                  originator's. It is where a relay fetches the file.
- * @param to        the sessions the sender knows of, which are about to have the clip
+ * @param to        the devices the sender knows of, which are about to have the clip
  * @param forwarded false when the sender is passing on a clip of its own, true for a file it
  *                  received. The flag caps forwarding at one hop, exactly as the CLIP frame's does:
  *                  without it a file in a network that is not a tree comes back to a device that has
@@ -79,9 +79,7 @@ internal data class Offer(
         hdr.put("sha256", sha)
         hdr.put("from", from)
         hdr.put("forwarded", forwarded)
-        val sessions = JSONArray()
-        for (session in to) sessions.put(session)
-        hdr.put("to", sessions)
+        hdr.put("to", JSONArray(to))
         if (place != null) {
             hdr.put("bundle", place.group)
             hdr.put("index", place.index)

@@ -294,9 +294,9 @@ internal class Discovery(
      * Not when the peer said it was going to sleep. It dials out itself when it wakes, so its other
      * targets wait out the slow rate they are on, as the one that carried the link does.
      */
-    fun linkReleased(session: String?) {
-        if (session == null || peers.isIdle(session)) return
-        for (d in snapshotDialers()) d.linkReleased(session)
+    fun linkReleased(pid: String?) {
+        if (pid == null || peers.isIdle(pid)) return
+        for (d in snapshotDialers()) d.linkReleased(pid)
     }
 
     /**
@@ -391,13 +391,13 @@ internal class Discovery(
         /**
          * The node the last handshake on this target reached.
          *
-         * The link is gone by the time the dialler asks what its silence means, so the session has to
+         * The link is gone by the time the dialler asks what its silence means, so its `device` has to
          * outlive it, because it is the only handle on [PeerRegistry.isIdle], which is keyed by peer
          * and not by target precisely because a target is not who you reach. The status reads it
          * too, for the sheet.
          */
         @Volatile
-        var lastPeerSession: String? = null
+        var lastPeer: String? = null
 
         private fun note(reason: String?, why: Status.Why) {
             lastError = reason
@@ -451,15 +451,15 @@ internal class Discovery(
             }
         }
 
-        /** The link to `session` is gone. See [Discovery.linkReleased]. */
-        fun linkReleased(session: String) {
-            if (deferredTo?.peerSession() == session) resetBackoff()
+        /** The link to the peer `pid` is gone. See [Discovery.linkReleased]. */
+        fun linkReleased(pid: String) {
+            if (deferredTo?.peerDevice() == pid) resetBackoff()
         }
 
         /** Whether the link this target deferred to has closed, for a peer that is not asleep. */
         private fun deferralLapsed(): Boolean {
             val held = deferredTo ?: return false
-            return !held.isOpen() && !peers.isIdle(held.peerSession())
+            return !held.isOpen() && !peers.isIdle(held.peerDevice())
         }
 
         override fun run() {
@@ -494,7 +494,7 @@ internal class Discovery(
                 // link closes, exactly as it does when this dialler loses a tiebreak itself. Asked
                 // again once that link has closed, because another may have replaced it.
                 if (deferredTo?.isOpen() != true) {
-                    val lp = lastPeerSession
+                    val lp = lastPeer
                     if (lp != null) {
                         val other = peers.linkTo(lp)
                         if (other != null && other.isOpen()) deferredTo = other
@@ -516,7 +516,7 @@ internal class Discovery(
                 try {
                     val opened = open()
                     l = opened
-                    lastPeerSession = opened.peerSession()
+                    lastPeer = opened.peerDevice()
                     val current = take(opened, began)
                     val winner = if (current) peers.register(opened) else null
                     if (!current) {
@@ -576,7 +576,7 @@ internal class Discovery(
                         // better explanation than the last one it gave, and this is also what keeps a
                         // peer switched off while idle from reading as *Idle* for the life of the
                         // process.
-                        val lp = lastPeerSession
+                        val lp = lastPeer
                         if (lp != null) peers.notIdle(lp)
                     }
                 } finally {
@@ -594,9 +594,9 @@ internal class Discovery(
                 //
                 // Another route won, first: it is the only one with somewhere better to point, and
                 // the only one that can lapse on its own when that route closes.
-                val endedPid = if (l != null && l.endedOnPurpose()) l.peerSession() else null
+                val endedPid = if (l != null && l.endedOnPurpose()) l.peerDevice() else null
                 val winner = peers.linkTo(endedPid)
-                val lp = lastPeerSession
+                val lp = lastPeer
                 if (winner != null && winner.isOpen() && winner !== l) {
                     deferredTo = winner
                     note(ctx.getString(R.string.peer_same_as, winner.target), Status.Why.NOTED)

@@ -295,7 +295,7 @@ internal class ClipboardBridge internal constructor(
                 // holds it answers HAVE.
                 if (!isShare && content.sha == current?.sha && !addsToCurrentLocked(content)) return
                 val now = System.currentTimeMillis()
-                val c = Clip(content, now, Node.session())
+                val c = Clip(content, now, Node.device())
                 current = c
                 pending = Pending(c, now)
                 if (isShare) sh.adopted = true
@@ -350,7 +350,7 @@ internal class ClipboardBridge internal constructor(
      * point.
      */
     internal fun sendText(link: Link, clip: Clip, text: Content.Text) {
-        val payload = frame(clip, text, peers.knownPeerSessions(), false)
+        val payload = frame(clip, text, peers.knownPeers(), false)
         if (tooLongFor(link, text, payload)) return
         link.connection().send(Wire.T_CLIP, payload)
         Logger.i("sent local clip to remote ($text)")
@@ -378,9 +378,7 @@ internal class ClipboardBridge internal constructor(
         val j = JSONObject()
         j.put("ts", clip.ts)
         j.put("from", clip.from)
-        val sessions = JSONArray()
-        for (session in to) sessions.put(session)
-        j.put("to", sessions)
+        j.put("to", JSONArray(to))
         j.put("forwarded", forwarded)
         j.put("mime", "text/plain")
         j.put("sha256", text.sha)
@@ -408,7 +406,7 @@ internal class ClipboardBridge internal constructor(
             // mismatch means the two rules disagree or something rewrote the payload. From the outside
             // that looks like "text just does not arrive from that one device," with nothing to explain
             // why. Windows logs the same event.
-            Logger.w("clip from " + l.peerSession() + ": hash mismatch, dropping")
+            Logger.w("clip from " + Node.shortId(l.peerDevice()) + ": hash mismatch, dropping")
             return
         }
 
@@ -435,14 +433,14 @@ internal class ClipboardBridge internal constructor(
             for (i in 0 until toArr.length()) recipients.add(toArr.optString(i, ""))
         }
         recipients.add(remoteFrom)          // the originator already has it
-        recipients.add(Node.session())           // we have it now too
+        recipients.add(Node.device())           // we have it now too
 
         for (peer in peers.links()) {
             if (!peer.isOpen()) continue
-            val peerSession = peer.peerSession()
-            if (recipients.contains(peerSession)) continue
+            val pid = peer.peerDevice()
+            if (recipients.contains(pid)) continue
             if (peer === l) continue             // don't send back to the link it came from
-            val payload = frame(clip, text, recipients + peerSession, true)
+            val payload = frame(clip, text, recipients + pid, true)
             if (tooLongFor(peer, text, payload)) continue
             try {
                 // At its version in this device's clock, because the next hop has an offset for us
@@ -619,7 +617,7 @@ internal class ClipboardBridge internal constructor(
         val size = content.files.sumOf { it.size }
         val out = HashSet<String>()
         for (l in peers.links()) {
-            if (l.isOpen() && host.reaches(l, size, content.limitWaived)) out.add(l.peerSession())
+            if (l.isOpen() && host.reaches(l, size, content.limitWaived)) out.add(l.peerDevice())
         }
         return out
     }
@@ -668,11 +666,11 @@ internal class ClipboardBridge internal constructor(
      * would push the network backwards, and for a file it would cost the peer a download of something
      * that never reaches its clipboard.
      *
-     * HELLO does not say whose clip the peer holds, so its own session stands in as the tie-break.
+     * HELLO does not say whose clip the peer holds, so its own `device` stands in as the tie-break.
      */
     internal fun newsTo(l: Link, clip: Clip): Boolean {
         val theirs = l.localTs(l.peerHello().clipTs)
-        return theirs <= 0 || clip.newerThan(theirs, l.peerSession())
+        return theirs <= 0 || clip.newerThan(theirs, l.peerDevice())
     }
 
     /**

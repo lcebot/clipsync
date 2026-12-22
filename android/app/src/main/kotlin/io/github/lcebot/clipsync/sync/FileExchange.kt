@@ -129,7 +129,7 @@ internal class FileExchange internal constructor(
         // for a lost stream.
         override fun delivered(ref: FileRef, c: LinkConnection) {
             retire(ref)
-            CopyProgress.settled(c.peerInfo.session, ref.sha256)
+            CopyProgress.settled(c.peerDevice, ref.sha256)
         }
     })
 
@@ -168,7 +168,7 @@ internal class FileExchange internal constructor(
      * Two-step: the hash goes out first and the bytes only follow if the peer answers WANT.
      */
     internal fun offer(link: Link, c: Clip) {
-        announce(link, c.content, System.currentTimeMillis(), c.ts, Node.session(), peers.knownPeerSessions(),
+        announce(link, c.content, System.currentTimeMillis(), c.ts, Node.device(), peers.knownPeers(),
                 forwarded = false)
     }
 
@@ -349,12 +349,12 @@ internal class FileExchange internal constructor(
             // The relay we asked: WANT it from there. Its size was checked against our link to it
             // when it was chosen.
             if (!relayWaits.answered(l, sha, fetches.downloading(sha))) {
-                Logger.i("offer: " + o.name + " from relay " + Node.shortId(l.peerSession()) + ", already on its way")
+                Logger.i("offer: " + o.name + " from relay " + Node.shortId(l.peerDevice()) + ", already on its way")
                 return
             }
             // Offered again with nothing arriving: a relay that drives the link holds a WANT for a
             // file it is still receiving, and offers it again once it has it.
-            Logger.i("offer: " + o.name + " from relay " + Node.shortId(l.peerSession()) + ", want directly")
+            Logger.i("offer: " + o.name + " from relay " + Node.shortId(l.peerDevice()) + ", want directly")
             fetches.want(l, o)
             return
         }
@@ -506,7 +506,7 @@ internal class FileExchange internal constructor(
 
     /**
      * Every member of a group is here: put them all on the clipboard, and pass the group on where a
-     * single file would go, under the originator's seq and session.
+     * single file would go, under the originator's seq and `device`.
      */
     private fun applyGroup(g: GroupFetch) {
         val members = (0 until g.count).map { i ->
@@ -538,10 +538,10 @@ internal class FileExchange internal constructor(
      */
     private fun forward(from: Link, o: Offer, content: Content) {
         if (o.forwarded) return
-        val has = o.to + o.from + Node.session()
-        val to = peers.knownPeerSessions() + has
+        val has = o.to + o.from + Node.device()
+        val to = peers.knownPeers() + has
         for (peer in peers.links()) {
-            if (!peer.isOpen() || peer === from || has.contains(peer.peerSession())) continue
+            if (!peer.isOpen() || peer === from || has.contains(peer.peerDevice())) continue
             try {
                 announce(peer, content, o.seq, o.ts, o.from, to, forwarded = true)
             } catch (e: Exception) {
@@ -649,7 +649,7 @@ internal class FileExchange internal constructor(
     internal fun onHave(c: LinkConnection, msg: JSONObject) {
         val sha = msg.optString("sha256")
         val f = answered(sha)
-        CopyProgress.settled(c.peerInfo.session, sha)
+        CopyProgress.settled(c.peerDevice, sha)
         Logger.i("peer already has " + (if (f != null) f.name else Frames.shortSha(sha)) + ", nothing transferred")
     }
 
@@ -657,7 +657,7 @@ internal class FileExchange internal constructor(
         val sha = msg.optString("sha256")
         val f = answered(sha)
         // Not coming to that device at all, so it is not one the copy is waiting for.
-        CopyProgress.declined(c.peerInfo.session, sha)
+        CopyProgress.declined(c.peerDevice, sha)
         Logger.i("peer skipped " + (if (f != null) f.name else Frames.shortSha(sha)) + ": " + msg.optString("reason"))
     }
 

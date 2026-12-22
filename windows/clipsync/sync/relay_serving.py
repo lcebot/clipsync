@@ -12,7 +12,7 @@ from clipsync.files.transfer import FAILED, same_peer
 from clipsync.network.channel import T_OFFER, T_RELAY_NO, T_RELAY_OK
 from clipsync.network.link import LinkConnection
 from clipsync.network.links import Links
-from clipsync.security.identity import session_id
+from clipsync.security.identity import device
 from clipsync.sync.relay_waits import RelayWaits
 
 log = logging.getLogger('clipsync')
@@ -163,7 +163,7 @@ class RelayServing:
                 return
             item = Item.from_path(path, sha=sha)
             offer = Offer(sha, self.files.cache.names.get(sha, item.name), item.mime, item.size,
-                          seq=0, ts=0, author=session_id(), to=())
+                          seq=0, ts=0, author=device(), to=())
         self._offer_on(offer, waiters, waived, 'offered %s to waiter %s')
 
     def early_offer_to_waiters(self, sha: str, f, waiters=None):
@@ -189,6 +189,6 @@ class RelayServing:
         """
         for ch in waiters:
             if self.links.is_live(ch):
-                ch.send_json(T_OFFER, dataclasses.replace(offer, forwarded=True, relayed=True, to=(ch.session,),
+                ch.send_json(T_OFFER, dataclasses.replace(offer, forwarded=True, relayed=True, to=(ch.device,),
                                                           bundle='', limit_waived=waived).frame())
                 log.info('relay: ' + what, offer.name, ch.name)

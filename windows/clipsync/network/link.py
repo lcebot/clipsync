@@ -131,8 +131,8 @@ class LinkConnection:
     def __init__(self, channel: SecureChannel, hello: dict, lan: bool, cfg: Cfg):
         self._channel = channel
         self.sock, self.initiator = channel.sock, channel.initiator
-        self.name, self.session, self.node_type = channel.name, channel.session, channel.node_type
-        self.device, self.remote_static = channel.device, channel.remote_static
+        self.name, self.node_type = channel.name, channel.node_type
+        self.device = channel.device
         self.matched_secret = channel.matched_secret
         self.persistent = bool(hello.get('persistent', False))
         self.battery = str(hello.get('battery', 'medium'))

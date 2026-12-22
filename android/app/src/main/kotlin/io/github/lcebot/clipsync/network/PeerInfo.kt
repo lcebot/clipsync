@@ -6,8 +6,6 @@ package io.github.lcebot.clipsync.network
  *
  * The peer's `device` is not among it, because the handshake proves that one ([SecureChannel.peerDevice]).
  *
- * @param session      The key for link dedup, OFFER recipients and priority tie-breaks. Never empty on a
- *                     peer link, since [readHello] refuses one that names none.
  * @param label        what the peer calls itself, or the address it was reached at when it says nothing
  * @param type         `pc` | `tablet` | `phone`
  * @param persistent   whether the peer can hold a connection while idle, a capability it declares, not a
@@ -32,7 +30,6 @@ package io.github.lcebot.clipsync.network
  * @param maxFileLocal and on links over its LAN
  */
 class PeerInfo private constructor(
-    val session: String,
     val label: String,
     val type: String,
     val persistent: Boolean,
@@ -52,7 +49,7 @@ class PeerInfo private constructor(
          * @param lan        the dialler's verdict, see [PeerInfo.lan]
          */
         fun of(h: Hello, reachedAt: String, remotePort: Int, lan: Boolean): PeerInfo {
-            return PeerInfo(h.session ?: "", h.name.ifEmpty { reachedAt }, h.type, h.persistent, h.battery, lan,
+            return PeerInfo(h.name.ifEmpty { reachedAt }, h.type, h.persistent, h.battery, lan,
                 if (h.has(Hello.K_PORT)) h.port else remotePort, h.dataOut, h.maxText, h.maxFile, h.maxFileLocal)
         }
     }

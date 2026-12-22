@@ -13,7 +13,7 @@ from clipsync.files.offer import Offer, local_ts
 from clipsync.network.channel import FRAME_OVERHEAD, T_CLIP, T_OFFER
 from clipsync.network.link import LinkConnection
 from clipsync.network.links import Links
-from clipsync.security.identity import session_id
+from clipsync.security.identity import device
 
 log = logging.getLogger('clipsync')
 
@@ -45,14 +45,14 @@ class CurrentClip:
         catch-up, names this node, because that is whom a relay would have to fetch it from.
         """
         item = clip.content
-        sessions = tuple(self.links.known_peer_sessions() | set(to))
+        known = tuple(self.links.known_peers() | set(to))
         text_size, frame, offers = 0, b'', []
         if item.kind == 'text':
             text_size = len(item.text.encode('utf-8'))
             msg = {
                 'ts': clip.ts,
                 'from': clip.author,
-                'to': list(sessions),
+                'to': list(known),
                 'forwarded': forwarded,
                 'mime': 'text/plain',
                 'sha256': clip.sha,
@@ -65,8 +65,8 @@ class CurrentClip:
             # Every member of a group at once, under one seq: the receiver fetches them in order
             # itself, so the offers only have to tell it what the group holds.
             seq = seq or int(time.time() * 1000)
-            author = clip.author if forwarded else session_id()
-            offers = [Offer(m.sha256, m.name, m.mime, m.size, seq, clip.ts, author, sessions, forwarded,
+            author = clip.author if forwarded else device()
+            offers = [Offer(m.sha256, m.name, m.mime, m.size, seq, clip.ts, author, known, forwarded,
                             item.limit_waived) for m in item.files()]
             if item.kind == 'files':
                 offers = [dataclasses.replace(o, bundle=item.sha256, index=i, count=len(offers), total=item.size)
@@ -111,11 +111,11 @@ class CurrentClip:
         clip = self.clip
         if clip is None or peer_clip_sha == clip.sha:
             return
-        # HELLO does not carry the author of the peer's clip, so ch.session is an approximation, which
+        # HELLO does not carry the author of the peer's clip, so ch.device is an approximation, which
         # is wrong when that clip was originated by a third node.  The sha check above handles the
         # common case; the author is a tiebreak. A `clip_ts` of 0 says that the peer holds nothing.
         theirs = local_ts(peer_clip_ts, ch)
-        if theirs > 0 and clip.version <= (theirs, ch.session):
+        if theirs > 0 and clip.version <= (theirs, ch.device):
             return
         self.announce(clip, [ch])
 
@@ -196,8 +196,8 @@ class CurrentClip:
         log.info('applied remote(%s) clip locally (%s%s)', origin.name, item,
                  ', forwarded' if forwarded else '')
         self.clipboard.put(item)
-        covered = {*to, clip.author, session_id()}
-        targets = [c for c in others if c.session not in covered]
+        covered = {*to, clip.author, device()}
+        targets = [c for c in others if c.device not in covered]
         if targets and not forwarded:
             self.announce(clip, targets, forwarded=True, to=covered, seq=seq)
         return True

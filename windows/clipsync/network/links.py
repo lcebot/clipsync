@@ -7,7 +7,7 @@ import time
 
 from clipsync.network.channel import BYE_IDLE, T_PEERS
 from clipsync.network.link import LinkConnection
-from clipsync.security.identity import session_id, short_id
+from clipsync.security.identity import device, short_id
 
 log = logging.getLogger('clipsync')
 
@@ -30,15 +30,15 @@ class Links:
     def __init__(self):
         self.lock = threading.Lock()
         self.clients: set[LinkConnection] = set()
-        # The live links, keyed by the peer's session. Keyed by session and not by address because
+        # The live links, keyed by the peer's `device`. By that and not by address because
         # that is what makes a duplicate visible: two names can be two names for one machine, and the
-        # only moment that becomes knowable is when a second handshake returns a session already held.
+        # only moment that becomes knowable is when a second handshake proves a device already held.
         self.by_peer: dict[str, LinkConnection] = {}
         # What each direct peer told us about *its* direct peers, so this node knows the two-hop
         # neighbourhood and can build an OFFER `to` list naming devices it has no connection to.
         # A full snapshot, replaced entirely on each T_PEERS; dropped when the sender disconnects.
         self.indirect: dict[str, list[dict]] = {}
-        # Peers that said BYE {reason: idle}, by session, and that is the whole reason this is a
+        # Peers that said BYE {reason: idle}, by `device`, and that is the whole reason this is a
         # set here rather than a flag on the dialler.
         #
         # Two devices that found each other over mDNS both dial, one of the two links is dropped as
@@ -57,12 +57,12 @@ class Links:
     #
     # The same node can be reachable two ways at once, a listed address *and* its mDNS
     # advertisement, or two listed names pointing at one machine, and both sides may dial each
-    # other in the same moment. When a second connection to a known session appears, three rules decide
+    # other in the same moment. When a second connection to a known device appears, three rules decide
     # which one goes:
     #
     #   1. keep the one whose peer address is on-link, drop the other;
     #   2. if both are on-link or neither is, and the two were opened by *different* nodes, the node
-    #      with the larger session closes the connection it opened;
+    #      with the larger `device` closes the connection it opened;
     #   3. if both were opened by the *same* node, two names for one machine, keep the older.
     #
     # The rules choose between two working links, so an established link they favour has to prove it is
@@ -86,14 +86,14 @@ class Links:
         if old.lan != new.lan:
             return old if new.lan else new                 # 1. keep the one that is on-link
         if old.initiator != new.initiator:
-            # 2. opened by different nodes: the link opened by the *larger* session goes. `initiator`
+            # 2. opened by different nodes: the link opened by the *larger* `device` goes. `initiator`
             # is true for the links this PC opened, so this picks a side, not a link we happen to
             # own.
             #
             # The larger node's link is the one to close; performing it from whichever end notices
             # first is the same close of the same socket, both ends name the same loser, and it
             # does not depend on the larger node having both links registered yet.
-            loser_is_ours = session_id() > str(new.session or '')
+            loser_is_ours = device() > new.device
             return old if old.initiator == loser_is_ours else new
         # 3. same opener, two names for one machine. Keep the older: it is the one already carrying
         # traffic, and `new` is the newer by construction, having registered second.
@@ -106,26 +106,22 @@ class Links:
         :return: None when `ch` is now the link for its peer, or the reason it must be closed with.
                  When the incumbent loses instead it is closed from here and `ch` takes its place.
         """
-        if not ch.session:
-            # HELLO requires one, and without it none of the rules above can be applied: an
-            # anonymous peer cannot be recognised as a duplicate, or as this PC.
-            return 'no session'
         dead = None                        # a link that did not answer, see _answers
         while True:
             with self.lock:
                 # A peer that has just completed a handshake is awake, whatever it said last time it
                 # left. Dropped here and not on the BYE, so it also covers the peer coming back on a
                 # link some *other* thread dialled.
-                self.idle_peers.discard(ch.session)
-                other = self.by_peer.get(ch.session)
+                self.idle_peers.discard(ch.device)
+                other = self.by_peer.get(ch.device)
                 if other is None or other is ch:
                     self.clients.add(ch)
-                    self.by_peer[ch.session] = ch
+                    self.by_peer[ch.device] = ch
                     return None
                 if dead is other or self._duplicate_loser(other, ch) is other:
                     self.clients.discard(other)
                     self.clients.add(ch)
-                    self.by_peer[ch.session] = ch
+                    self.by_peer[ch.device] = ch
                     other.superseded = True
                     break
             # Outside the lock, because the answer arrives through a thread that needs it.
@@ -136,11 +132,11 @@ class Links:
             dead = other
         if dead is other:
             log.info('the %s link to %s [%s] does not answer, replacing it',
-                     'outbound' if other.initiator else 'inbound', other.name, short_id(other.session))
+                     'outbound' if other.initiator else 'inbound', other.name, short_id(other.device))
             other.close()                  # no goodbye: nobody is there to read it
             return None
         log.info('two links to %s [%s], closing the %s one', other.name,
-                 short_id(other.session), 'outbound' if other.initiator else 'inbound')
+                 short_id(other.device), 'outbound' if other.initiator else 'inbound')
         other.bye('duplicate')
         return None
 
@@ -158,7 +154,7 @@ class Links:
             if ch.pongs != before:
                 return True
             with self.lock:
-                if self.by_peer.get(ch.session) is not ch:
+                if self.by_peer.get(ch.device) is not ch:
                     return False           # its own thread found it gone first
             time.sleep(0.02)
         return False
@@ -170,13 +166,13 @@ class Links:
             # Only the link that holds the peer counts. One that lost a duplicate race ends here as well,
             # while the peer is still connected; taking that for the peer leaving would drop its roster
             # and walk away from a relay that is still there.
-            held = bool(ch.session) and self.by_peer.get(ch.session) is ch
+            held = self.by_peer.get(ch.device) is ch
             self.clients.discard(ch)
             if held:
-                del self.by_peer[ch.session]
+                del self.by_peer[ch.device]
                 # Drop what this peer told us about its peers: the roster is a snapshot of one
                 # node's direct links, so with that node gone there is nothing left to vouch for it.
-                self.indirect.pop(ch.session, None)
+                self.indirect.pop(ch.device, None)
         return held
 
     def holds(self, node: str) -> bool:
@@ -188,12 +184,12 @@ class Links:
         """Record an idle goodbye against the peer, whichever link it arrived on.
 
         Called from both ends of every control connection, the accepting one as well as the
-        dialling one, because that is the whole point of keeping it by session: the link that hears
+        dialling one, because that is the whole point of keeping it by peer: the link that hears
         the goodbye is often not the link that would otherwise redial.
         """
-        if reason == BYE_IDLE and ch.session:
+        if reason == BYE_IDLE:
             with self.lock:
-                self.idle_peers.add(ch.session)
+                self.idle_peers.add(ch.device)
 
     def is_idle(self, node: str) -> bool:
         with self.lock:
@@ -205,7 +201,7 @@ class Links:
             with self.lock:
                 self.idle_peers.discard(node)
 
-    def known_peer_sessions(self) -> set:
+    def known_peers(self) -> set:
         """Direct peers ∪ the peers they reported.  The full `to` set for OFFER and CLIP.
 
         Naming a device this node cannot reach is the point: it tells whoever *can* reach it that
@@ -213,10 +209,10 @@ class Links:
         compute a sound relay decision instead of one based on the forwarder's own client list.
         """
         with self.lock:
-            result = {c.session for c in self.clients if c.session}
+            result = {c.device for c in self.clients}
             for entries in self.indirect.values():
                 for entry in entries:
-                    pid = entry.get('session')
+                    pid = entry.get('device')
                     if pid:
                         result.add(pid)
         return result
@@ -242,12 +238,12 @@ class Links:
         with self.lock:
             entries = []
             for c in self.clients:
-                if c.session and c.session != ch.session:
+                if c.device != ch.device:
                     # `lan` and `limit` describe our link to that peer, which is what lets the
                     # receiver of this roster tell whether we could fetch a file for it, and how
                     # large.
                     entries.append({
-                        'session': c.session, 'device': c.device, 'name': c.name,
+                        'device': c.device, 'name': c.name,
                         'type': c.node_type, 'persistent': c.persistent,
                         'battery': c.battery, 'lan': c.lan, 'limit': c.limit,
                     })
@@ -270,17 +266,15 @@ class Links:
         by a received one leaves the right state rather than a half-updated view of somebody else's
         LAN. An empty list is a legitimate value: "I have no other peers right now".
         """
-        if not ch.session:
-            return
         entries = msg.get('peers', [])
         if not isinstance(entries, list):
             return
         with self.lock:
             # A link that no longer holds its peer may still be handling a frame it read before. Its
             # roster would stay for good, because it is dropped only as the link that does hold it ends.
-            if self.by_peer.get(ch.session) is not ch:
+            if self.by_peer.get(ch.device) is not ch:
                 return
-            self.indirect[ch.session] = entries
+            self.indirect[ch.device] = entries
         names = ', '.join(e.get('name', '?') for e in entries) if entries else '(none)'
         log.info('roster from %s: %d peer(s) [%s]', ch.name, len(entries), names)
 
@@ -290,7 +284,7 @@ class Links:
         with self.lock:
             entries = list(self.indirect.get(via, ()))
         for e in entries:
-            if isinstance(e, dict) and e.get('session') == to:
+            if isinstance(e, dict) and e.get('device') == to:
                 return int(e.get('limit', 0))
         return None
 
@@ -303,7 +297,7 @@ class Links:
         wrong.
         """
         with self.lock:
-            entries = self.indirect.get(ch.session or '')
+            entries = self.indirect.get(ch.device)
             entries = list(entries) if entries is not None else None
             peers = dict(self.by_peer)
         if entries is None:
@@ -311,9 +305,9 @@ class Links:
         for e in entries:
             if not isinstance(e, dict) or not e.get('lan'):
                 continue
-            r = peers.get(str(e.get('session', '')))
+            r = peers.get(str(e.get('device', '')))
             if r is None or r is ch:
                 continue
             if size <= min(r.limit, int(e.get('limit', 0))):
-                return r.session
+                return r.device
         return None

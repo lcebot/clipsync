@@ -176,10 +176,9 @@ private fun rowsFor(s: StatusUi): List<SheetRow> {
             name = name,
             fields = listOf(
                 deviceField(me.device),
-                sessionField(me.session),
                 Field(R.string.field_type, me.type.orUnknown(), mono = true),
             ),
-            copy = listOf(name, me.device.orEmpty(), me.session.orEmpty()).joinToString("\n"),
+            copy = listOf(name, me.device.orEmpty()).joinToString("\n"),
         )
     }
     if (s.relayCount > 0) rows += SheetRow.Header("h:relay", R.string.sheet_relaying)
@@ -192,16 +191,15 @@ private fun rowsFor(s: StatusUi): List<SheetRow> {
             val name = p.name.orUnknown()
             val address = p.address.orUnknown()
             rows += SheetRow.Device(
-                key = deviceKey(p.session),
+                key = deviceKey(p.device),
                 group = key,
                 name = name,
                 fields = listOf(
                     deviceField(p.device),
-                    sessionField(p.session),
                     Field(R.string.field_type, p.type.orUnknown(), mono = true),
                     Field(R.string.field_address, address, mono = true),
                 ),
-                copy = listOf(name, p.device.orEmpty(), p.session.orEmpty(), address).joinToString("\n"),
+                copy = listOf(name, p.device.orEmpty(), address).joinToString("\n"),
             )
         }
     }
@@ -213,16 +211,15 @@ private fun rowsFor(s: StatusUi): List<SheetRow> {
         s.indirectPeers.forEach { ip ->
             val name = ip.name.orUnknown()
             rows += SheetRow.Device(
-                key = deviceKey(ip.session),
+                key = deviceKey(ip.device),
                 group = "h:indirect",
                 name = name,
                 fields = listOf(
                     deviceField(ip.device),
-                    sessionField(ip.session),
                     Field(R.string.field_type, ip.type.orUnknown(), mono = true),
                     Field(R.string.field_via, ip.via.orUnknown()),
                 ),
-                copy = listOf(name, ip.device.orEmpty(), ip.session.orEmpty()).joinToString("\n"),
+                copy = listOf(name, ip.device.orEmpty()).joinToString("\n"),
             )
         }
     }
@@ -232,7 +229,7 @@ private fun rowsFor(s: StatusUi): List<SheetRow> {
         s.targets.forEach { t ->
             val target = t.target.orEmpty()
             rows += SheetRow.Device(
-                key = t.peerSession?.let { deviceKey(it) } ?: "t:$target",
+                key = t.device?.let { deviceKey(it) } ?: "t:$target",
                 group = "h:down",
                 name = target,
                 fields = listOf(Field(R.string.field_reason, t.reason.orUnknown(), why = t.why)),
@@ -244,12 +241,9 @@ private fun rowsFor(s: StatusUi): List<SheetRow> {
     return shaped(uniqueKeys(rows))
 }
 
-/** A device id is shown by its first 8 digits, like a session; a copied row carries it whole. */
+/** A device id is shown by its first 8 digits; a copied row carries it whole. */
 private fun deviceField(device: String?) =
-    Field(R.string.field_device, device?.let { Node.shortId(it) }.orUnknown(), mono = true)
-
-private fun sessionField(session: String?) =
-    Field(R.string.field_session, session?.let { Node.shortId(it) }.orUnknown(), mono = true)
+    Field(R.string.field_id, device?.let { Node.shortId(it) }.orUnknown(), mono = true)
 
 /**
  * Each run of devices of one group becomes one segmented group: large corners on the outside of the
@@ -276,7 +270,7 @@ private fun shaped(rows: List<SheetRow>): List<SheetRow> {
 }
 
 /**
- * Keys come from what devices report about themselves, which can repeat (a missing session, one device
+ * Keys come from what devices report about themselves, which can repeat (a missing `device`, one
  * reached two ways); a repeated key crashes a lazy list. Later repeats get a suffix, so the first
  * keeps its identity and animation.
  */
@@ -297,7 +291,7 @@ private fun uniqueKeys(rows: List<SheetRow>): List<SheetRow> {
  * slides to its new place. A target that has reached a device before takes that device's key, so a
  * device dropping out shows as its row moving to the "not connected" group.
  */
-private fun deviceKey(session: String?): String = "d:$session"
+private fun deviceKey(device: String?): String = "d:$device"
 
 private fun String?.orUnknown(): String = if (isNullOrEmpty()) "?" else this
 

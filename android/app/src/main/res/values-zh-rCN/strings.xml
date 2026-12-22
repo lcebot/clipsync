@@ -89,8 +89,7 @@
     <string name="peer_other_key">密钥不一致，请重新配对</string>
     <string name="peer_other_version">两端版本不一致，请更新 ClipSync</string>
     <string name="peer_failed">连接失败，详情见日志</string>
-    <string name="field_device">设备 ID</string>
-    <string name="field_session">会话</string>
+    <string name="field_id">ID</string>
     <string name="field_type">类型</string>
     <string name="field_address">地址</string>
     <string name="field_via">经由</string>

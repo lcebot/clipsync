@@ -12,7 +12,7 @@ from clipsync.network.channel import PROTOCOL_VERSION
 from clipsync.network.link import LinkConnection
 from clipsync.network.key_rotation import KeyRotation
 from clipsync.network.links import Links
-from clipsync.security.identity import declaration, session_id
+from clipsync.security.identity import declaration, device
 from clipsync.sync.current_clip import CurrentClip
 from clipsync.sync.exchange import FileExchange
 
@@ -78,7 +78,7 @@ class SyncState:
                 return
         sha = item.sha256                    # before the lock, because a large file takes its time
         now = time.monotonic()
-        clip = Clip(item, int(time.time() * 1000), session_id())
+        clip = Clip(item, int(time.time() * 1000), device())
         with self.links.lock:
             previous = self.current.clip
             if previous is not None and sha == previous.sha and now - self.last_copy_at < REPEAT_COPY_WINDOW_S:

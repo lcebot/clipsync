@@ -92,7 +92,7 @@ class Clip:
     """
     A clip: its content, and the version that says which of two is newer.
 
-    The version is `(wall-clock ms, session of the node it was copied on)`, compared
+    The version is `(wall-clock ms, device it was copied on)`, compared
     lexicographically, last writer wins. There is no hub and no monotonic sequence number, so this is
     the only answer to "which clip is newer", and it has to be one every node computes the same way.
     `ts` is in this node's clock: an incoming version is normalised by the link's clock offset before

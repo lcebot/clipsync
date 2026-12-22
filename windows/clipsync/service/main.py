@@ -20,7 +20,7 @@ from clipsync.config.schedule import PRE_RETIRE_MS, short_key
 from clipsync.config.settings import Cfg, ConfigError, NoConfigYet, read_config
 from clipsync.files.cache import FileCache
 from clipsync.network.channel import PROTOCOL_VERSION, audit_hello_sent
-from clipsync.security.identity import device, node_name, session_id, short_id
+from clipsync.security.identity import device, node_name
 from clipsync.service.dialler import start_dialling
 from clipsync.service.mdns import mdns_thread
 from clipsync.service.server import server_thread
@@ -285,11 +285,9 @@ def main():
     cfg = Cfg()
     cache = FileCache(cfg)
     state = SyncState(cfg, cache)
-    # First line of every run. The session is per-process (see clipsync.security.identity), so this
-    # is what ties every later "client <session> connected" in this file to the run it belongs to.
-    # Reading the identity here makes the key on first start, before anything dials or listens.
-    log.info('ClipSync %s, session %s, device %s (protocol %d)', node_name(), short_id(session_id()),
-             device(), PROTOCOL_VERSION)
+    # First line of every run. Reading the identity here makes the seed on first start, before anything
+    # dials or listens.
+    log.info('ClipSync %s, device %s (protocol %d)', node_name(), device(), PROTOCOL_VERSION)
 
     # A key with no recorded start date is 55 years old by arithmetic and zero seconds old by
     # intent, and schedule_from_raw resolves that to "now" in memory only, so every restart would

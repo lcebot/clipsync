@@ -1,9 +1,11 @@
 package io.github.lcebot.clipsync.security
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.provider.Settings
 import io.github.lcebot.clipsync.base.AtomicFile
 import io.github.lcebot.clipsync.base.Hex
 import io.github.lcebot.clipsync.base.Logger
@@ -11,73 +13,61 @@ import io.github.lcebot.clipsync.config.Config
 import java.io.File
 import java.io.IOException
 import java.nio.charset.StandardCharsets
-import java.util.UUID
+import java.security.MessageDigest
+import java.security.SecureRandom
 
 /**
- * This device on the network: a session, a device, a type, and what it can promise about
- * staying connected. Every one of these is declared in HELLO and believed by peers; none of them is
- * inferred from an address or a name, and the `device` is also proved by the handshake.
+ * This device on the network: a `device`, a type, and what it can promise about staying connected.
+ * Every one of these is declared in HELLO and believed by peers; none of them is inferred from an
+ * address or a name, and the `device` is also proved by the handshake.
  *
- * **The session is generated once per process and never stored.** It identifies a run, not an
- * installation, and every use of it is within one run: link dedup, the self-connection guard, the
- * recipient list in an OFFER, the priority tie-break. All of those compare sessions that arrived in
- * a HELLO on a connection that is currently open. Nothing compares a session against one from last
- * week.
+ * **The `device` is the one name a node goes by**: the [Noise.fingerprint] of an X25519 identity key.
+ * Links are told apart by it, OFFERs and rosters name it, it breaks ties, the trust list ([TrustList])
+ * records it, and it is how a connection that leads back here is recognised. It cannot be claimed
+ * without the private key, because every handshake proves that key.
  *
- * Persisting it would only buy one thing, a restart being recognised as the same node, at the cost
- * of atomic writes, a half-written failure mode, and, worst, a value people could copy into a
- * collision. Two nodes sharing one session breaks dedup and relay selection in ways that are very
- * hard to trace back to their cause. A fresh UUID per start cannot collide at all.
+ * **The key is derived on each start and stored nowhere.** It is made of two parts:
  *
- * What that costs, accepted deliberately: after an *unclean* restart, a peer that has not
- * yet noticed the old TCP connection is dead sees the returning node as a new one, so for up to one
- * read timeout it holds a live link and a stale one and cannot collapse them by session. That is
- * bounded, self-healing, and costs duplicate delivery rather than lost delivery.
+ * - a random seed, kept in `filesDir/identity.seed`, which nobody else knows;
+ * - the id Android gives this app on this device ([hardware]), which no other device has.
  *
- * **The `device` is the installation's**: the [Noise.fingerprint] of an X25519 identity key that
- * is made on first need, kept in `filesDir/identity.key`, and never sent anywhere. The handshake
- * proves it, so it cannot be claimed without the key, which is what the trust list
- * ([TrustList]) keys on. It is deliberately not the session: a copied identity file (a restored
- * backup, say) makes two devices share one `device`, and that must not break dedup or relay choice.
+ * So this device has the same `device` on every start, while app data copied to another one, seed
+ * included, gives that one a `device` of its own. A stored key would be copied along, and two devices
+ * with one `device` take each other for themselves. Android's id alone would not do either: it is an id
+ * and not a secret, and a key that can be worked out proves nothing.
  */
 object Node {
-    /**
-     * Generated when this class is first touched, which is once per process; the sync service and
-     * the UI run in separate processes and therefore have separate sessions, which is correct: only
-     * the service opens links, and only its session is ever declared.
-     */
-    private val SESSION: String = UUID.randomUUID().toString()
-
-    internal fun session(): String {
-        return SESSION
-    }
-
     /** This installation's identity key pair and the `device` it gives. */
     internal class Identity(val privateKey: ByteArray) {
         val publicKey: ByteArray = Noise.publicKey(privateKey)
         val device: String = Noise.fingerprint(publicKey)
     }
 
-    internal const val IDENTITY_FILE = "identity.key"
+    private const val SEED_FILE = "identity.seed"
+    private const val SEED_LEN = 32
 
     @Volatile private var identity: Identity? = null
 
     /**
-     * This installation's identity, read from [IDENTITY_FILE] or made there on first need, once per
-     * process.
+     * This installation's identity, derived from the seed in [SEED_FILE], which is made there on first
+     * need, and from [hardware]. Worked out once per process and kept.
      *
      * The sync service loads it as it starts. The UI process reads it only to pair, because pairing
      * runs there and its handshake has to prove the same identity the links do; for display the UI
      * learns the `device` from the published status. So two processes can reach the first
-     * creation together, and [loadIdentity] makes the first creator win.
+     * creation together, and [loadSeed] makes the first creator win.
      */
     internal fun identity(ctx: Context): Identity {
         identity?.let { return it }
         synchronized(this) {
             identity?.let { return it }
-            val loaded = loadIdentity(File(ctx.applicationContext.filesDir, IDENTITY_FILE))
-            identity = loaded
-            return loaded
+            val hash = MessageDigest.getInstance("SHA-256")
+            hash.update("clipsync identity key".toByteArray(StandardCharsets.US_ASCII))
+            hash.update(loadSeed(File(ctx.applicationContext.filesDir, SEED_FILE)))
+            hash.update(hardware(ctx).toByteArray(StandardCharsets.UTF_8))
+            val made = Identity(hash.digest())
+            identity = made
+            return made
         }
     }
 
@@ -87,43 +77,58 @@ object Node {
     }
 
     /**
-     * Read the key, or make one. A file that exists and does not hold a key is replaced, with a
-     * warning: the device then looks new to its peers' trust lists, which costs at most a pairing
-     * for a peer that later comes back on an old key. A file that cannot be read at all is an
-     * error rather than a reason to replace it.
+     * A text that is the same on every start of this device and another on every other one.
      *
-     * Looking and creating are one step under [AtomicFile.locked], so a key another process got there with
-     * first is read rather than overwritten.
+     * ANDROID_ID differs per device, per user of it and per signing key of the app, and lasts until a
+     * factory reset, so it also tells a clone in a second profile from the original. It needs no
+     * permission, unlike a serial number.
      */
-    private fun loadIdentity(file: File): Identity {
-        return AtomicFile.locked(file) { readIdentity(file) ?: makeIdentity(file) }
+    @SuppressLint("HardwareIds")               // an id of the hardware is what this is for, and it stays here
+    private fun hardware(ctx: Context): String {
+        val id = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID)
+        if (!id.isNullOrEmpty()) return id
+        // Better than nothing, which would be the same on every device that gives none.
+        Logger.w("identity: Android gives no id of this device, so its model stands in for one")
+        return Build.MANUFACTURER + "|" + Build.MODEL + "|" + Build.DEVICE
     }
 
-    /** A new key, saved to `file` whatever it held. */
-    private fun makeIdentity(file: File): Identity {
+    /**
+     * Read the seed, or make one. A file that exists and does not hold a seed is replaced, with a
+     * warning: the device then looks new to its peers' trust lists, which costs at most a pairing
+     * for a device that comes back on an old key. A file that cannot be read at all is an
+     * error rather than a reason to replace it.
+     *
+     * Looking and creating are one step under [AtomicFile.locked], so a seed another process got there with
+     * first is read rather than overwritten.
+     */
+    private fun loadSeed(file: File): ByteArray {
+        return AtomicFile.locked(file) { readSeed(file) ?: makeSeed(file) }
+    }
+
+    /** A new seed, saved to `file` whatever it held. */
+    private fun makeSeed(file: File): ByteArray {
         if (file.exists()) {
-            Logger.w("identity: " + file.name + " does not hold a key; making a new one," +
+            Logger.w("identity: " + file.name + " does not hold a seed; making a new one," +
                     " so this device looks new to its peers' trust lists")
         }
-        val fresh = Noise.generatePrivate()
+        val seed = ByteArray(SEED_LEN)
+        SecureRandom().nextBytes(seed)
         try {
             AtomicFile.write(file) { out ->
-                out.write((Hex.encode(fresh) + "\n").toByteArray(StandardCharsets.US_ASCII))
+                out.write((Hex.encode(seed) + "\n").toByteArray(StandardCharsets.US_ASCII))
             }
         } catch (e: IOException) {
             Logger.w("identity: could not save " + file.name + " (" + e + "); the next start" +
-                    " makes another key")
+                    " makes another one")
         }
-        val made = Identity(fresh)
-        Logger.i("identity: made a new identity key, device " + shortId(made.device))
-        return made
+        return seed
     }
 
-    /** The key in `file`, or null when there is no file or it does not hold one. */
-    private fun readIdentity(file: File): Identity? {
+    /** The seed in `file`, or null when there is no file or it does not hold one. */
+    private fun readSeed(file: File): ByteArray? {
         if (!file.exists()) return null
-        val key = Hex.decode(String(file.readBytes(), StandardCharsets.US_ASCII).trim())
-        return if (key != null && key.size == Noise.DH_LEN) Identity(key) else null
+        val seed = Hex.decode(String(file.readBytes(), StandardCharsets.US_ASCII).trim())
+        return if (seed != null && seed.size == SEED_LEN) seed else null
     }
 
     /**
@@ -144,8 +149,8 @@ object Node {
     }
 
     /**
-     * The first 8 characters of a session or a `device`, which is what logs and the peer list show
-     * beside the friendly name.
+     * The first 8 characters of a `device`, which is what logs and the peer list show beside the
+     * friendly name.
      */
     fun shortId(id: String?): String {
         return if (id == null) "?" else id.substring(0, Math.min(8, id.length))
@@ -205,7 +210,7 @@ object Node {
      * [type] when a foldable opens out past 600 dp. So both are read once, at service start and at
      * every reload, and every HELLO declares the frozen values and the election here rates this
      * device by them as well. That way every node's order agrees, which is the one thing the shared
-     * order exists for: with a live value, a charger plugged in mid-session would make this end
+     * order exists for: with a live value, a charger plugged in later would make this end
      * pick a different relay from everyone else. A reload drops every link, so the next HELLOs
      * carry what it froze. A change in charge in between waits for that; RELAY_ASK still refuses
      * on the live battery reading.

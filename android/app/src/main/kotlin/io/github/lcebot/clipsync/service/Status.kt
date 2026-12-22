@@ -25,11 +25,9 @@ object Status {
     private val classLock = Any()
 
     /**
-     * A live link, as the UI needs to show it. [session] is its run, which everything that routes
-     * keys on; [device] is its installation, as its handshake proved it.
+     * A live link, as the UI needs to show it. [device] is who is there, as its handshake proved it.
      */
     class Peer internal constructor(
-        val session: String?,
         val device: String?,
         val name: String?,
         val type: String?,
@@ -45,8 +43,8 @@ object Status {
         val links: List<Leg> = emptyList(),
     )
 
-    /** One link a peer reported, by the session at its far end. */
-    class Leg internal constructor(val session: String, val lan: Boolean, val limit: Long)
+    /** One link a peer reported, by the device at its far end. */
+    class Leg internal constructor(val device: String, val lan: Boolean, val limit: Long)
 
     /**
      * What the device as a whole is doing. Each one answers "what do I do now" differently, which is
@@ -117,10 +115,9 @@ object Status {
 
     /**
      * A peer this device knows about only because a direct peer listed it in its roster (T_PEERS),
-     * so it is two hops away rather than connected. [device] is its installation as the reporter gave it.
+     * so it is two hops away rather than connected. [device] is as the reporter gave it.
      */
     class IndirectPeer internal constructor(
-        val session: String?,
         val device: String?,
         val name: String?,
         val type: String?,
@@ -128,22 +125,20 @@ object Status {
     )
 
     /**
-     * A configured target that is not connected, and why. [peerSession] is the session it reached
+     * A configured target that is not connected, and why. [device] is the one it reached
      * last time, when it has reached one, so the sheet can show the row as that device moving between
      * groups rather than as one row leaving and another arriving.
      */
-    class Target internal constructor(target: String?, reason: String?, why: Why?, peerSession: String?) {
+    class Target internal constructor(target: String?, reason: String?, why: Why?, device: String?) {
         val target: String? = target
         val reason: String? = reason
         val why: Why = why ?: Why.WAITING
-        val peerSession: String? = peerSession
+        val device: String? = device
     }
 
     class Snapshot internal constructor(
         /** This installation's `device`, from its identity key; null when the service has not said. */
         val device: String?,
-        /** The service process's session, which the UI process cannot know from its own. */
-        val session: String?,
         /** This device's name and type as its peers see them. */
         val name: String?,
         val type: String?,
@@ -181,21 +176,21 @@ object Status {
     }
 
     // Factories rather than public constructors: the service builds these, the UI only reads them.
-    fun peer(session: String?, device: String?, name: String?, type: String?, via: String?, addr: String?,
+    fun peer(device: String?, name: String?, type: String?, via: String?, addr: String?,
              lan: Boolean, limit: Long, persistent: Boolean, battery: String, links: List<Leg>): Peer {
-        return Peer(session, device, name, type, via, addr, lan, limit, persistent, battery, links)
+        return Peer(device, name, type, via, addr, lan, limit, persistent, battery, links)
     }
 
-    fun leg(session: String, lan: Boolean, limit: Long): Leg {
-        return Leg(session, lan, limit)
+    fun leg(device: String, lan: Boolean, limit: Long): Leg {
+        return Leg(device, lan, limit)
     }
 
-    fun indirectPeer(session: String?, device: String?, name: String?, type: String?, via: String?): IndirectPeer {
-        return IndirectPeer(session, device, name, type, via)
+    fun indirectPeer(device: String?, name: String?, type: String?, via: String?): IndirectPeer {
+        return IndirectPeer(device, name, type, via)
     }
 
-    fun target(target: String?, reason: String?, why: Why?, peerSession: String? = null): Target {
-        return Target(target, reason, why, peerSession)
+    fun target(target: String?, reason: String?, why: Why?, device: String? = null): Target {
+        return Target(target, reason, why, device)
     }
 
     /**
@@ -209,15 +204,15 @@ object Status {
     }
 
     /** The status file's content, but for the moment it was written, which [write] adds. */
-    fun describe(device: String?, session: String?, name: String?, type: String?,
+    fun describe(device: String?, name: String?, type: String?,
                  state: State, detail: String?, suspended: Boolean,
                  peers: List<Peer>, indirectPeers: List<IndirectPeer>,
                  targets: List<Target>, relayCount: Int): JSONObject {
         val ps = JSONArray()
         for (p in peers) {
             val links = JSONArray()
-            for (k in p.links) links.put(JSONObject().put("session", k.session).put("lan", k.lan).put("limit", k.limit))
-            ps.put(JSONObject().put("session", str(p.session)).put("device", str(p.device))
+            for (k in p.links) links.put(JSONObject().put("device", k.device).put("lan", k.lan).put("limit", k.limit))
+            ps.put(JSONObject().put("device", str(p.device))
                     .put("name", str(p.name)).put("type", str(p.type))
                     .put("via", str(p.via)).put("addr", str(p.addr)).put("lan", p.lan)
                     .put("limit", p.limit).put("persistent", p.persistent).put("battery", p.battery)
@@ -225,15 +220,15 @@ object Status {
         }
         val ips = JSONArray()
         for (ip in indirectPeers) {
-            ips.put(JSONObject().put("session", str(ip.session)).put("device", str(ip.device)).put("name", str(ip.name))
+            ips.put(JSONObject().put("device", str(ip.device)).put("name", str(ip.name))
                     .put("type", str(ip.type)).put("via", str(ip.via)))
         }
         val ts = JSONArray()
         for (t in targets) {
             ts.put(JSONObject().put("target", str(t.target)).put("reason", str(t.reason))
-                    .put("why", t.why.name).put("peer", str(t.peerSession)))
+                    .put("why", t.why.name).put("device", str(t.device)))
         }
-        return JSONObject().put("device", str(device)).put("session", str(session)).put("name", str(name))
+        return JSONObject().put("device", str(device)).put("name", str(name))
                 .put("type", str(type)).put("state", state.toString()).put("detail", str(detail))
                 .put("suspended", suspended).put("peers", ps).put("indirect_peers", ips)
                 .put("targets", ts).put("relay_count", relayCount)
@@ -285,9 +280,9 @@ object Status {
                         val ks = p.optJSONArray("links")
                         for (k in 0 until (ks?.length() ?: 0)) {
                             val e = ks!!.optJSONObject(k) ?: continue
-                            links.add(Leg(e.optString("session"), e.optBoolean("lan"), e.optLong("limit")))
+                            links.add(Leg(e.optString("device"), e.optBoolean("lan"), e.optLong("limit")))
                         }
-                        peers.add(Peer(get(p, "session"), get(p, "device"), get(p, "name"), get(p, "type"),
+                        peers.add(Peer(get(p, "device"), get(p, "name"), get(p, "type"),
                                 get(p, "via"), get(p, "addr"), p.optBoolean("lan"), p.optLong("limit"),
                                 p.optBoolean("persistent"), p.optString("battery", "medium"), links))
                     }
@@ -299,7 +294,7 @@ object Status {
                 while (ips != null && i < ips.length()) {
                     val ip = ips.optJSONObject(i)
                     if (ip != null) {
-                        indirectPeers.add(IndirectPeer(get(ip, "session"), get(ip, "device"), get(ip, "name"),
+                        indirectPeers.add(IndirectPeer(get(ip, "device"), get(ip, "name"),
                                 get(ip, "type"), get(ip, "via")))
                     }
                     i++
@@ -310,17 +305,17 @@ object Status {
                 while (ts != null && i < ts.length()) {
                     val t = ts.optJSONObject(i)
                     if (t != null) {
-                        targets.add(Target(get(t, "target"), get(t, "reason"), Why.of(t.optString("why")), get(t, "peer")))
+                        targets.add(Target(get(t, "target"), get(t, "reason"), Why.of(t.optString("why")), get(t, "device")))
                     }
                     i++
                 }
-                return Snapshot(get(o, "device"), get(o, "session"), get(o, "name"), get(o, "type"),
+                return Snapshot(get(o, "device"), get(o, "name"), get(o, "type"),
                         State.of(get(o, "state")), get(o, "detail"),
                         o.optLong("ts", 0), o.optBoolean("suspended"), peers, indirectPeers, targets,
                         o.optInt("relay_count", 0))
             }
         } catch (e: Exception) {
-            return Snapshot(null, null, null, null, State.STOPPED, null, 0, false, ArrayList(), ArrayList(), ArrayList(), 0)
+            return Snapshot(null, null, null, State.STOPPED, null, 0, false, ArrayList(), ArrayList(), ArrayList(), 0)
         }
     }
 }

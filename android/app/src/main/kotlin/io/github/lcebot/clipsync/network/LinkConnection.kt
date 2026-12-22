@@ -45,7 +45,6 @@ class LinkConnection internal constructor(
     val inbound: Boolean get() = channel.inbound
     val remote: InetSocketAddress get() = channel.remote
     val network: Network? get() = channel.network
-    val remoteStatic: ByteArray get() = channel.remoteStatic
     val peerDevice: String get() = channel.peerDevice
     val matchedSecret: ByteArray get() = channel.matchedSecret
     internal val me: Node.Identity get() = channel.me

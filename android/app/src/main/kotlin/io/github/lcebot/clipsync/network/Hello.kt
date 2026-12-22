@@ -28,10 +28,9 @@ import java.util.TreeSet
  *
  * ```
  *   v           "v"            int      protocol version; both ends must match exactly
- *   session     "session"      string   this run's session: the key for link dedup and the
- *                                       self-check, and what `from`, `to` and rosters name
- *   device      "device"       string   which installation: the fingerprint of the identity key the
- *                                       handshake proved, which the receiver checks against it
+ *   device      "device"       string   who this is: the fingerprint of the identity key the handshake
+ *                                       proved, which the receiver checks against it. It is also what
+ *                                       `from`, `to` and rosters name
  *   name        "name"         string   the name a human sees
  *   type        "type"         string   "pc" | "tablet" | "phone"
  *   persistent  "persistent"   bool     can this node hold a connection while idle
@@ -57,13 +56,11 @@ import java.util.TreeSet
  *
  * Immutable, and parsed with `opt*` throughout: a HELLO arrives from the network, so a
  * missing or mistyped field is a peer bug, not an exception path. The one field whose absence is
- * fatal (`session` on a peer link) is checked by [readHello], because what to
+ * fatal (`device`, on every connection but a pairing one) is checked by [readHello], because what to
  * do about it is a connection decision.
  */
 class Hello private constructor(
     @JvmField val v: Int,
-    /** Null when the peer sent none; that is the one absence [readHello] refuses a peer link for. */
-    @JvmField val session: String?,
     /** Null when the peer sent none, which [readHello] refuses on a peer link or a data connection. */
     @JvmField val device: String?,
     /** "" when absent; the caller falls back to the address it dialled. */
@@ -100,7 +97,7 @@ class Hello private constructor(
      * Nothing here can be answered from the field values. [audit] and [auditSent]
      * have to distinguish "the peer sent `lan=false`" from "the peer sent no `lan`", and
      * [toJson] has to reproduce the exact set a given kind of HELLO is supposed to contain:
-     * a data connection's HELLO is six fields, and filling the others with defaults would be a
+     * a data connection's HELLO is five fields, and filling the others with defaults would be a
      * wire change dressed up as tidiness.
      */
     private val present: Set<String> = Collections.unmodifiableSet(present)
@@ -128,7 +125,6 @@ class Hello private constructor(
     fun toJson(): JSONObject {
         val o = JSONObject()
         if (present.contains(K_V)) o.put(K_V, v)
-        if (present.contains(K_SESSION)) o.put(K_SESSION, session)
         if (present.contains(K_DEVICE)) o.put(K_DEVICE, device)
         if (present.contains(K_NAME)) o.put(K_NAME, name)
         if (present.contains(K_TYPE)) o.put(K_TYPE, type)
@@ -158,7 +154,7 @@ class Hello private constructor(
      * a field to [control] and not to the contract; that is the same job `audit_hello_sent`
      * does on the Windows side, where it runs once at start-up for the same reason.
      *
-     * Once, not per connection: the answer cannot change within a run, and a line per session
+     * Once, not per connection: the answer cannot change within a run, and a line per link
      * would be noise rather than a finding. [HELLO_OPTIONAL] applies on this side too:
      * `clip_sha` is left out by a node with an empty clipboard, and that is a state, not an
      * omission.
@@ -182,7 +178,7 @@ class Hello private constructor(
      * a field, the other never reads it, and the feature that field exists for simply does not
      * happen: no exception, no timeout, nothing in either log. The two sets above make that
      * checkable at the one moment both halves are in hand, and the cost is a comparison of a dozen
-     * strings once per session.
+     * strings once per link.
      *
      * Their upkeep is the honest cost: they are maintained by hand beside the methods they
      * describe, so a new field added to one and not to the set here makes this line lie in the
@@ -207,7 +203,6 @@ class Hello private constructor(
     companion object {
         // ---- JSON keys, named once so the table above cannot drift from the code below.
         internal const val K_V = "v"
-        internal const val K_SESSION = "session"
         internal const val K_DEVICE = "device"
         internal const val K_NAME = "name"
         internal const val K_TYPE = "type"
@@ -241,16 +236,16 @@ class Hello private constructor(
          * election rates it by as well.
          */
         fun control(
-            session: String, device: String, name: String, type: String, persistent: Boolean,
+            device: String, name: String, type: String, persistent: Boolean,
             battery: String, clipTs: Long, clipSha: String?, lan: Boolean?, port: Int,
             maxText: Long, maxFile: Long, maxFileLocal: Long,
         ): Hello {
             val keys: MutableSet<String> = LinkedHashSet()
-            Collections.addAll(keys, K_V, K_SESSION, K_DEVICE, K_NAME, K_TYPE, K_PERSISTENT, K_BATTERY, K_CLIP_TS)
+            Collections.addAll(keys, K_V, K_DEVICE, K_NAME, K_TYPE, K_PERSISTENT, K_BATTERY, K_CLIP_TS)
             if (clipSha != null) keys.add(K_CLIP_SHA)
             if (lan != null) keys.add(K_LAN)
             Collections.addAll(keys, K_PORT, K_DATA_OUT, K_CLOCK, K_MAX_TEXT, K_MAX_FILE, K_MAX_FILE_LOCAL)
-            return Hello(Wire.PROTOCOL_VERSION, session, device, name, type, "", clipSha ?: "",
+            return Hello(Wire.PROTOCOL_VERSION, device, name, type, "", clipSha ?: "",
                 "", persistent, true, lan ?: false, battery, clipTs, System.currentTimeMillis(), port,
                 maxText, maxFile, maxFileLocal, keys)
         }
@@ -260,31 +255,29 @@ class Hello private constructor(
          *
          * Deliberately not a peer's HELLO. It carries no capability flags and no clipboard state
          * because nothing on the far side enrols a data connection as a peer; `role` is read
-         * before any of that happens. The session is here so the accepting node can tell whose
-         * transfer these bytes belong to, and the `device` so it can check, as on a peer link,
-         * that the identity the handshake proved is the one declared.
+         * before any of that happens. The `device` says whose link these bytes belong to, and is checked
+         * against the identity the handshake proved, as on a peer link.
          */
-        fun data(session: String, device: String, name: String, sha256: String): Hello {
+        fun data(device: String, name: String, sha256: String): Hello {
             val keys: MutableSet<String> = LinkedHashSet()
-            Collections.addAll(keys, K_V, K_SESSION, K_DEVICE, K_NAME, K_ROLE, K_SHA256)
-            return Hello(Wire.PROTOCOL_VERSION, session, device, name, "?", ROLE_DATA, "", sha256,
+            Collections.addAll(keys, K_V, K_DEVICE, K_NAME, K_ROLE, K_SHA256)
+            return Hello(Wire.PROTOCOL_VERSION, device, name, "?", ROLE_DATA, "", sha256,
                 false, false, false, "medium", 0, 0, 0, 0, 0, 0, keys)
         }
 
         /**
          * A pairing client's declaration: who is asking, and nothing that only a configured node has.
          *
-         * No session on purpose. The session is what the self-check and the link dedup key on, so an
-         * unpaired device offering one would be enrolling itself into machinery it is not part of
-         * yet. No `device` either: the provider takes that from the identity the handshake proved,
-         * which is the only place it can be trusted from. What it does send, a name and a device type, is exactly what the provider puts in front of
-         * the user before handing the key over, and it is authenticated by nothing but the code, which
-         * is the point: a guesser still has to appear under a name the person recognises.
+         * No `device` on purpose: the provider takes that from the identity the handshake proved, which
+         * is the only place it can be trusted from. What it does send, a name and a device type, is
+         * exactly what the provider puts in front of the user before handing the key over, and it is
+         * authenticated by nothing but the code, which is the point: a guesser still has to appear
+         * under a name the person recognises.
          */
         fun pair(name: String, type: String): Hello {
             val keys: MutableSet<String> = LinkedHashSet()
             Collections.addAll(keys, K_V, K_ROLE, K_NAME, K_TYPE)
-            return Hello(Wire.PROTOCOL_VERSION, null, null, name, type, ROLE_PAIR, "", "",
+            return Hello(Wire.PROTOCOL_VERSION, null, name, type, ROLE_PAIR, "", "",
                 false, false, false, "medium", 0, 0, 0, 0, 0, 0, keys)
         }
 
@@ -295,7 +288,6 @@ class Hello private constructor(
             while (it.hasNext()) keys.add(it.next())
             return Hello(
                 o.optInt(K_V, -1),
-                if (o.opt(K_SESSION) == null) null else o.optString(K_SESSION),
                 if (o.opt(K_DEVICE) == null) null else o.optString(K_DEVICE),
                 o.optString(K_NAME, ""),
                 o.optString(K_TYPE, "?"),
@@ -320,12 +312,12 @@ class Hello private constructor(
          * [auditSent] says so in the log when they have drifted apart.
          */
         internal val HELLO_SENT: Set<String> = java.util.Set.of(
-            K_V, K_SESSION, K_DEVICE, K_NAME, K_TYPE, K_PERSISTENT, K_BATTERY, K_CLIP_TS, K_CLIP_SHA,
+            K_V, K_DEVICE, K_NAME, K_TYPE, K_PERSISTENT, K_BATTERY, K_CLIP_TS, K_CLIP_SHA,
             K_LAN, K_PORT, K_DATA_OUT, K_CLOCK, K_MAX_TEXT, K_MAX_FILE, K_MAX_FILE_LOCAL)
 
         /** Fields this end actually consumes from a peer's HELLO. Keep in lockstep with [parse]. */
         internal val HELLO_READ: Set<String> = java.util.Set.of(
-            K_V, K_SESSION, K_DEVICE, K_NAME, K_TYPE, K_PERSISTENT, K_BATTERY, K_PORT, K_DATA_OUT, K_LAN,
+            K_V, K_DEVICE, K_NAME, K_TYPE, K_PERSISTENT, K_BATTERY, K_PORT, K_DATA_OUT, K_LAN,
             K_ROLE, K_CLIP_TS, K_CLIP_SHA, K_CLOCK, K_MAX_TEXT, K_MAX_FILE, K_MAX_FILE_LOCAL)
 
         /**

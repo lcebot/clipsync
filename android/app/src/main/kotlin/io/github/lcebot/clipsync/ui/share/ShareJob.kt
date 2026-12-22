@@ -115,7 +115,7 @@ internal object ShareJob {
     ) {
         /** Whom the limits keep the copy from: devices, or kinds of link while no device is connected. */
         val refused: Set<String?> =
-            if (routes.isNotEmpty()) routes.filter { it.over }.mapTo(HashSet()) { it.peer.session }
+            if (routes.isNotEmpty()) routes.filter { it.over }.mapTo(HashSet()) { it.peer.device }
             else setOfNotNull("lan".takeIf { total > lan }, "internet".takeIf { total > internet })
     }
 
@@ -221,12 +221,12 @@ internal object ShareJob {
         val out = ArrayList<Device>()
         val placed = HashSet<String?>()
         fun place(rt: Routes.Route) {
-            if (!placed.add(rt.peer.session)) return
+            if (!placed.add(rt.peer.device)) return
             // The last leg of a relayed copy is the relay's LAN, which is how it was chosen.
             out.add(Device(rt.peer.name ?: "?", rt.via != null || rt.peer.lan, rt.limit, rt.over, rt.via != null))
-            for (c in routes) if (c.via != null && c.via == rt.peer.session) place(c)
+            for (c in routes) if (c.via != null && c.via == rt.peer.device) place(c)
         }
-        for (rt in routes) if (rt.via == null || routes.none { it.peer.session == rt.via }) place(rt)
+        for (rt in routes) if (rt.via == null || routes.none { it.peer.device == rt.via }) place(rt)
         // Whatever a loop in stale rosters left out still gets a row.
         for (rt in routes) place(rt)
         return out

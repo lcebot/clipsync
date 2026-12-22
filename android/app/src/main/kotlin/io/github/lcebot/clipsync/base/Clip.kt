@@ -73,7 +73,7 @@ internal sealed interface Content {
  * let an old file claim to be the newest clip.
  *
  * @param ts   when it was copied, in this device's clock
- * @param from the session of the device it was copied on
+ * @param from the device it was copied on
  */
 internal class Clip(val content: Content, val ts: Long, val from: String) {
     val sha: String get() = content.sha

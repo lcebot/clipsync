@@ -135,10 +135,9 @@ internal object Connections {
             // and its first frame waits on the file, a chunk read from wherever it lives, which
             // is no reason to call it silent.
             c.setSoTimeout(SecureChannel.READ_TIMEOUT_MS)
-            // The session is here so an accepting peer can tell whose transfer this is; the sha
-            // names which file. Everything a peer link declares is deliberately absent: see
-            // Hello.data.
-            c.sendJson(Wire.T_HELLO, Hello.data(Node.session(), c.me.device, name, sha256).toJson())
+            // The sha names which file this is for, and the handshake says whose transfer it is.
+            // Everything a peer link declares is deliberately absent: see Hello.data.
+            c.sendJson(Wire.T_HELLO, Hello.data(c.me.device, name, sha256).toJson())
             c
         }
     }

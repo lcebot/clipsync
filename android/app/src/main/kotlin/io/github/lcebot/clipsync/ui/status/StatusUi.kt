@@ -66,7 +66,6 @@ data class StatusUi(
 @Immutable
 data class PeerUi(
     val device: String?,
-    val session: String?,
     val name: String?,
     val type: String?,
     val address: String?,
@@ -74,10 +73,10 @@ data class PeerUi(
 )
 
 @Immutable
-data class IndirectPeerUi(val device: String?, val session: String?, val name: String?, val type: String?, val via: String?)
+data class IndirectPeerUi(val device: String?, val name: String?, val type: String?, val via: String?)
 
 @Immutable
-data class TargetUi(val target: String?, val reason: String?, val why: Status.Why, val peerSession: String?)
+data class TargetUi(val target: String?, val reason: String?, val why: Status.Why, val device: String?)
 
 /**
  * The rules from one status snapshot to the screen.
@@ -103,12 +102,12 @@ object StatusRules {
             Status.State.CONNECTED -> R.string.state_connected
             Status.State.RELAY -> R.string.state_relay
         }
-        val self = if (killed || stopped) null else PeerUi(s.device, s.session, s.name, s.type, null, lan = false)
-        val peers = if (killed) emptyList() else s.peers.map { PeerUi(it.device, it.session, it.name, it.type, it.addr, it.lan) }
+        val self = if (killed || stopped) null else PeerUi(s.device, s.name, s.type, null, lan = false)
+        val peers = if (killed) emptyList() else s.peers.map { PeerUi(it.device, it.name, it.type, it.addr, it.lan) }
         val indirect = if (killed) emptyList() else s.indirectPeers.map {
-            IndirectPeerUi(it.device, it.session, it.name, it.type, it.via)
+            IndirectPeerUi(it.device, it.name, it.type, it.via)
         }
-        val targets = if (killed) emptyList() else s.targets.map { TargetUi(it.target, it.reason, it.why, it.peerSession) }
+        val targets = if (killed) emptyList() else s.targets.map { TargetUi(it.target, it.reason, it.why, it.device) }
 
         val battery = when {
             exemptFromBatteryOptimisation && !s.suspended -> StatusUi.Battery.HIDDEN

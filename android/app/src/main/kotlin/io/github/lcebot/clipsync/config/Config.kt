@@ -426,8 +426,8 @@ class Config private constructor(p: Properties) {
 
         /**
          * The whole peer list: every entry valid, no repeats, and at least one entry. An address of this
-         * device is no problem: it cannot be told by its spelling, and the dialer finds out by the session
-         * in the HELLO that comes back.
+         * device is no problem: it cannot be told by its spelling, and the dialer finds out by the
+         * `device` the handshake proves.
          */
         fun checkAddresses(stored: String): ConfigProblem? {
             val seen = ArrayList<String>()

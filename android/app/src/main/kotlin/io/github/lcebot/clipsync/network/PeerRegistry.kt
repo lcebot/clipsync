@@ -30,15 +30,13 @@ internal class PeerRegistry(
     private val onPeerGone: (String) -> Unit,
 ) {
     /**
-     * One peer a direct peer reported: its session and `device`, what it calls itself, and that
-     * peer's link to it.
+     * One peer a direct peer reported: its `device`, what it calls itself, and that peer's link to it.
      *
      * [lan] and [limit] describe the reporter's link, not ours, which is what lets this device tell
      * whether the reporter could fetch a file for that peer, and how large. [device] is as the reporter
      * learned it from that peer's handshake; this device can only take its word for it.
      */
     internal class RosterEntry(
-        val session: String,
         val device: String,
         val name: String,
         val type: String,
@@ -49,7 +47,7 @@ internal class PeerRegistry(
     ) {
         /** The entry as T_PEERS carries it. The one place the frame's fields are written. */
         fun toJson(): JSONObject {
-            return JSONObject().put("session", session).put("device", device).put("name", name).put("type", type)
+            return JSONObject().put("device", device).put("name", name).put("type", type)
                     .put("persistent", persistent).put("battery", battery)
                     .put("lan", lan).put("limit", limit)
         }
@@ -57,7 +55,7 @@ internal class PeerRegistry(
         companion object {
             /** The one place the frame's fields are read. A malformed field takes a harmless default. */
             fun of(o: JSONObject): RosterEntry {
-                return RosterEntry(o.optString("session", ""), o.optString("device", ""), o.optString("name", "?"),
+                return RosterEntry(o.optString("device", ""), o.optString("name", "?"),
                         o.optString("type", "?"), o.optBoolean("persistent", false),
                         o.optString("battery", "medium"), o.optBoolean("lan", false),
                         o.optLong("limit", 0))
@@ -70,7 +68,7 @@ internal class PeerRegistry(
          * Which of two links to one peer has to go.
          *
          * Three rules, in order: keep the one on the LAN; if the two were opened by different nodes,
-         * close the one the larger session opened; otherwise keep the older.
+         * close the one the larger `device` opened; otherwise keep the older.
          *
          * Both ends compute this from the same three facts: whether each link is on-link, which node
          * opened it, and which is older; so they reach the same verdict independently, which is the
@@ -89,11 +87,11 @@ internal class PeerRegistry(
             val cb = b.connection()
             if (ca.peerInfo.lan != cb.peerInfo.lan) return if (cb.peerInfo.lan) a else b     // 1. keep the on-link one
             if (ca.inbound != cb.inbound) {
-                // 2. opened by different nodes: the link opened by the larger session goes. The rule gives
+                // 2. opened by different nodes: the link opened by the larger device goes. The rule gives
                 // that close to the larger node; doing it from whichever end notices first closes the
                 // same socket, because both ends name the same loser, and does not wait on the other end
                 // having registered both links yet.
-                val oursLoses = Node.session().compareTo(cb.peerInfo.session) > 0
+                val oursLoses = Node.device().compareTo(cb.peerDevice) > 0
                 return if (ca.inbound != oursLoses) a else b
             }
             return b   // 3. same opener: keep the older, which is the one already carrying traffic
@@ -101,22 +99,23 @@ internal class PeerRegistry(
     }
 
     /**
-     * The live links, keyed by the peer's session.
+     * The live links, keyed by the peer's `device`.
      *
-     * Keyed by session and not by target because that is what makes a duplicate visible: two
+     * Keyed by it and not by target because that is what makes a duplicate visible: two
      * targets can be two names for one machine, and the only moment that becomes knowable is when the
-     * second HELLO names a session the map already holds.
+     * second handshake proves a device the map already holds. It is the same after a restart too, so
+     * a peer that comes back takes the place of the link it left behind.
      */
     private val byPeer: MutableMap<String, Link> = ConcurrentHashMap()
 
     /**
-     * What each direct peer last reported in T_PEERS, by its session. A full snapshot, replaced on
+     * What each direct peer last reported in T_PEERS, by its `device`. A full snapshot, replaced on
      * every frame and never merged.
      */
     private val rosters: MutableMap<String, List<RosterEntry>> = ConcurrentHashMap()
 
     /**
-     * Peers that said they were going idle, by session.
+     * Peers that said they were going idle, by `device`.
      *
      * By **peer**, not by dialler, and that is the whole reason this set exists rather than a
      * field on the Dialer. Two devices that found each other over mDNS both dial, one of the two
@@ -135,9 +134,9 @@ internal class PeerRegistry(
         return byPeer.values
     }
 
-    /** The link registered for one peer session, or null. */
-    fun linkTo(peerSession: String?): Link? {
-        return if (peerSession == null) null else byPeer[peerSession]
+    /** The link registered for one peer, or null. */
+    fun linkTo(device: String?): Link? {
+        return if (device == null) null else byPeer[device]
     }
 
     fun isEmpty(): Boolean {
@@ -150,22 +149,22 @@ internal class PeerRegistry(
     }
 
     /** The roster one direct peer reported, or null when it has not reported one. */
-    fun roster(peerSession: String?): List<RosterEntry>? {
-        return if (peerSession == null) null else rosters[peerSession]
+    fun roster(device: String?): List<RosterEntry>? {
+        return if (device == null) null else rosters[device]
     }
 
     /** The peer said it was going idle. Recorded against the peer, see [idlePeers]. */
-    fun markIdle(peerSession: String) {
-        idlePeers.add(peerSession)
+    fun markIdle(device: String) {
+        idlePeers.add(device)
     }
 
-    fun isIdle(peerSession: String): Boolean {
-        return idlePeers.contains(peerSession)
+    fun isIdle(device: String): Boolean {
+        return idlePeers.contains(device)
     }
 
     /** It did not answer a dial, so it is not merely asleep. */
-    fun notIdle(peerSession: String) {
-        idlePeers.remove(peerSession)
+    fun notIdle(device: String) {
+        idlePeers.remove(device)
     }
 
     /**
@@ -175,13 +174,13 @@ internal class PeerRegistry(
      * and what a relay election is computed over: a node this device cannot reach but its peer can
      * is still a node that is about to get this clip.
      */
-    fun knownPeerSessions(): Set<String> {
+    fun knownPeers(): Set<String> {
         val result: MutableSet<String> = java.util.HashSet()
         for (peer in byPeer.values) {
-            if (peer.isOpen()) result.add(peer.peerSession())
+            if (peer.isOpen()) result.add(peer.peerDevice())
         }
         for (entries in rosters.values) {
-            for (e in entries) if (e.session.isNotEmpty()) result.add(e.session)
+            for (e in entries) if (e.device.isNotEmpty()) result.add(e.device)
         }
         return result
     }
@@ -189,23 +188,23 @@ internal class PeerRegistry(
     /** The limit of `via`'s link to `to`, from `via`'s roster, or null when it has no such link. */
     fun leg(via: String, to: String): Long? {
         val entries = rosters[via] ?: return null
-        for (e in entries) if (e.session == to) return e.limit
+        for (e in entries) if (e.device == to) return e.limit
         return null
     }
 
     /**
      * A peer that could fetch a file of `size` from this device and pass it on to the peer at
-     * `l`, which its own link cannot carry: its session, null when there is none, or "" when `l`'s
+     * `l`, which its own link cannot carry: its `device`, null when there is none, or "" when `l`'s
      * peer has not said who it reaches yet and nobody can tell.
      */
     fun relayRoute(l: Link, size: Long): String? {
-        val entries = rosters[l.peerSession()] ?: return ""
+        val entries = rosters[l.peerDevice()] ?: return ""
         for (e in entries) {
             if (!e.lan) continue
-            val r = byPeer[e.session] ?: continue
+            val r = byPeer[e.device] ?: continue
             if (r === l || !r.isOpen()) continue
             val mine = r.connection().fileLimit(config())
-            if (size <= Math.min(mine, e.limit)) return r.peerSession()
+            if (size <= Math.min(mine, e.limit)) return r.peerDevice()
         }
         return null
     }
@@ -218,7 +217,7 @@ internal class PeerRegistry(
      *
      * Two targets can be two names for one machine: a listed address and its mDNS
      * advertisement, or two listed addresses; and it is only here, with the handshake done and a
-     * session in hand, that this becomes knowable.
+     * `device` in hand, that this becomes knowable.
      *
      * All three dedup rules in [duplicateLoser] apply, because the device accepts as well as
      * dials: rule 3 covers two links this device opened, and the other two need the peer to have
@@ -230,38 +229,38 @@ internal class PeerRegistry(
      * [Link.PROBE_MS], which is why this must be called on the thread that owns `l`.
      */
     fun register(l: Link): Link? {
-        val session = l.peerSession()
+        val device = l.peerDevice()
         // A peer that has just completed a handshake is awake, whatever it said last time it left.
-        idlePeers.remove(session)
+        idlePeers.remove(device)
         while (true) {
-            val other = byPeer.putIfAbsent(session, l)
+            val other = byPeer.putIfAbsent(device, l)
             if (other == null || other === l) return null
             // It died between the handshake and now. replace() and not put(): a third link may have
             // registered in the meantime, and overwriting it unconditionally would lose it from the
             // map while it went on running, invisible to the heartbeat, the broadcast and the status.
             if (!other.isOpen()) {
-                if (byPeer.replace(session, other, l)) return null
+                if (byPeer.replace(device, other, l)) return null
                 continue                               // someone got there first; re-read and re-decide
             }
             if (duplicateLoser(other, l) === l) {
                 if (!other.answers()) {
                     // Closed while it was being asked, so the branch above is the one that applies.
                     if (!other.isOpen()) continue
-                    if (!byPeer.replace(session, other, l)) continue
-                    Logger.i("the link to " + other.target + " [" + Node.shortId(session) +
+                    if (!byPeer.replace(device, other, l)) continue
+                    Logger.i("the link to " + other.target + " [" + Node.shortId(device) +
                             "] does not answer: replacing it")
                     other.ended(Link.End.SUPERSEDED)
                     // No goodbye: nobody is there to read it.
                     other.close()
                     return null
                 }
-                Logger.i(l.target + " is " + other.target + " by another name [" + Node.shortId(session) +
+                Logger.i(l.target + " is " + other.target + " by another name [" + Node.shortId(device) +
                         "]: closing the new link")
                 l.bye("duplicate")
                 return other                           // the caller defers to this link, not forever
             }
-            if (!byPeer.replace(session, other, l)) continue
-            Logger.i(l.target + " and " + other.target + " are one peer [" + Node.shortId(session) +
+            if (!byPeer.replace(device, other, l)) continue
+            Logger.i(l.target + " and " + other.target + " are one peer [" + Node.shortId(device) +
                     "]: closing the " + (if (other.connection().inbound) "inbound" else "outbound") + " link")
             other.ended(Link.End.SUPERSEDED)   // so its owner defers instead of redialling into this one
             other.bye("duplicate")
@@ -283,7 +282,7 @@ internal class PeerRegistry(
      * appearing in their two-hop view, and walking any relay wait that was counting on it.
      */
     fun release(l: Link) {
-        val pid = l.peerSession()
+        val pid = l.peerDevice()
         var held = false
         byPeer.computeIfPresent(pid) { _, now ->
             held = now === l
@@ -323,12 +322,12 @@ internal class PeerRegistry(
         val entries = ArrayList<RosterEntry>()
         for (peer in byPeer.values) {
             val pc = peer.connection()
-            val pid = pc.peerInfo.session
-            if (peer.isOpen() && pid != c.peerInfo.session) {
+            val pid = pc.peerDevice
+            if (peer.isOpen() && pid != c.peerDevice) {
                 // Our link to that peer, which is what lets the receiver of this roster tell
                 // whether we could fetch a file for it, and how large.
                 val i = pc.peerInfo
-                entries.add(RosterEntry(pid, pc.peerDevice, i.label, i.type, i.persistent, i.battery, i.lan,
+                entries.add(RosterEntry(pid, i.label, i.type, i.persistent, i.battery, i.lan,
                         pc.fileLimit(config())))
             }
         }
@@ -351,7 +350,7 @@ internal class PeerRegistry(
      */
     fun onPeers(l: Link, msg: JSONObject) {
         val c = l.connection()
-        val pid = c.peerInfo.session
+        val pid = c.peerDevice
         val arr = msg.optJSONArray("peers") ?: JSONArray()
         val entries = ArrayList<RosterEntry>(arr.length())
         for (i in 0 until arr.length()) {

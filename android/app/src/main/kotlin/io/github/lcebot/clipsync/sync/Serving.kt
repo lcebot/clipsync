@@ -133,7 +133,7 @@ internal class Serving internal constructor(
                 for (i in r[0] until r[1]) {
                     val len = src.read(i, buf)
                     c.sendChunk(i, buf, len)
-                    CopyProgress.sent(to.session, sha, len.toLong())
+                    CopyProgress.sent(c.peerDevice, sha, len.toLong())
                 }
         }
         c.sendJson(Wire.T_END, Frames.shaMsg(sha))

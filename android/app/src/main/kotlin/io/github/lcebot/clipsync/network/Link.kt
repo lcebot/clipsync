@@ -201,9 +201,9 @@ internal class Link private constructor(
         return conn
     }
 
-    /** The peer's session, known once its HELLO is read. */
-    internal fun peerSession(): String {
-        return conn.peerInfo.session
+    /** Who is at the other end, as its handshake proved. */
+    internal fun peerDevice(): String {
+        return conn.peerDevice
     }
 
     internal fun isOpen(): Boolean {

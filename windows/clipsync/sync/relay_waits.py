@@ -13,7 +13,7 @@ from clipsync.files.transfer import ABORTED, same_peer
 from clipsync.network.channel import T_RELAY_ASK
 from clipsync.network.link import LinkConnection
 from clipsync.network.links import Links
-from clipsync.security.identity import session_id, short_id
+from clipsync.security.identity import device, short_id
 
 log = logging.getLogger('clipsync')
 
@@ -30,8 +30,8 @@ _RELAY_START_TIMEOUT_S = 15
 def _priority_key(persistent: bool, node_type: str) -> tuple:
     """Comparable priority tuple for relay election: lower is higher priority.
 
-    One total order, compared left to right: `(persistent, type, session)`, where pc beats tablet
-    beats phone. The caller appends the session as the last component, and that is what makes the order
+    One total order, compared left to right: `(persistent, type, device)`, where pc beats tablet
+    beats phone. The caller appends the `device` as the last component, and that is what makes the order
     **total**: every node computes the same answer from the same declarations, so the relay is
     derived rather than elected and not one message is exchanged to decide it.
 
@@ -70,7 +70,7 @@ class RelayWait:
         self.offer = offer             # the newest one, see RelayWaits.renew
         self.origin = origin           # LinkConnection of the originator
         self.source = offer.author     # whom a relay fetches from, which is what `candidates` is for
-        self.candidates = candidates   # priority-sorted sessions
+        self.candidates = candidates   # their devices, best first
         # What the candidates were chosen for: the size the limits are checked against (a group's
         # total for one of its files), whether the originator lifted the limits, and whether this
         # node may fall back to fetching from the origin itself once the walk runs out.
@@ -157,7 +157,7 @@ class RelayWaits:
         # lists, so nobody would ask it to relay and it would never ask anyone else either, and the
         # file would go the expensive way round with no log line anywhere saying why.
         if direct:
-            cands.append((session_id(), _priority_key(not self.cfg.relay_opt_out, 'pc')))
+            cands.append((device(), _priority_key(not self.cfg.relay_opt_out, 'pc')))
         # Origin, if on LAN.
         if origin_ch.lan and direct:
             cands.append((offer_from, _priority_key(origin_ch.persistent, origin_ch.node_type)))
@@ -175,10 +175,10 @@ class RelayWaits:
         return [c[0] for c in cands]
 
     def current_for(self, rw: RelayWait):
-        """Return the session of the relay we are currently asking, or None."""
+        """Return the `device` of the relay we are currently asking, or None."""
         if rw.next_idx < len(rw.candidates):
             cid = rw.candidates[rw.next_idx]
-            if cid != session_id() and cid != rw.origin.session:
+            if cid != device() and cid != rw.origin.device:
                 return cid
         return None
 
@@ -248,7 +248,7 @@ class RelayWaits:
                 if self.waits.get(rw.sha) is not rw:
                     return                         # the file is here, or was called off at its origin
                 cid = rw.candidates[rw.next_idx] if rw.next_idx < len(rw.candidates) else None
-                if cid is None or cid == session_id() or cid == rw.origin.session:
+                if cid is None or cid == device() or cid == rw.origin.device:
                     # Reached the end, this node or the origin, so the walk is over. Decided in the
                     # step that found the wait still in force: a file called off at its origin must
                     # not be asked of it.
@@ -293,9 +293,9 @@ class RelayWaits:
         again: a RELAY_NO decides if one comes, and the walk moves on if none does, because a relay
         that already handed the file on has none left to send."""
         with self.lock:
-            if rw.fetching and relay.session == self.current_for(rw):
+            if rw.fetching and relay.device == self.current_for(rw):
                 rw.fetching = False
-                self._arm_locked(rw, relay.session, _RELAY_START_TIMEOUT_S)
+                self._arm_locked(rw, relay.device, _RELAY_START_TIMEOUT_S)
 
     def end_wait(self, rw: RelayWait, reason: str):
         """The file a relay wait is for was called off at its origin: end the wait for good, with
@@ -313,7 +313,7 @@ class RelayWaits:
             # If a relay we were waiting on disconnected, walk to the next candidate rather than
             # falling back to the origin; see `ask`.
             for rw in self.live():
-                if ch.session == self.current_for(rw) and self._advance(rw, ch.session):
+                if ch.device == self.current_for(rw) and self._advance(rw, ch.device):
                     self.ask(rw)
         elif ch.superseded:
             # The peer stays, on the link that displaced this one, but the relay dropped our wait
@@ -323,7 +323,7 @@ class RelayWaits:
             # running, and asking again would displace it.
             for rw in self.live():
                 f = self.files.transfers.fetching(rw.sha)
-                if ch.session == self.current_for(rw) and rw.fetching \
+                if ch.device == self.current_for(rw) and rw.fetching \
                         and f is not None and f.origin is ch:
                     self.ask(rw)
 
@@ -334,10 +334,10 @@ class RelayWaits:
             # Under the lock the clock runs out under, so that an answer which comes as it does cannot
             # take the clock from the candidate asked next.
             rw = self.waits.get(sha)
-            if rw is None or origin.session != self.current_for(rw):
+            if rw is None or origin.device != self.current_for(rw):
                 return
-            self._arm_locked(rw, origin.session, _RELAY_START_TIMEOUT_S)
-        log.info('relay: %s accepted relay for %s', short_id(origin.session), sha[:12])
+            self._arm_locked(rw, origin.device, _RELAY_START_TIMEOUT_S)
+        log.info('relay: %s accepted relay for %s', short_id(origin.device), sha[:12])
 
     def on_no(self, msg: dict, origin: LinkConnection):
         """The relay we are asking declined, or its own fetch of the file failed: walk to the next
@@ -349,19 +349,19 @@ class RelayWaits:
         sha = str(msg.get('sha256', ''))
         reason = str(msg.get('reason', ''))
         rw = self.waits.get(sha)
-        if rw is None or origin.session != self.current_for(rw):
+        if rw is None or origin.device != self.current_for(rw):
             return
         if reason == 'aborted':
             self.end_wait(rw, f'{origin.name}: its source called it off')
             return
-        log.info('relay: %s declined %s: %s', short_id(origin.session), sha[:12], reason)
+        log.info('relay: %s declined %s: %s', short_id(origin.device), sha[:12], reason)
         # A busy relay may be about to take the file on, which is worth one retry; that is a
         # question only while asking, and a relay already passing the file on is not busy.
         if reason == 'busy' and not rw.fetching and not rw.retried:
             rw.retried = True
             jitter = 0.5 + struct.unpack('>H', os.urandom(2))[0] / 65535.0
 
-            def _retry(pid=origin.session):
+            def _retry(pid=origin.device):
                 with self.lock:
                     # The walk may have moved on to another candidate in the meantime, or the relay may
                     # have started passing the file on after all, and either has a clock of its own.
@@ -379,5 +379,5 @@ class RelayWaits:
             t = threading.Timer(jitter, _retry)
             t.daemon = True
             t.start()
-        elif self._advance(rw, origin.session):
+        elif self._advance(rw, origin.device):
             self.ask(rw)

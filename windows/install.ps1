@@ -166,11 +166,11 @@ foreach ($name in @($old.rules)) {
 }
 
 # --- the key files -----------------------------------------------------------------------------
-# config.json holds the PSK in clear text and identity.key this installation's private key, and a
+# config.json holds the PSK in clear text and identity.seed what its private key comes from, and a
 # file under a folder the user unzipped inherits whatever that folder allows, which on a machine with
 # several accounts is usually "everyone can read". Inheritance is broken and three principals kept:
 # SYSTEM, Administrators (who can take ownership regardless, so excluding them only makes the file
-# hard to repair) and the user the service runs as, who has to read them to start. identity.key is
+# hard to repair) and the user the service runs as, who has to read them to start. identity.seed is
 # there only once the service or a pairing has needed it. Whichever writes one of the two locks it down
 # as well (clipsync.config.private_file.write_private); it is done here for a reinstall under another
 # account.
@@ -192,7 +192,7 @@ foreach ($name in @($old.rules)) {
 #   * /inheritancelevel:r is the documented spelling of "disables inheritance and removes only
 #     inherited ACEs"; /grant:r replaces rather than adds to any explicit ACE already there. The two
 #     together do the whole of what a four-line Get-Acl sequence would.
-foreach ($key in @($conf, (Join-Path $data 'identity.key'))) {
+foreach ($key in @($conf, (Join-Path $data 'identity.seed'))) {
     if (-not (Test-Path $key)) { continue }
     $leaf = Split-Path $key -Leaf
     # $LASTEXITCODE, not $ErrorActionPreference: a native command's failure is not a PowerShell

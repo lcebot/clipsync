@@ -65,7 +65,7 @@ def retry_denied(action, *args, **kwargs):
             time.sleep(0.02)
 
 
-# config.json holds the PSK in clear and identity.key this installation's private key, and a file
+# config.json holds the PSK in clear and identity.seed what this PC's private key comes from, and a file
 # created under %LOCALAPPDATA% or Program Files inherits an ACL that lets every account on the PC
 # read it. SYSTEM is kept because services and backup software expect it, and Administrators because
 # an administrator can take ownership anyway and pretending otherwise only makes the file hard to

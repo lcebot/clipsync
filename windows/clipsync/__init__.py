@@ -35,7 +35,7 @@ Protocol (must match the Android side, see Wire.kt / SecureChannel.kt):
              13 END {sha256}          14 ABORT {sha256,reason}
              15 PAIR_ASK  16 PAIR_KEY {psk,port,name,type}
              17 RELAY_ASK {sha256,size}  18 RELAY_OK {sha256}  19 RELAY_NO {sha256,reason}
-             20 PEERS {peers: [{session,device,name,type,persistent,battery,lan,limit}]}
+             20 PEERS {peers: [{device,name,type,persistent,battery,lan,limit}]}
 
 Text goes as CLIP (JSON, <= max_bytes; sha256 is always over the LF-normalised text, so the two
 platforms agree about a clip that came from a CRLF clipboard).  Files: an OFFER is answered with
@@ -65,6 +65,6 @@ taken to it.  `peers` is a list of host names or literal addresses that devices 
 directly, whether a dynamic DNS name, a static address, or a LAN address; all the same to the code.
 `discovery` advertises this PC on the LAN as _clipsync._tcp via mDNS (python-zeroconf), so a
 device can find it with nothing configured at all.
-A connection that leads back to this PC is told by the session in its HELLO.  The network side starts
-`start_delay` seconds after logon, which is 0 by default.
+A connection that leads back to this PC is told by the `device` its handshake proves.  The network side
+starts `start_delay` seconds after logon, which is 0 by default.
 """

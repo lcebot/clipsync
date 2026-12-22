@@ -172,9 +172,7 @@
          the column is as wide as the longest of them. No trailing colon: the gap between the two
          columns is what separates a label from its value, and a colon in front of that gap reads as
          punctuation left over from a sentence that is not there. -->
-    <!-- Not just "Device", which beside Type would read as the kind of device. -->
-    <string name="field_device">Device ID</string>
-    <string name="field_session">Session</string>
+    <string name="field_id">ID</string>
     <string name="field_type">Type</string>
     <string name="field_address">Address</string>
     <string name="field_via">Via</string>

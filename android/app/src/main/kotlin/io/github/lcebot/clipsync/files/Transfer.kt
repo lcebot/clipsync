@@ -153,7 +153,7 @@ class Transfer private constructor(
                 if (aborted.get()) return
                 val len = src.read(idx, buf)
                 c.sendChunk(idx, buf, len)
-                CopyProgress.sent(route.peerSession(), sha256, len.toLong())
+                CopyProgress.sent(route.peerDevice(), sha256, len.toLong())
             }
         }
         c.sendJson(Wire.T_END, JSONObject().put("sha256", sha256))

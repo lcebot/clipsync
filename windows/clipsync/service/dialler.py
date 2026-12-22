@@ -11,7 +11,7 @@ from clipsync.config.settings import Cfg
 from clipsync.files.transfer import close_quietly
 from clipsync.network.channel import BYE_IDLE, HANDSHAKE_READ_TIMEOUT, READ_TIMEOUT, T_HELLO, SecureChannel
 from clipsync.network.link import LinkConnection
-from clipsync.security.identity import identity, session_id, short_id
+from clipsync.security.identity import device, identity, short_id
 from clipsync.service.link_loop import run_link
 from clipsync.sync.state import SyncState
 
@@ -65,10 +65,10 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
     """
     backoff = _DIAL_RETRY_MIN
     # The node the last handshake on this target reached. The link is gone by the time this loop
-    # asks what its silence means, so the session has to outlive it, being the only handle on
+    # asks what its silence means, so its `device` has to outlive it, being the only handle on
     # Links.idle_peers, which is keyed by peer and not by target precisely because a target is not
     # who you reach.
-    last_peer_session = None
+    last_peer = None
     itself = False              # whether the last connection led back here
     while True:
         sock = channel = ch = None
@@ -79,27 +79,27 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             lan = _on_lan(sock)
             channel = SecureChannel(sock, identity(), cfg.max_frame, initiator=True, psk=state.keys.current())
+            if channel.device == device():
+                raise _Itself
             # The dialler declares first and the accepter answers.
             channel.send_json(T_HELLO, state.hello(lan=lan))
             reply = channel.read_hello()
             sock.settimeout(READ_TIMEOUT)      # it has spoken; the short leash was for silence
-            if channel.session and channel.session == session_id():
-                raise _Itself
             itself = False
             ch = LinkConnection(channel, reply, lan, cfg)
-            last_peer_session = ch.session
+            last_peer = ch.device
             state.keys.note_link(ch)
             refusal = state.links.register(ch)
             if refusal is not None:
                 # This name reaches a peer another route already holds. Say so and defer below,
                 # rather than connecting and handshaking every back-off interval to re-learn it.
                 log.info('%s is %s [%s] by another name, closing this link', peer, ch.name,
-                         short_id(ch.session))
+                         short_id(ch.device))
                 ch.bye(refusal)
-                defer = ch.session
+                defer = ch.device
             else:
-                log.info('dialled %s (%s, session %s, device %s, %s link, file limit %d MB), %d online', peer,
-                         ch.name, short_id(ch.session), short_id(ch.device),
+                log.info('dialled %s (%s, device %s, %s link, file limit %d MB), %d online', peer,
+                         ch.name, short_id(ch.device),
                          'lan' if ch.lan else 'internet', ch.limit // (1024 * 1024), state.links.online())
                 backoff = _DIAL_RETRY_MIN
                 reason = run_link(ch, reply, state)
@@ -116,9 +116,9 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
                     # It closed us deliberately, most often a duplicate link, because it reached
                     # us by another route as well. Redialling would rebuild exactly what it just
                     # discarded.
-                    defer = ch.session
+                    defer = ch.device
         except _Itself:
-            # Only the HELLO can say so, whatever the name or address looks like, so it is asked for again
+            # Only the handshake can say so, whatever the name or address looks like, so there is another one
             # at the slowest rate: a router hands addresses round, and a name can be pointed elsewhere.
             if not itself:
                 log.info('%s is this PC; looking again every %d s whether it still is', peer, _DIAL_RETRY_MAX)
@@ -133,7 +133,7 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
             # for the life of this process, with the last thing it ever said standing in for the
             # real reason it is unreachable.
             if not (ch is not None and ch.superseded):
-                state.links.not_idle(last_peer_session)
+                state.links.not_idle(last_peer)
         finally:
             if ch is not None:
                 state.link_gone(ch)
@@ -141,8 +141,8 @@ def _dial_thread(peer: str, cfg: Cfg, state: SyncState):
             else:
                 close_quietly(sock)         # there is no link when the handshake or the HELLO failed
         if ch is not None and ch.superseded:
-            defer = ch.session          # closed from the accept side as the duplicate; see above
-        if last_peer_session and state.links.is_idle(last_peer_session):
+            defer = ch.device          # closed from the accept side as the duplicate; see above
+        if last_peer and state.links.is_idle(last_peer):
             # It said it was going to sleep, as asked of idle_peers and not of this link, because the
             # goodbye may have arrived on an inbound one this thread never sees. A long wait, not
             # silence: suppressing the dial outright would be cheaper still and would leave a peer

@@ -179,38 +179,26 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
             val cm = ctx.getSystemService(ConnectivityManager::class.java)
             val net: Network? = cm?.activeNetwork
             c = Connections.accept(ctx, handler.config(), handler.trust(), handler.activity(), s, net)
+            // Ourselves, most often by our own mDNS advertisement, since a device browses the same LAN it
+            // advertises on. The dialler is this same process: it sees the same and says so in the log.
+            if (c.peerDevice == c.me.device) return
             val who = c.readHello()
             val hello = who.hello
             if (Hello.ROLE_DATA == hello.role) {
                 handler.onData(c, who)
             } else if (!hello.role.isEmpty()) {
                 // A role this port does not serve, rather than "anything that is not data is a peer".
-                // readHello lets a declared role past the "peer sent no session" check,
-                // because a pairing caller legitimately has none, so a `role=pair` HELLO arriving
-                // here would be handed to onControl and register() would key the peer map on null.
+                // readHello lets a pairing caller past the check of its `device`, because it
+                // legitimately declares none, so a `role=pair` HELLO arriving here would be handed to
+                // onControl and enrolled as a peer.
                 // Pairing has its own ephemeral listener (PairProvider); it never belongs on this port.
                 throw IOException("role '" + hello.role + "' is not served on this port")
             } else {
                 handedOver = true
                 handler.onControl(c, who, era)
             }
-        } catch (e: Introduction.SelfConnection) {
-            // Reached ourselves, most often our own mDNS advertisement, since a device browses the
-            // same LAN it advertises on.
-            //
-            // Answer the handshake anyway, then close. The dialler is this same process, and the only
-            // way it can recognise that is by reading back a session it knows; closing without replying
-            // would leave it blocked in its own read, seeing an EOFException indistinguishable from a
-            // peer that crashed. One frame on a connection that is about to die is enough, and it
-            // keeps the self-check where it belongs: with whichever end is reading a session.
-            try {
-                if (c != null) c.sendHello(ctx, handler.config().port, 0, "")
-            } catch (ignored: Exception) {
-                // it is closing regardless; the dialler falls back to its own timeout
-            }
-            Logger.i("inbound $from: that is this device")
         } catch (e: Introduction.OtherVersion) {
-            // Answered for the same reason: the dialler reads our version from it and says that the two
+            // Answered before the close: the dialler reads our version from it and says that the two
             // differ. Closed without a word, it would take the silence for a key we do not accept.
             try {
                 if (c != null) c.sendHello(ctx, handler.config().port, 0, "")

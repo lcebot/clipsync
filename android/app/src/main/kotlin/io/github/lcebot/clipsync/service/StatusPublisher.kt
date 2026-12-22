@@ -132,28 +132,28 @@ internal class StatusPublisher(
             // so there is never a blank. Its roster too, which is what the share sheet works out the
             // relays from.
             val links = ArrayList<Status.Leg>()
-            for (e in peers.roster(i.session) ?: emptyList()) links.add(Status.leg(e.session, e.lan, e.limit))
-            peerList.add(Status.peer(i.session, c.peerDevice, i.label, i.type, c.via.toString(),
+            for (e in peers.roster(c.peerDevice) ?: emptyList()) links.add(Status.leg(e.device, e.lan, e.limit))
+            peerList.add(Status.peer(c.peerDevice, i.label, i.type, c.via.toString(),
                     c.remote.toString().replaceFirst(Regex("^[^/]*/"), ""), i.lan,
                     c.fileLimit(device.config()), i.persistent, i.battery, links))
         }
         // Indirect peers: ones this device knows about only because a direct peer listed them in its
         // roster (T_PEERS), so they are reachable in two hops but not connected to us.
-        // Exclude any session that is already a direct peer or is this device itself.
-        val directSessions: MutableSet<String> = java.util.HashSet()
-        for (l in peers.links()) if (l.isOpen()) directSessions.add(l.peerSession())
+        // Exclude any that is already a direct peer or is this device itself.
+        val direct: MutableSet<String> = java.util.HashSet()
+        for (l in peers.links()) if (l.isOpen()) direct.add(l.peerDevice())
         val indirectPeers: MutableList<Status.IndirectPeer> = ArrayList()
         val seenIndirect: MutableSet<String> = java.util.HashSet()
-        for ((reporterSession, entries) in peers.rosters()) {
+        for ((reporterId, entries) in peers.rosters()) {
             // Find reporter's name for the "via" field.
-            val reporter = peers.linkTo(reporterSession)
+            val reporter = peers.linkTo(reporterId)
             val reporterName = if (reporter != null && reporter.isOpen())
-                reporter.connection().peerInfo.label else Node.shortId(reporterSession)
+                reporter.connection().peerInfo.label else Node.shortId(reporterId)
             for (entry in entries) {
-                val pid = entry.session
-                if (pid.isEmpty() || directSessions.contains(pid) || pid == Node.session()) continue
+                val pid = entry.device
+                if (pid.isEmpty() || direct.contains(pid) || pid == Node.device()) continue
                 if (!seenIndirect.add(pid)) continue   // dedup across reporters
-                indirectPeers.add(Status.indirectPeer(pid, entry.device.ifEmpty { null }, entry.name, entry.type, reporterName))
+                indirectPeers.add(Status.indirectPeer(pid, entry.name, entry.type, reporterName))
             }
         }
         // Everything configured that is not up, with its last reason. Three addresses of which one
@@ -177,7 +177,7 @@ internal class StatusPublisher(
             // Asked of the live map either way, never of what the dialler last wrote down: the peer
             // map is the truth about who is connected, and a dialler knows only about its own last
             // attempt. Deriving it is the same rule the state follows.
-            val lastPeer = d.lastPeerSession
+            val lastPeer = d.lastPeer
             val byOther = peers.linkTo(lastPeer)
             if (byOther != null && byOther.isOpen()) continue
             targets.add(Status.target(name, d.lastError, d.lastWhy, lastPeer))
@@ -195,7 +195,7 @@ internal class StatusPublisher(
         // calls in here every thirty seconds whether or not anything moved, and each call would be a
         // synchronous file write plus an inotify event that wakes the UI process to re-parse and
         // re-render an identical snapshot, about 2 900 of each a day on an idle phone.
-        val status = Status.describe(Node.device(), Node.session(), Node.name(), Node.type(ctx), lastState,
+        val status = Status.describe(Node.device(), Node.name(), Node.type(ctx), lastState,
                 lastDetail, suspendedOnce, peerList, indirectPeers, targets, host.relayingCount())
         val said = status.toString()
         val now = System.currentTimeMillis()

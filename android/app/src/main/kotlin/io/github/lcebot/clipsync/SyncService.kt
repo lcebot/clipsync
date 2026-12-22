@@ -182,12 +182,10 @@ class SyncService : Service() {
     // ------------------------------------------------------------------ lifecycle
     override fun onCreate() {
         super.onCreate()
-        // First line of every run. The session is per-process (see Node), so this line is what ties
-        // every later "connected" line to the run it belongs to. The identity is loaded here, before
-        // anything that publishes the status or opens a connection asks for it.
+        // First line of every run. The identity is loaded here, before anything that publishes the
+        // status or opens a connection asks for it.
         val me = Node.identity(this)
-        Logger.i("ClipSync " + Node.name() + ", session " + Node.shortId(Node.session()) +
-                ", device " + Node.shortId(me.device) + " (protocol " + Wire.PROTOCOL_VERSION + ")")
+        Logger.i("ClipSync " + Node.name() + ", device " + me.device + " (protocol " + Wire.PROTOCOL_VERSION + ")")
         startForegroundQuiet()             // must happen promptly after startForegroundService()
         try {
             cfg = Config.load(this)
@@ -626,7 +624,7 @@ class SyncService : Service() {
             val what = (if (c.peerInfo.lan) "LAN link" else "internet link") +
                     ", file limit " + c.fileLimit(cfg) / (1024 * 1024) + " MB"
             Logger.i("connected via " + c.via + " to " + c.peer + " [" +
-                    Node.shortId(c.peerInfo.session) + ", device " + Node.shortId(c.peerDevice) + "] (" + what + ")")
+                    Node.shortId(c.peerDevice) + "] (" + what + ")")
             // The device completed a link with this key, so the key stays open to it once it moves
             // into the ring.
             trust.record(c.matchedSecret, c.peerDevice)
@@ -656,7 +654,7 @@ class SyncService : Service() {
                 sendClip(link, clip)
                 return
             }
-            CopyProgress.drop(link.peerSession())
+            CopyProgress.drop(link.peerDevice())
             Logger.i("not sending " + clip.content + " to " + link.connection().peerInfo.label +
                     ": it holds a newer clip")
         }
@@ -678,11 +676,11 @@ class SyncService : Service() {
         override fun onControl(c: SecureChannel, who: Introduction, era: Int) { serveInbound(c, who, era) }
 
         override fun onData(c: SecureChannel, who: Introduction) {
-            // A data connection rides on a live link: the session it names has to be one, and the
-            // identity it proved has to be that link's. Server closes it on return.
-            val l = peers.linkTo(who.info.session)
-            if (l == null || !l.isOpen() || !l.connection().remoteStatic.contentEquals(c.remoteStatic)) {
-                Logger.i("data connection from " + c.peer + " names no live link of device " +
+            // A data connection rides on the live link of the device that opened it. Server closes it on
+            // return.
+            val l = peers.linkTo(c.peerDevice)
+            if (l == null || !l.isOpen()) {
+                Logger.i("data connection from " + c.peer + ": no live link of device " +
                         Node.shortId(c.peerDevice) + ", closed")
                 return
             }
@@ -705,11 +703,11 @@ class SyncService : Service() {
     private val peers = PeerRegistry({ cfg }, { pid -> peerGone(pid) })
 
     /** The last link to a peer is closed and out of the registry. */
-    private fun peerGone(session: String) {
-        CopyProgress.drop(session)
-        files.relayWaits.onPeerGone(session)
+    private fun peerGone(pid: String) {
+        CopyProgress.drop(pid)
+        files.relayWaits.onPeerGone(pid)
         // A target that deferred to that link may dial again.
-        discovery.linkReleased(session)
+        discovery.linkReleased(pid)
     }
 
     /** The facts about the device that every part reads, implemented once. */

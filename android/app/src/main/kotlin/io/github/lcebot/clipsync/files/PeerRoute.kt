@@ -33,18 +33,18 @@ internal class PeerRoute private constructor(c: LinkConnection) {
     /**
      * Is this route the one riding `c`?
      *
-     * Asked by identity and not by peer session on purpose. With several links a peer can be
-     * reachable twice, and a link that closes must stop only what it was itself carrying; matching on the session
-     * would let a target that merely failed to connect abort the transfer its twin is happily
+     * Asked of the connection and not of the peer on purpose. With several links a peer can be
+     * reachable twice, and a link that closes must stop only what it was itself carrying; matching on
+     * the peer would let a target that merely failed to connect abort the transfer its twin is happily
      * running.
      */
     internal fun carriedBy(c: LinkConnection): Boolean {
         return control === c
     }
 
-    /** The peer's session, for counting what it has been sent. */
-    internal fun peerSession(): String {
-        return control.peerInfo.session
+    /** The peer, for counting what it has been sent. */
+    internal fun peerDevice(): String {
+        return control.peerDevice
     }
 
     /** One data connection to this peer, for one stripe of one file. */

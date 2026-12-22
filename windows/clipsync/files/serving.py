@@ -118,7 +118,7 @@ class Serving:
 
     def _serve_pull(self, sha: str, ranges, ch: SecureChannel):
         """Stream the chunks a peer asked for, then END."""
-        key = (sha, ch.session)
+        key = (sha, ch.device)
         p = self.transfers.join_push(key)
         try:
             # A file somebody here waits for is served chunk by chunk as it arrives rather than once

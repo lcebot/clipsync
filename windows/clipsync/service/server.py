@@ -14,7 +14,7 @@ from clipsync.network.addresses import exclusive_bind
 from clipsync.network.channel import (HANDSHAKE_READ_TIMEOUT, READ_TIMEOUT, T_HELLO, SecureChannel,
                                       VersionMismatch)
 from clipsync.network.link import LinkConnection
-from clipsync.security.identity import identity, session_id, short_id
+from clipsync.security.identity import device, identity, short_id
 from clipsync.service.link_loop import run_link
 from clipsync.sync.state import SyncState
 
@@ -40,6 +40,12 @@ def _client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
     try:
         channel = SecureChannel(sock, identity(), cfg.max_frame,
                                 psks=lambda hs: state.keys.candidates(hs.remote_static))
+        if channel.device == device():
+            # Ourselves: the node would enrol itself as a peer, broadcast to itself and compare versions
+            # against its own clips. It is easy to arrange by accident, with a LAN address typed on the
+            # machine that owns it or a name that resolves home, and only the identity the handshake
+            # proved knows for certain. The dialling thread sees the same and says so in the log, once.
+            return
         try:
             hello = channel.read_hello()
         except VersionMismatch:
@@ -53,31 +59,13 @@ def _client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
             # Pairing has a port of its own; on this one only a peer link or a data connection.
             raise ConnectionError('a %s connection is not served on this port' % role)
         if role == 'data':
-            # A data connection belongs to a link: its session has to be one we hold, held by the
-            # same device, or a device admitted on one key could open streams in another's name.
+            # A data connection belongs to the link of the device that opened it, which has to be up.
             with state.links.lock:
-                link = state.links.by_peer.get(channel.session or '')
-            if link is None or link.remote_static != channel.remote_static:
+                link = state.links.by_peer.get(channel.device)
+            if link is None:
                 raise ConnectionError('a data connection for no link of this device')
             state.files.serving.serve_data(channel, str(hello.get('sha256', '')))
             return
-        # Refuse to talk to ourselves. Both ends hold the same PSK, so the handshake succeeds and the
-        # node would enrol itself as a peer, broadcasting to itself and comparing versions against
-        # its own clips. A name that resolves to this machine looks like any other name, and only the
-        # session knows for certain. It is easy to arrange by accident, such as the same config copied
-        # onto a second PC, a LAN address typed on the machine that owns it, or a name that resolves home,
-        # and a device browsing the LAN it advertises on finds itself every single time.
-        if channel.session and channel.session == session_id():
-            # Answer the handshake anyway, then close. The dialler is this same process, and the
-            # only way it can discover that is to read back a session it recognises. Closing without
-            # replying left it blocked in its own read until the timeout, where an EOF is
-            # indistinguishable from a peer that crashed, so it redialled itself forever on the
-            # back-off ladder and reported the LAN as failing.
-            try:
-                channel.send_json(T_HELLO, state.hello())
-            except Exception:
-                pass                           # it is closing regardless
-            return                         # the dialling thread says so in the log, once
         # The accepter answers with its own declaration, so both ends know who they are talking to.
         channel.send_json(T_HELLO, state.hello())
         ch = LinkConnection(channel, hello, bool(hello.get('lan', False)), cfg)
@@ -89,8 +77,8 @@ def _client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
             log.info('client %s (%s) refused: %s', addr[0], ch.name, refusal)
             ch.bye(refusal)
             return
-        log.info('client %s connected (%s, session %s, device %s, %s link, file limit %d MB), %d online', addr[0],
-                 ch.name, short_id(ch.session), short_id(ch.device), 'lan' if ch.lan else 'internet',
+        log.info('client %s connected (%s, device %s, %s link, file limit %d MB), %d online', addr[0],
+                 ch.name, short_id(ch.device), 'lan' if ch.lan else 'internet',
                  ch.limit // (1024 * 1024), state.links.online())
         run_link(ch, hello, state)
     except Exception as e:

@@ -69,8 +69,8 @@ internal object CopyProgress {
     @Volatile private var watch: Watch? = null
 
     /**
-     * The clip is on this device's clipboard and starts going out to `peers`, the sessions of the devices
-     * it is going to. With none, it is done for the sheet at once: it goes out as devices connect.
+     * The clip is on this device's clipboard and starts going out to `peers`, by `device`. With
+     * none, it is done for the sheet at once: it goes out as devices connect.
      */
     @Synchronized
     fun deliver(sha: String, members: List<FileRef>, peers: Set<String>) {

@@ -24,10 +24,9 @@ The shape of the thing, once, so the constants below have somewhere to hang:
   shared key, and a connection whose third handshake message does not authenticate under a key this
   end accepts from that identity is a stranger and is closed.  Which old keys are accepted from whom
   is the trust list's business (clipsync.security.trust).
-* **`session` for links, `device` for devices.** A node's session is generated per process and
-  stored nowhere, and every use of it compares sessions that arrived in a HELLO on a connection that
-  is open right now.  Its `device` is the fingerprint of its identity key, which the handshake
-  proves and HELLO must name (see clipsync.security.identity).
+* **A node is known by its `device`**, the fingerprint of its identity key, which the handshake
+  proves and HELLO must name (see clipsync.security.identity).  It is the same on every start, so a
+  node that restarts takes the place of the link it left behind.
 * **Nothing is negotiated.** `PROTOCOL_VERSION` must match exactly and a mismatch is refused with a
   plain message; capabilities (`persistent`, `data_out`, `port`) are *declared* in HELLO and each
   end works out the consequences from the same declarations, so both reach the same answer without
@@ -118,7 +117,7 @@ T_KEYS = 5
 # goes along, through every hop, and each platform applies what it has for it.
 #
 # Every copy goes to every connected peer; there is no hub to route through, so "which clip is
-# newer" needs an answer every node computes the same way.  The version is `(wall clock ms, session)`
+# newer" needs an answer every node computes the same way.  The version is `(wall clock ms, device)`
 # compared lexicographically, and a node applies an incoming clip only if its version is greater
 # than what it holds.  Last writer wins.
 #
@@ -243,7 +242,7 @@ T_PAIR_ASK, T_PAIR_KEY = 15, 16
 # waiter's walk on like any other failure, while `aborted` says the source called the file off,
 # and ends the wait with no fallback, because the origin would only serve a superseded file.
 T_RELAY_ASK, T_RELAY_OK, T_RELAY_NO = 17, 18, 19
-# Peer roster exchange: {peers: [{session, device, name, type, persistent, battery, lan, limit}]}, sent
+# Peer roster exchange: {peers: [{device, name, type, persistent, battery, lan, limit}]}, sent
 # after HELLO and again whenever a direct peer connects, disconnects or changes a relay-relevant
 # property.
 #
@@ -301,12 +300,12 @@ _PAIR_PROLOGUE = b'clipsync pair'
 # timeout and no log line on its own; it just silently does nothing, for as long as nobody notices.
 #
 # Keep these in lockstep with the HELLO that SyncState.hello builds (both the dialling and the
-# accepting path) and with read_hello() below. Costs one set lookup per session and catches that
+# accepting path) and with read_hello() below. Costs one set lookup per link and catches that
 # class of bug at the moment it is introduced rather than the week a file will not transfer.
-_HELLO_SENT = frozenset({'v', 'session', 'device', 'name', 'type', 'persistent', 'battery',
+_HELLO_SENT = frozenset({'v', 'device', 'name', 'type', 'persistent', 'battery',
                          'clip_ts', 'clip_sha', 'lan', 'port', 'data_out', 'clock', 'max_text', 'max_file',
                          'max_file_local'})
-_HELLO_READ = frozenset({'v', 'session', 'device', 'name', 'type', 'persistent', 'battery',
+_HELLO_READ = frozenset({'v', 'device', 'name', 'type', 'persistent', 'battery',
                          'port', 'data_out', 'lan', 'role', 'clip_ts', 'clip_sha', 'sha256',
                          'clock', 'max_text', 'max_file', 'max_file_local'})
 # Genuinely optional: a field whose absence is a legitimate state rather than an omission.
@@ -341,11 +340,10 @@ def _audit_hello(ch: 'SecureChannel', theirs: dict) -> None:
     """
     if theirs.get('role') in ('data', 'pair'):
         return
-    key = str(theirs.get('session') or id(ch))
     with _audit_lock:
-        if key in _audited:
+        if ch.device in _audited:
             return
-        _audited.add(key)
+        _audited.add(ch.device)
         if len(_audited) > 64:
             _audited.pop()
     got = set(theirs)
@@ -414,10 +412,9 @@ class SecureChannel:
         self.sock = sock
         self.max_frame = max_frame
         self.initiator = initiator
-        # What the peer calls itself, its session and what kind of device it is, set from its HELLO. The
-        # rest of what it declares concerns a link alone, see clipsync.network.link.
+        # What the peer calls itself and what kind of device it is, set from its HELLO. The rest of what it
+        # declares concerns a link alone, see clipsync.network.link.
         self.name = '?'
-        self.session = None
         self.node_type = '?'
         self._write_lock = threading.Lock()
         self.rx_ctr = 0
@@ -489,7 +486,6 @@ class SecureChannel:
             raise ConnectionError('HELLO names device %s but the handshake proved %s'
                                   % (claimed, self.device))
         self.name = str(hello.get('name', '?'))
-        self.session = hello.get('session')
         self.node_type = str(hello.get('type', '?'))
         _audit_hello(self, hello)
         return hello

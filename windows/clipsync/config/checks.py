@@ -117,7 +117,7 @@ def check_addresses(entries) -> list:
     A blank entry is a problem, because the settings window keeps one row of the list while `direct` is
     on. A repeat is reported on the second entry: the first is not wrong, and marking both would leave no
     clue which to change. An address of this device is no problem: it cannot be told by its spelling, and
-    the dialler finds out by the session in the HELLO that comes back.
+    the dialler finds out by the `device` the handshake proves.
     """
     out, seen = [], set()
     for s in entries:

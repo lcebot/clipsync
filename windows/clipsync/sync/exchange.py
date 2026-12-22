@@ -13,7 +13,7 @@ from clipsync.network.channel import T_ABORT, T_HAVE, T_SKIP
 from clipsync.network.link import LinkConnection
 from clipsync.network.key_rotation import KeyRotation
 from clipsync.network.links import Links
-from clipsync.security.identity import session_id, short_id
+from clipsync.security.identity import device, short_id
 from clipsync.sync.current_clip import CurrentClip
 from clipsync.sync.groups import GroupFetch, Groups
 from clipsync.sync.relay_serving import RelayServing
@@ -70,12 +70,12 @@ class FileExchange:
         if not offer.bundle:
             self._adopt_file(path, offer, f.origin)
 
-    def _receipt(self, sha: str, origin_session: str):
+    def _receipt(self, sha: str, origin: str):
         """Tell the originator a file is here, whichever way it came. A HAVE after the fact: it is
         what lets the originator count a device that got the file through a relay, or by pulling
         it, as done."""
         with self.lock:
-            ch = self.links.by_peer.get(origin_session)
+            ch = self.links.by_peer.get(origin)
         if ch is not None:
             ch.send_json(T_HAVE, {'sha256': sha})
 
@@ -108,7 +108,7 @@ class FileExchange:
         rather than walking on to an origin that has superseded the file. Every other peer's ABORT
         during a wait speaks for its relay leg alone.
         """
-        self.transfers.stop_push(sha, ch.session)
+        self.transfers.stop_push(sha, ch.device)
         self.relay_serving.drop_waiter(sha, ch)
         rw = self.relay_waits.waiting(sha)
         if rw is not None:
@@ -174,7 +174,7 @@ class FileExchange:
         # twice, as it starts arriving there and once it is complete, so one can come when nobody waits
         # for it, because the file is here by then or the walk moved on.
         rw = self.relay_waits.waiting(sha) if offer.relayed else None
-        from_relay = rw is not None and origin.session == self.relay_waits.current_for(rw)
+        from_relay = rw is not None and origin.device == self.relay_waits.current_for(rw)
         if from_relay:
             # The version and the place in a group are the ones the originator offered it at. A relay
             # that held the file before it was asked never saw that OFFER and has none of its own to
@@ -231,11 +231,11 @@ class FileExchange:
             again = self.relay_waits.offered(rw)
             f = self.transfers.fetching(sha)
             if again and f is not None and f.streams:
-                log.info('offer from relay %s: %s, already on its way', short_id(origin.session), name)
+                log.info('offer from relay %s: %s, already on its way', short_id(origin.device), name)
                 return
             # Offered again with nothing arriving: a relay that drives the link puts off a WANT
             # for a file it is still receiving, and offers it again once it has it.
-            log.info('offer from relay %s: %s, want directly', short_id(origin.session), name)
+            log.info('offer from relay %s: %s, want directly', short_id(origin.device), name)
             self.want(offer, origin)
             return
         self.fetch(offer, origin, offer.size, offer.limit_waived)
@@ -256,7 +256,7 @@ class FileExchange:
             return
         direct = waived or size <= origin.limit
         candidates = self.relay_waits.candidates(offer.author, origin, set(offer.to), size, waived)
-        if candidates and candidates[0] != session_id() and candidates[0] != offer.author:
+        if candidates and candidates[0] != device() and candidates[0] != offer.author:
             self.relay_waits.start(RelayWait(offer, origin, candidates, size, waived, direct))
         elif direct:
             self.want(offer, origin)
