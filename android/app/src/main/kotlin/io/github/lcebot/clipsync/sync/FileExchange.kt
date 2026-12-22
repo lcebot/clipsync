@@ -139,6 +139,10 @@ internal class FileExchange internal constructor(
 
         override fun onHand(o: Offer): Uri? = this@FileExchange.onHand(o)
 
+        override fun onceRead(shas: List<String>, then: () -> Unit) {
+            if (shas.all { cache.settled(it) }) then() else timer.verify(then)
+        }
+
         override fun complete(g: GroupFetch) = applyGroup(g)
     })
 
@@ -509,8 +513,7 @@ internal class FileExchange internal constructor(
             groups.here(added.group, place.index, here)
             have(c, sha)
         }
-        // With the last member in, each is looked at again, and one that was edited has to be read for that.
-        whenKnown(c, { groups.shasIfFull(added.group) }) { groups.advance(added.group, added.again) }
+        groups.advance(added.group, added.again)
     }
 
     /**

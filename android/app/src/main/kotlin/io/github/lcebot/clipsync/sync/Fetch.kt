@@ -241,7 +241,8 @@ internal class Fetches internal constructor(
      * The common WANT path: prepare the partial file, send WANT for what is missing, and start the
      * data connections if this end drives.
      *
-     * It stops the pulls of older clips, which nobody will need once this one is here. A newer clip
+     * It stops the pulls of older clips, which nobody will need once this one is here. A peer that waits
+     * for one of them through this device is told, and walks on to its next source. A newer clip
      * that is being pulled goes on beside it, since an older one can be offered late by a peer that
      * is catching this device up; which of them ends up on the clipboard is for their versions to say
      * when they are here.

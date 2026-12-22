@@ -35,6 +35,7 @@ def show_modal(win, parent, focus=None):
     # Placed, then shown, then made modal, in that order: shown first, it would appear in one spot and jump
     # to another, and grab_set() needs a window that is on the screen.
     _centre(win, parent)
+    title_bar(win, dark_mode())     # here, because Tk makes the window that has the bar with the first layout
     win.deiconify()
     win.grab_set()
     if focus is not None:
@@ -50,7 +51,6 @@ def open_dialog(parent, title):
     win.transient(parent)
     win.resizable(False, False)
     win.columnconfigure(0, weight=1)
-    title_bar(win, dark_mode())
     return win
 
 

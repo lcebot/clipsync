@@ -57,7 +57,7 @@ class Groups:
                 g = self.groups[offer.bundle] = GroupFetch(offer, origin)
             elif g.origin not in self.links.clients:
                 g.origin = origin               # the same group again, over a link that is still up
-            if offer.ts > g.offer.ts:
+            if g.offer.older_than(offer):
                 g.offer = offer                 # copied again while it was still arriving
             g.members[offer.index] = offer
             return g, new, offer.sha == g.active
@@ -108,8 +108,8 @@ class Groups:
             members = dict(g.members)
         found = {i: self.files.cache.get(m.sha) for i, m in members.items()}
         with self.lock:
-            if self.groups.get(g.id) is not g:
-                return
+            if self.groups.get(g.id) is not g or len(g.paths) != g.count:
+                return                          # over, or another thread has looked and fetches what is lost
             lost = {members[i].sha for i, path in found.items() if path is None}
             if lost & g.refetched:
                 del self.groups[g.id]

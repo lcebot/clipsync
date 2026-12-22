@@ -266,7 +266,9 @@ class FileExchange:
     def want(self, offer: Offer, origin: LinkConnection):
         """Fetch a file from this one peer."""
         # Nobody will need an older clip once this one is here, whoever it comes from. A newer one goes on
-        # beside it, because an older one can be offered late, by a peer catching this PC up.
+        # beside it, because an older one can be offered late, by a peer catching this PC up. An older clip
+        # is stopped even when a peer waits for it through this PC: the peer is told, and walks on to its
+        # next source.
         for f in self.transfers.live():
             if f.sha != offer.sha and not offer.older_than(f.offer):
                 self.abort(f.sha, f'{origin.name} offered something newer', notify=[f.origin])

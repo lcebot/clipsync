@@ -48,6 +48,12 @@ internal class Groups internal constructor(private val host: Host) {
         /** Where the file `o` offers is on this device, as it was offered, or null. May read the file. */
         fun onHand(o: Offer): Uri?
 
+        /**
+         * Run `then`, which looks at the files `shas` name: at once, or on the thread that reads files when
+         * one of them has to be read for that.
+         */
+        fun onceRead(shas: List<String>, then: () -> Unit)
+
         /** Every member of `g` is here. */
         fun complete(g: GroupFetch)
     }
@@ -94,7 +100,19 @@ internal class Groups internal constructor(private val host: Host) {
      * reconnect or a catch-up: it is asked for again, which resumes it from its partial file.
      */
     internal fun advance(g: GroupFetch, again: Boolean) {
-        if (shasIfFull(g).isNotEmpty()) lookAgain(g)
+        val shas = shasIfFull(g)
+        if (shas.isEmpty()) {
+            step(g, again)
+            return
+        }
+        host.onceRead(shas) {
+            lookAgain(g)
+            step(g, again)
+        }
+    }
+
+    /** [advance], once a group that is full has been looked at again. */
+    private fun step(g: GroupFetch, again: Boolean) {
         var next: Offer? = null
         var origin: Link? = null
         synchronized(this) {
@@ -118,7 +136,7 @@ internal class Groups internal constructor(private val host: Host) {
     }
 
     /** The hashes of the members of `g` once every one of them has been here, and none before. */
-    internal fun shasIfFull(g: GroupFetch): List<String> {
+    private fun shasIfFull(g: GroupFetch): List<String> {
         synchronized(this) { return if (g.uris.size == g.count) g.members.values.map { it.sha } else emptyList() }
     }
 
@@ -133,7 +151,8 @@ internal class Groups internal constructor(private val host: Host) {
         val found = members.mapValues { (_, o) -> host.onHand(o) }
         val lost = members.filterKeys { found[it] == null }.values.mapTo(HashSet()) { it.sha }
         synchronized(this) {
-            if (groups[g.id] !== g) return
+            // Over, or another thread has looked and fetches what is lost.
+            if (groups[g.id] !== g || g.uris.size != g.count) return
             if (lost.any { it in g.refetched }) {
                 groups.remove(g.id)
                 Logger.w("group: a file of it is gone again right after it arrived, given up")

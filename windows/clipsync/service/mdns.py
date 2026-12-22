@@ -93,6 +93,7 @@ def mdns_thread(cfg: Cfg, leaving: threading.Event):
             log.info('mDNS advertising %s on port %d (%d addresses)', name, cfg.port, len(addrs))
 
     seen = None
+    lost = False                # whether a scan found no network since the last announcement
     while True:
         try:
             addrs = local_addresses()
@@ -105,10 +106,13 @@ def mdns_thread(cfg: Cfg, leaving: threading.Event):
             settled = addrs == seen
             seen = addrs
 
-            if addrs and settled and addrs != published:
+            # A network that comes back is announced on again even with the same addresses, because the
+            # sockets of the announcement went with it. One scan without any is enough to tell.
+            lost = lost or not addrs
+            if addrs and settled and (addrs != published or lost):
                 publish(addrs)
+                lost = False
             elif published and settled and not addrs:
-                # So that a network that comes back with the same address is announced on again.
                 stop('no network')
         except Exception as e:
             log.warning('mDNS error: %s', e)
