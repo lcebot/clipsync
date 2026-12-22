@@ -212,7 +212,7 @@ class PairController(
                 return@launchIo
             }
             events.keyChanged()
-            ServiceControl(app).startOrReload()
+            runService()
             if (!isClosed()) offerStored()
         }
     }
@@ -331,13 +331,25 @@ class PairController(
                 // even if the sheet has gone: otherwise the next Apply would save the old key back
                 // over the one just paired.
                 events.keyChanged()
-                ServiceControl(app).startOrReload()
+                runService()
                 finish(offering = false, app.getString(R.string.pair_join_done, r.name), PairOutcome.SUCCESS)
             } catch (e: Exception) {
                 Logger.i("pairing: $e" + (e.cause?.let { ", caused by $it" } ?: ""))
                 set(PairUi.EnteringCode(device, failureText(e)))
                 tell(PairOutcome.FAILURE)
             }
+        }
+    }
+
+    /**
+     * Gets the service running on the key just saved. The system may refuse a start once the user has gone to
+     * another app. The key is in the file all the same, so that is no failure of the pairing.
+     */
+    private fun runService() {
+        try {
+            ServiceControl(app).startOrReload()
+        } catch (e: Exception) {
+            Logger.w("pairing: the key is saved, but the service cannot be started now: $e")
         }
     }
 

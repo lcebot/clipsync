@@ -9,7 +9,7 @@ clipsync.files.pushes.
 
 What a file is *for* is decided elsewhere. Which peer to fetch from and what goes onto the clipboard
 are FileExchange's business, which `Fetches` knows as its host and tells two things:
-`fetch_ended(sha, how, source)` and `file_arrived(fetch, path)`. Who a file is passed on to is
+`fetch_ended(sha, how, source, why)` and `file_arrived(fetch, path)`. Who a file is passed on to is
 RelayServing's, which `Fetches` asks `relaying(sha)` and calls `early_offer_to_waiters(sha, fetch)`
 on as the first chunk comes in.
 
@@ -179,11 +179,9 @@ class Fetches:
         """Verify a file an earlier transfer left complete, and answer the OFFER for it. On a thread of
         its own, because that reads the whole file and the link's has other frames to read, the PONG
         that keeps the link among them."""
-        here = self._finish(f)
-        if here is not None:
+        if self._finish(f):
             # To the link it is wanted over by now, because the peer may have connected again meanwhile.
-            f.origin.send_json(*(T_HAVE, {'sha256': f.sha}) if here
-                               else (T_SKIP, {'sha256': f.sha, 'reason': 'what was here of it did not verify'}))
+            f.origin.send_json(T_HAVE, {'sha256': f.sha})
 
     def _open(self, offer: Offer, origin: LinkConnection) -> Fetch:
         """The fetch for this WANT, in the table: the one in place when it can go on, or a new one."""
@@ -229,18 +227,19 @@ class Fetches:
         self._wind_down(f)
         return True
 
-    def _wind_down(self, f: Fetch):
-        """What follows from `over` being set, whoever set it: everything the fetch holds is let go."""
+    def _wind_down(self, f: Fetch, why: str = None):
+        """What follows from `over` being set, whoever set it: everything the fetch holds is let go. `why`
+        is given when this device gave up on the file by itself, which its source cannot know."""
         with self.lock:
             streams = list(f.streams)
         _hang_up(streams)
         self._release(f)
         if f.over != _DONE:
-            self.host.fetch_ended(f.sha, f.over, f.origin)
+            self.host.fetch_ended(f.sha, f.over, f.origin, why)
 
     def _give_up(self, f: Fetch):
         log.info('%s incomplete (%s); kept for resume', f.partial.name, f.partial)
-        self._wind_down(f)
+        self._wind_down(f, 'it did not arrive in full')
 
     def _release(self, f: Fetch):
         """Drop an ended fetch from the table once nothing holds its Partial. Called as it ends and
@@ -323,7 +322,7 @@ class Fetches:
             log.info('saved %s', path)
         with self.lock:
             f.over = FAILED if path is None else _DONE
-        self._wind_down(f)
+        self._wind_down(f, 'what arrived could not be verified or stored')
         if path is not None:
             self.host.file_arrived(f, path)
         return path is not None

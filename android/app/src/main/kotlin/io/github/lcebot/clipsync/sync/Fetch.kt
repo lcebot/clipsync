@@ -275,15 +275,12 @@ internal class Fetches internal constructor(
         val p = f.partial
         val missing = p.missing()
         if (missing.isEmpty()) {
-            // Already complete on disk, so ask for nothing. An empty range list means "everything" to
-            // the peer, so sending it would re-stream the whole file to be discarded chunk by chunk.
+            // Already complete on disk, so there is nothing to ask for, and the answer is whether it is here.
             timer.verify {
                 val here = finish(f)
                 synchronized(this) { f.opening = false }
                 // Over the link it is wanted from by now, because the peer may have connected again meanwhile.
-                val asked = f.origin.connection()
-                if (here == true) asked.sendJson(Wire.T_HAVE, Frames.shaMsg(sha))
-                else if (here == false) asked.sendJson(Wire.T_SKIP, Frames.shaMsg(sha).put("reason", "cannot store it"))
+                if (here == true) f.origin.connection().sendJson(Wire.T_HAVE, Frames.shaMsg(sha))
             }
             return
         }
@@ -523,7 +520,7 @@ internal class Fetches internal constructor(
         }
         val p = f.partial
         if (p.complete()) {
-            finish(f)
+            timer.verify { finish(f) }
             return
         }
         val l = f.origin
@@ -618,13 +615,23 @@ internal class Fetches internal constructor(
     }
 
     /**
-     * `f` ended without the file: tell the peers that wait for this device to relay it, and when it
-     * failed while coming from a relay, the wait this device has on that one, which nothing else would
-     * move on.
+     * `f` ended without the file: tell the peers that wait for this device to relay it. When it failed
+     * while coming from a relay, tell the wait this device has on that one, which nothing else would move
+     * on. When it failed otherwise, its source is told, which cannot know that nothing more is asked of it
+     * and would count the file as on its way.
      */
     private fun without(f: Fetch, how: Fetch.End) {
         relayServing.fetchEnded(f.sha, how)
-        if (how == Fetch.End.FAILED) relayWaits.legStopped(f.sha, f.origin)
+        if (how != Fetch.End.FAILED) return
+        if (relayWaits.isWaiting(f.sha)) {
+            relayWaits.legStopped(f.sha, f.origin)
+            return
+        }
+        try {
+            f.origin.connection().sendJson(Wire.T_SKIP, Frames.shaMsg(f.sha).put("reason", "it could not be received"))
+        } catch (ignored: IOException) {
+            // The link is what failed, and its end tells the peer.
+        }
     }
 
     /**

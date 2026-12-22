@@ -325,25 +325,27 @@ def join(addrs, salt: bytes, code: str) -> dict:
             continue
         ch = None
         try:
-            sock.settimeout(_CONNECT_TIMEOUT)
-            ch = SecureChannel(sock, identity(), _MAX_FRAME, initiator=True,
+            # Another device may be served first, and its question answered by a person.
+            sock.settimeout(_CONNECT_TIMEOUT + ASK_TIMEOUT)
+            ch = SecureChannel(sock, identity(), _MAX_FRAME, initiator=True, extra_time=ASK_TIMEOUT,
                                pair_key=lambda e: _channel_key(code, salt, e))
             # role=pair, and nothing a configured node would claim: no device, no cursor, no
             # capability flags.  A device without a key has no business enrolling itself into the
             # machinery those fields drive, and its `device` is in the handshake already.
             ch.send_json(T_HELLO, {'v': PROTOCOL_VERSION, 'role': 'pair', 'name': node_name(), 'type': 'pc'})
             ch.send(T_PAIR_ASK)
-            # The wait for PAIR_KEY is a person, not a network. The provider shows its user who
+            # The wait for PAIR_KEY is a person as well, not a network. The provider shows its user who
             # is asking before it sends the key, so five seconds, fine for a handshake, would
             # time this end out while somebody was still reading a device name off a dialog, and the
-            # failure would be reported to them as a wrong code. ASK_TIMEOUT is how long that can
-            # take, plus one connect timeout of slack for the frame itself.
-            ch.sock.settimeout(ASK_TIMEOUT + _CONNECT_TIMEOUT)
+            # failure would be reported to them as a wrong code. The timeout set above covers how long
+            # that can take, plus one connect timeout of slack for the frame itself.
             typ, payload = ch.recv()
             if typ != T_PAIR_KEY:
                 raise ConnectionError('expected PAIR_KEY, got frame %d' % typ)
             return json.loads(payload.decode('utf-8'))
         except Exception as e:
+            if ch is None and isinstance(e, TimeoutError):
+                raise Unreachable('it did not answer') from e       # the code was never tested
             # Three endings share this one message because the wire cannot tell them apart: a wrong
             # code, a window that has closed, and, since the provider started asking its user
             # before handing the key over, a person who pressed Cancel.  All three are a socket

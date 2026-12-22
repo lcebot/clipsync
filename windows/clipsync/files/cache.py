@@ -148,8 +148,8 @@ class FileCache:
                         continue
                     known = self.index.get(_key(n))
                     if known:
-                        # Also when the file has changed: the entry then says nothing of its content, but
-                        # still whether it was received, which the digest to come does not.
+                        # Also when the file looks changed: the digest to come tells whether it is, and so
+                        # whether it is still the file that was received.
                         fresh[_key(n)] = known
                     # size and mtime together: a file whose content changed but kept both is a
                     # file someone built to be mistaken for another one, and it would have to
@@ -186,10 +186,11 @@ class FileCache:
                     known = self.index.get(_key(path))
                     if (st.st_size, st.st_mtime_ns) != (size, mtime) or (known and known[1:3] == [size, mtime]):
                         continue
-                    # A file we cannot place, because the index is gone or someone put it here, counts
-                    # as local, so prune leaves it alone. Keeping a file too long costs disk;
-                    # deleting one of the user's costs the file.
-                    self.index[_key(path)] = [sha, size, mtime, known[3] if known else 'local']
+                    # A file we cannot place, because the index is gone or someone put it here or
+                    # edited it, counts as local, so prune leaves it alone. Keeping a file too long
+                    # costs disk; deleting one of the user's costs the file.
+                    origin = known[3] if known and known[0] == sha else 'local'
+                    self.index[_key(path)] = [sha, size, mtime, origin]
                     self.by_sha.setdefault(sha, (path, size, mtime))
                     done += 1
                 if time.monotonic() - saved_at > _SAVE_EVERY_S:
@@ -332,10 +333,11 @@ class FileCache:
 
         **Counting and deleting have deliberately different scopes.** The budget counts everything
         in files_dir, because the folder's size is the folder's size and the user's own files take
-        up the same disk. Only files marked "remote" in the index, and partial files, are candidates
-        for deletion: files_dir is also where this service writes a screenshot it is about to offer,
-        and deleting those after keep_hours would answer a phone asking for one with "not available any
-        more" for a picture the user could still see on the clipboard.
+        up the same disk. Only files marked "remote" in the index that are still what arrived, and
+        partial files, are candidates for deletion. A received file the user has edited is theirs, and
+        so is another one that has taken its name. files_dir is also where this service writes a
+        screenshot it is about to offer, and deleting those after keep_hours would answer a phone asking
+        for one with "not available any more" for a picture the user could still see on the clipboard.
 
         The consequence is that keep_max_mb can be unreachable: a folder full of the user's own
         files stays full. That is the right way round to fail.
@@ -362,7 +364,8 @@ class FileCache:
                 st = e.stat()
                 counted += st.st_size                       # the budget sees the whole folder
                 known = self.index.get(_key(n))
-                removable = n.endswith(PART_SUFFIX) or (known is not None and known[3] == 'remote')
+                removable = n.endswith(PART_SUFFIX) or (
+                    known is not None and known[1:] == [st.st_size, st.st_mtime_ns, 'remote'])
                 if removable and not any(self._inside(k) for k in kept.get(_key(n), ())):
                     entries.append((st.st_mtime, st.st_size, p))
             entries.sort()                                  # oldest first

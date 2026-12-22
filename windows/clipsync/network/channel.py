@@ -177,7 +177,9 @@ T_CHUNK, T_PULL, T_END, T_ABORT = 11, 12, 13, 14
 #              key from the code, the advertised salt and the ephemeral key in that message; the
 #              provider derives the same key once it has read it.  After the handshake the joiner
 #              sends HELLO {v, role: "pair", name, type} and PAIR_ASK, and waits for PAIR_KEY for
-#              at least ASK_TIMEOUT, because a person is deciding.  The provider reads
+#              at least ASK_TIMEOUT, because a person is deciding.  The provider serves one joiner
+#              at a time, so the next one gives the handshake that much more time as well.  A
+#              handshake that times out has not tested the code.  The provider reads
 #              HELLO and PAIR_ASK, asks the person in front of it, and on a yes sends PAIR_KEY
 #              {psk, port, name, type}.  It sends no other frame, so every other ending is the
 #              socket closing.
@@ -378,6 +380,8 @@ class SecureChannel:
       returns the key derived from the code. The joiner calls it once its first message is out, the
       provider once it has read that message, so both derivations run at the same time.
 
+    `extra_time` is how many seconds longer than usual the handshake may take.
+
     `static` is this installation's identity key (clipsync.security.identity.identity). After the
     handshake, `remote_static` and `device` name the peer's, as proved, and `matched_secret` is the
     key the handshake used, which is how the caller tells a peer on the current key or the successor
@@ -392,7 +396,7 @@ class SecureChannel:
     """
 
     def __init__(self, sock: socket.socket, static: bytes, max_frame: int, *, initiator: bool = False,
-                 psk: bytes = None, psks=None, pair_key=None):
+                 psk: bytes = None, psks=None, pair_key=None, extra_time: float = 0):
         self.sock = sock
         self.max_frame = max_frame
         self.initiator = initiator
@@ -408,7 +412,7 @@ class SecureChannel:
         self._reading_hello = False
         # Bounds the handshake as a whole, on both ends: until the third message is through, the
         # other end has proved nothing, and an initiator can be held as long as a responder.
-        self._deadline = time.monotonic() + HANDSHAKE_TIMEOUT
+        self._deadline = time.monotonic() + HANDSHAKE_TIMEOUT + extra_time
 
         # Decided by the channel and never by what the peer later says about itself, so a HELLO on a
         # link cannot claim the pairing exemption from the `device` check in read_hello.
@@ -481,7 +485,7 @@ class SecureChannel:
             # individual read, and this bounds the sum of them. A slow trickle satisfies every
             # per-read timeout and would otherwise hold a worker for as long as it cared to.
             if self._deadline is not None and time.monotonic() > self._deadline:
-                raise ConnectionError('handshake did not finish within %d s' % HANDSHAKE_TIMEOUT)
+                raise ConnectionError('the handshake did not finish in time')
             try:
                 chunk = self.sock.recv(min(n - len(buf), 256 * 1024))
             except (ConnectionResetError, ConnectionAbortedError):

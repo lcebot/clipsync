@@ -255,7 +255,7 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
 
     /**
      * Delete files unused for keepHours, then the least recently used until the total is under
-     * keepMaxBytes.
+     * keepMaxBytes. One that was edited since it arrived is the user's, so it stays, out of the index.
      *
      * @param keep hashes in use, currently being received or served or on the clipboard, which neither
      *             the cache nor [prunePartials] may remove. Prune runs on its own clock and on the
@@ -270,7 +270,11 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
         // The index is saved after, because a file still listed is tried again if this is cut short, while
         // one that is not listed stays for good.
         val leaving = synchronized(this) { takeExpired(keepHours, keepMaxBytes, keep) }
-        for (e in leaving) {
+        for ((sha, e) in leaving) {
+            if (!asReceived(sha, e)) {
+                Logger.i("prune: " + e.name + " has been changed since it was received, kept")
+                continue
+            }
             try {
                 ctx.contentResolver.delete(Uri.parse(e.uri), null, null)       // 0 rows = user already removed it
             } catch (ex: Exception) {
@@ -284,12 +288,19 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
         prunePartials(keepHours, keep)
     }
 
+    /** Does the file of `e` still hold `sha`? Read only when its mark has moved. False when that cannot be told. */
+    private fun asReceived(sha: String, e: Entry): Boolean {
+        val uri = Uri.parse(e.uri)
+        val mark = ProviderFiles.mark(ctx, uri) ?: return false
+        return mark == e.mark || ProviderFiles.stat(ctx, uri, Long.MAX_VALUE)?.sha256 == sha
+    }
+
     /** Take what [prune] is to delete out of the index. Under the lock. */
-    private fun takeExpired(keepHours: Int, keepMaxBytes: Long, keep: Set<String>): List<Entry> {
+    private fun takeExpired(keepHours: Int, keepMaxBytes: Long, keep: Set<String>): List<Pair<String, Entry>> {
         val rows = entries.entries.map { Pair(it.key, it.value) }.sortedBy { it.second.used }      // LRU first
         var total = rows.sumOf { it.second.size }
         val now = Clock.timeOfDay()
-        val out = ArrayList<Entry>()
+        val out = ArrayList<Pair<String, Entry>>()
         for ((sha, e) in rows) {
             if (sha in keep) continue
             val tooOld = keepHours > 0 && now - e.used > keepHours * 3600_000L
@@ -298,7 +309,7 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
             entries.remove(sha)
             dropped.add(Pair(sha, e.uri))
             total -= e.size
-            out.add(e)
+            out.add(Pair(sha, e))
         }
         return out
     }

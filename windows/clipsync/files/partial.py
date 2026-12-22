@@ -30,10 +30,13 @@ def ranges_of(indexes) -> list:
 
 
 def expand(ranges, count: int) -> list:
-    """The chunk indexes a peer's ranges name in a file of `count` chunks, or every one when it names
-    none. Clamped before anything is built, because the bounds are the peer's and a list of their
-    size need not fit in memory."""
-    return [i for a, b in (ranges or [[0, count]]) for i in range(max(0, int(a)), min(count, int(b)))]
+    """The chunk indexes a peer's ranges name in a file of `count` chunks: every one when the frame has no
+    list, and none when the list is empty. Clamped before anything is built, because the bounds are the
+    peer's and a list of their size need not fit in memory. Ranges that repeat are served as often as they
+    are named: only a paired device can ask, and none does."""
+    if ranges is None:
+        return list(range(count))
+    return [i for a, b in ranges for i in range(max(0, int(a)), min(count, int(b)))]
 
 
 # Parallel data connections this end opens for one file, matching Android's `threads` default. Not

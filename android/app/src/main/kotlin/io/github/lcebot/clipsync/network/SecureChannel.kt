@@ -212,8 +212,9 @@ class SecureChannel : AutoCloseable {
         /**
          * The dialler's one key, asked for once message 1 is out, from this end's own ephemeral
          * public key: a link answers with its current key, a pairing joiner derives its key from it.
+         * [extraMs] is how much longer than usual the handshake may take.
          */
-        class Dial(val psk: (ByteArray) -> ByteArray) : Keying()
+        class Dial(val extraMs: Long = 0, val psk: (ByteArray) -> ByteArray) : Keying()
 
         /** A pairing provider's one key, derived from the caller's ephemeral public key in message 1. */
         class AcceptOne(val psk: (ByteArray) -> ByteArray) : Keying()
@@ -245,7 +246,7 @@ class SecureChannel : AutoCloseable {
         this.me = me
         this.inbound = keying !is Keying.Dial
         this.network = net
-        this.handshakeDeadline = Clock.sinceBoot() + HANDSHAKE_TIMEOUT_MS
+        this.handshakeDeadline = Clock.sinceBoot() + HANDSHAKE_TIMEOUT_MS + ((keying as? Keying.Dial)?.extraMs ?: 0)
         socket = route.socket
         via = route.via
         remote = socket.remoteSocketAddress as InetSocketAddress
@@ -329,7 +330,7 @@ class SecureChannel : AutoCloseable {
         var off = 0
         while (off < buf.size) {
             val left = handshakeDeadline - Clock.sinceBoot()
-            if (left <= 0) throw SocketTimeoutException("handshake did not finish in " + HANDSHAKE_TIMEOUT_MS / 1000 + "s")
+            if (left <= 0) throw SocketTimeoutException("the handshake did not finish in time")
             socket.setSoTimeout(left.toInt())
             val n = `in`.read(buf, off, buf.size - off)
             if (n < 0) throw EOFException("closed during the handshake")

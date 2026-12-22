@@ -219,6 +219,7 @@ internal class Discovery(
             era++
             discovered.clear()
             missed.clear()
+            discoveryState = null
         }
         synchronized(dialers) { selfTargets.clear() }
     }
@@ -292,7 +293,9 @@ internal class Discovery(
         }
         // This device's own advertisement is no peer found.
         val none = synchronized(dialers) { discovered.keys.all { ConfigChecks.normalisePeer(MDNS + it) in selfTargets } }
-        discoveryState = if (none) ctx.getString(R.string.discovery_none) else null
+        synchronized(browseLock) {
+            if (began == era) discoveryState = if (none) ctx.getString(R.string.discovery_none) else null
+        }
         syncDialers()
         host.refreshStatus()    // the sheet's list of targets just changed; do not wait for a heartbeat
     }

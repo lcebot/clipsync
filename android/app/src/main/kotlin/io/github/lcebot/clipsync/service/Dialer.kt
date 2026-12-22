@@ -223,9 +223,9 @@ internal class Dialer(
                 // and never try without a network (the callback wakes us when one appears).
                 //
                 // No timeout: everything that can open this gate already notifies it, namely the
-                // device's wake(), which a new clip, the screen coming on and a network change all
-                // call, and its onDestroy, so a poll would only wake every dialer a minute to
-                // discover nothing had changed and rewrite status.json for no reason.
+                // device's wake(), which a new clip, one that waits again, the screen coming on and a
+                // network change all call, and its onDestroy, so a poll would only wake every dialer
+                // a minute to discover nothing had changed and rewrite status.json for no reason.
                 // On a sleeping phone that is exactly the kind of CPU and file-write churn Doze
                 // batching exists to prevent. The heartbeat keeps status.json fresh; this does
                 // not need to.

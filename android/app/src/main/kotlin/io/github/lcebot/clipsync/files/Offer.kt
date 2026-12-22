@@ -179,7 +179,11 @@ internal data class Offer(
 
 /** The chunk ranges a WANT and a PULL name, `[[from, until], ...]`. */
 internal object Ranges {
-    /** What a frame asks for of a file of `n` chunks; all of it when it names none. */
+    /**
+     * What a frame asks for of a file of `n` chunks: all of it when it has no list, and nothing when the
+     * list is empty. Ranges that repeat are served as often as they are named: only a paired device can ask,
+     * and none does.
+     */
     fun of(a: JSONArray?, n: Int): List<IntArray> {
         val out: MutableList<IntArray> = ArrayList()
         if (a == null) {

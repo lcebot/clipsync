@@ -62,10 +62,16 @@ internal class PendingClip internal constructor(
         synchronized(lock) { entry = null }
     }
 
-    /** `clip`, the current one, turned out not to be delivered. A clip that waits by now is newer, and stays. */
-    internal fun putBack(clip: Clip) {
+    /**
+     * `clip`, the current one, turned out not to be delivered. A clip that waits by now is newer, and stays.
+     *
+     * @return whether it waits again, which whoever sleeps until there is something to send has to be told
+     */
+    internal fun putBack(clip: Clip): Boolean {
         synchronized(lock) {
-            if (entry == null) entry = released?.takeIf { it.clip.sameVersion(clip) } ?: Entry(clip, Clock.sinceBoot())
+            if (entry != null) return false
+            entry = released?.takeIf { it.clip.sameVersion(clip) } ?: Entry(clip, Clock.sinceBoot())
+            return true
         }
     }
 

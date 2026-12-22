@@ -158,7 +158,9 @@ internal object Connections {
      */
     fun pairTo(ctx: Context, s: Socket, key: (ByteArray) -> ByteArray, net: Network?): SecureChannel {
         return closingOnFailure(s) {
-            val c = SecureChannel(SecureChannel.Keying.Dial(key), PROLOGUE_PAIR, Node.identity(ctx), PAIR_MAX_FRAME,
+            // The provider serves one device at a time, and may be asking about another one first.
+            val keying = SecureChannel.Keying.Dial(PairProvider.ASK_TIMEOUT_MS, key)
+            val c = SecureChannel(keying, PROLOGUE_PAIR, Node.identity(ctx), PAIR_MAX_FRAME,
                 SecureChannel.Route(s, SecureChannel.Via.PAIR, s.remoteSocketAddress.toString()), null, net, null)
             // The provider's answer waits on a person reading a dialog (PairProvider.ASK_TIMEOUT_MS),
             // so the short leash ends with the handshake.

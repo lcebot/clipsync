@@ -98,7 +98,7 @@ internal class ClipboardBridge internal constructor(
          */
         fun supersede(except: Set<String>)
 
-        /** Notify the dialler gate and hand the new clip to every live link. */
+        /** Notify the dialler gate and hand the pending clip to every live link that has not had it. */
         fun wake()
 
         /** May `content` go to the peer at `l`: within its link's limit, or through a relay. */
@@ -546,10 +546,11 @@ internal class ClipboardBridge internal constructor(
      * from a peer while the transfer was dying is the one that should win.
      */
     internal fun requeue(sha: String) {
-        synchronized(lock) {
+        val again = synchronized(lock) {
             val c = current ?: return
-            if (c.content.files.any { it.sha256 == sha }) pending.putBack(c)
+            c.content.files.any { it.sha256 == sha } && pending.putBack(c)
         }
+        if (again) host.wake()
     }
 
     /**

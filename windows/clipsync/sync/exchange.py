@@ -48,13 +48,16 @@ class FileExchange:
         self._judged_group = None       # ((bundle, seq, author), whether it is on the clipboard), see _holds_group
 
     # -- how a fetch ended --
-    def fetch_ended(self, sha: str, how: str, source: LinkConnection):
+    def fetch_ended(self, sha: str, how: str, source: LinkConnection, why: str = None):
         """Our own fetch of `sha` from `source` ended without the file. When `source` is a relay this
-        device waits on, the wait goes on without it."""
+        device waits on, the wait goes on without it. Otherwise nothing more is asked of `source`, and
+        with `why`, which says that this device gave up by itself, it is told not to wait for more."""
         self.relay_serving.tell_waiters(sha, how)
         rw = self.relay_waits.waiting(sha)
         if how == FAILED and rw is not None:
             self.relay_waits.leg_stopped(rw, source)
+        elif why is not None:
+            source.send_json(T_SKIP, {'sha256': sha, 'reason': why})
 
     def file_arrived(self, f, path: str):
         """A file is here and in the cache, whichever way it came."""

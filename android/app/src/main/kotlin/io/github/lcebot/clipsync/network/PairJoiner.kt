@@ -12,6 +12,7 @@ import io.github.lcebot.clipsync.config.Keys
 import io.github.lcebot.clipsync.config.Setting
 import org.json.JSONObject
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.Properties
 
 /**
@@ -142,6 +143,8 @@ object PairJoiner {
                 Connections.pairTo(ctx, s, key, net)
             } catch (e: Pairing.NoScrypt) {
                 throw e         // no code would do any better on this device, so the code is not to blame
+            } catch (e: SocketTimeoutException) {
+                throw PairFailure.Unreachable(e)        // it said nothing, so the code was never tested
             } catch (e: Exception) {
                 throw PairFailure.WrongCode(e)
             }
