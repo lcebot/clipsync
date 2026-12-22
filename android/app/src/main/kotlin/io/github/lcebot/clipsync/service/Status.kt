@@ -118,14 +118,7 @@ object Status {
          * is the quietest, `colorOnSurfaceVariant`. These are footnotes explaining why a row exists
          * at all.
          */
-        NOTED;
-
-        companion object {
-            internal fun of(name: String?): Why {
-                for (w in values()) if (w.name == name) return w
-                return WAITING
-            }
-        }
+        NOTED
     }
 
     /**
@@ -142,18 +135,43 @@ object Status {
         }
     }
 
-    /**
-     * A configured target that is not connected, and why. [device] is the one it reached
-     * last time, when it has reached one, so the sheet can show the row as that device moving between
-     * groups rather than as one row leaving and another arriving.
-     */
-    class Target(val target: String?, val reason: String?, val why: Why, val device: String?) {
-        fun toJson(): JSONObject =
-            JSONObject().put("target", target).put("reason", reason).put("why", why.name).put("device", device)
+    /** Why a target is not connected. The words are the UI's, in the language it is read in. */
+    enum class Reason(val why: Why) {
+        /** Another target holds the link to the same device; see [Cause.other]. */
+        SAME_AS(Why.NOTED),
+        DISCONNECTED(Why.WAITING),
+        IDLE(Why.ASLEEP),
+        TIMEOUT(Why.FAULT),
+        NOT_LISTENING(Why.FAULT),
+        UNKNOWN_HOST(Why.FAULT),
+        OTHER_KEY(Why.FAULT),
+        OTHER_VERSION(Why.FAULT),
+        /** Anything else, which only the log explains. */
+        FAILED(Why.FAULT),
+        /** Of discovery itself, which has found no device. A fact about the network, not a failure here. */
+        NONE_FOUND(Why.WAITING);
 
         companion object {
-            fun of(o: JSONObject) = Target(target = text(o, "target"), reason = text(o, "reason"),
-                why = Why.of(o.optString("why")), device = text(o, "device"))
+            internal fun of(name: String?): Reason? = entries.firstOrNull { it.name == name }
+        }
+    }
+
+    /** A [Reason], with the target it names when it is [Reason.SAME_AS]. */
+    class Cause(val reason: Reason, val other: String? = null)
+
+    /**
+     * A configured target that is not connected, and why, once a first attempt has told. [target] is null
+     * for discovery itself, which stands in for the targets it has not found. [device] is the one it
+     * reached last time, when it has reached one, so the sheet can show the row as that device moving
+     * between groups rather than as one row leaving and another arriving.
+     */
+    class Target(val target: String?, val cause: Cause?, val device: String?) {
+        fun toJson(): JSONObject = JSONObject().put("target", target).put("reason", cause?.reason?.name)
+            .put("other", cause?.other).put("device", device)
+
+        companion object {
+            fun of(o: JSONObject) = Target(target = text(o, "target"),
+                cause = Reason.of(text(o, "reason"))?.let { Cause(it, text(o, "other")) }, device = text(o, "device"))
         }
     }
 

@@ -2,6 +2,7 @@
 
 package io.github.lcebot.clipsync.ui.status
 
+import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -31,6 +32,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -66,7 +68,7 @@ import io.github.lcebot.clipsync.ui.common.segmentShape
 @Composable
 fun StatusSheet(status: StatusUi, onDismiss: () -> Unit, onCopy: (String) -> Unit) {
     val closer = rememberSheetCloser(onDismiss)
-    val rows = rowsFor(status)
+    val rows = rowsFor(status, LocalContext.current)
     ModalSheet(closer) {
         // The sheet takes the list's height, so the list springs to each new height and the sheet
         // grows and shrinks with it. Clipped, so a row arriving is uncovered as the list grows rather
@@ -166,7 +168,7 @@ private data class Field(val label: Int, val value: String, val why: Status.Why 
  * never announces itself. This device comes first, and relaying right after it, because that explains why
  * it is awake.
  */
-private fun rowsFor(s: StatusUi): List<SheetRow> {
+private fun rowsFor(s: StatusUi, context: Context): List<SheetRow> {
     val rows = ArrayList<SheetRow>()
     s.self?.let { me ->
         val name = me.name.orUnknown()
@@ -228,12 +230,13 @@ private fun rowsFor(s: StatusUi): List<SheetRow> {
         anyDevice = true
         rows += SheetRow.Header("h:down", R.string.sheet_not_connected)
         s.targets.forEach { t ->
-            val target = t.target.orEmpty()
+            val target = t.target ?: context.getString(R.string.target_discovery)
+            val reason = t.reason?.let { if (t.other == null) context.getString(it) else context.getString(it, t.other) }
             rows += SheetRow.Device(
                 key = t.device?.let { deviceKey(it) } ?: "t:$target",
                 group = "h:down",
                 name = target,
-                fields = listOf(Field(R.string.field_reason, t.reason.orUnknown(), why = t.why)),
+                fields = listOf(Field(R.string.field_reason, reason.orUnknown(), why = t.why)),
                 copy = target,
             )
         }

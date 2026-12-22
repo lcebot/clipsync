@@ -126,20 +126,21 @@ fun LogPage(
     // page's own rather than the list's, so it stays while the list and the label trade places.
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLow)) {
         AnimatedContent(
-            targetState = state.empty,
+            targetState = state.content,
             transitionSpec = { fadeThrough(motion) },
             label = "log",
-        ) { empty ->
-            if (empty) {
-                Box(Modifier.fillMaxSize().padding(textPadding), contentAlignment = Alignment.Center) {
+        ) { content ->
+            when (content) {
+                // The page's first moment: the lines fade in like any change, once they have been read.
+                LogState.Content.UNREAD -> Box(Modifier.fillMaxSize())
+                LogState.Content.EMPTY -> Box(Modifier.fillMaxSize().padding(textPadding), contentAlignment = Alignment.Center) {
                     Text(
                         stringResource(R.string.log_empty),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            } else {
-                SelectionContainer {
+                LogState.Content.LINES -> SelectionContainer {
                     LazyColumn(
                         state = listState,
                         contentPadding = textPadding,

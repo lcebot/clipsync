@@ -2,10 +2,8 @@
 
 package io.github.lcebot.clipsync.service
 
-import android.content.Context
 import android.system.ErrnoException
 import android.system.OsConstants
-import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.network.DeviceState
@@ -27,7 +25,6 @@ import java.net.UnknownHostException
  * only ever one target to punish.
  */
 internal class Dialer(
-    private val ctx: Context,
     /** A listed address, or the name of a peer found on the local network, see [Discovery.isMdns]. */
     val target: String,
     /** The device's one monitor, whose gate every dialer sleeps on; see the service's KDoc. */
@@ -95,23 +92,41 @@ internal class Dialer(
         const val BACKOFF_MAX_WIFI_MS = 60_000L
         const val BACKOFF_MAX_MOBILE_MS = 300_000L
 
-        /**
-         * What the sheet says about a dial that failed: what the user can check or do. The error itself
-         * is in the log.
-         */
-        fun failureText(e: Exception): Int = when (e) {
-            is Introduction.OtherVersion -> R.string.peer_other_version
-            is Introduction.OtherKey -> R.string.peer_other_key
-            is UnknownHostException -> R.string.peer_unknown_host
+        /** What the sheet says about a dial that failed: what the user can check or do. The error is in the log. */
+        fun reasonFor(e: Exception): Status.Reason = when (e) {
+            is Introduction.OtherVersion -> Status.Reason.OTHER_VERSION
+            is Introduction.OtherKey -> Status.Reason.OTHER_KEY
+            is UnknownHostException -> Status.Reason.UNKNOWN_HOST
             // A machine that is off does not answer on the LAN either, which arrives as no route to it.
-            is SocketTimeoutException, is NoRouteToHostException -> R.string.peer_timeout
+            is SocketTimeoutException, is NoRouteToHostException -> Status.Reason.TIMEOUT
             is ConnectException -> when ((e.cause as? ErrnoException)?.errno) {
-                OsConstants.ECONNREFUSED -> R.string.peer_not_listening
-                OsConstants.ETIMEDOUT, OsConstants.EHOSTUNREACH -> R.string.peer_timeout
-                else -> R.string.peer_failed
+                OsConstants.ECONNREFUSED -> Status.Reason.NOT_LISTENING
+                OsConstants.ETIMEDOUT, OsConstants.EHOSTUNREACH -> Status.Reason.TIMEOUT
+                else -> Status.Reason.FAILED
             }
-            else -> R.string.peer_failed
+            else -> Status.Reason.FAILED
         }
+    }
+
+    /** What came of one attempt, see [settle]. */
+    private sealed interface Ended {
+        /** The address is this device's own. */
+        data object Self : Ended
+
+        /** The network or the settings changed while it was connecting. */
+        data object OutOfDate : Ended
+
+        /** The peer has left the network, the ordinary end of a visit. */
+        data object Gone : Ended
+
+        /** No link could be opened. */
+        class Failed(val e: Exception) : Ended
+
+        /** The link was opened and given up at once, because the peer has `winner` already. */
+        class Duplicate(val winner: Link) : Ended
+
+        /** The link was up. [burst] when it was only there to deliver a clip, and has. */
+        class Over(val link: Link, val burst: Boolean) : Ended
     }
 
     @Volatile
@@ -131,17 +146,10 @@ internal class Dialer(
      */
     @Volatile
     private var deferredTo: Link? = null
-    /** Why this target is not connected, for the sheet. Null while it is. */
+    /** Why this target is not connected, for the sheet. Null while it is, and before the first attempt ends. */
     @Volatile
-    var lastError: String? = null
-    /**
-     * What kind of reason [lastError] is.
-     *
-     * Set only through [note], so the two cannot drift apart, which they would, being
-     * assigned at seven different points in one loop. See [Status.Why].
-     */
-    @Volatile
-    var lastWhy: Status.Why = Status.Why.WAITING
+    var cause: Status.Cause? = null
+        private set
     /**
      * The node the last handshake on this target reached.
      *
@@ -153,15 +161,6 @@ internal class Dialer(
     @Volatile
     var lastPeer: String? = null
 
-    private fun note(reason: String?, why: Status.Why) {
-        lastError = reason
-        lastWhy = why
-    }
-
-    private fun connected() {
-        lastError = null
-        lastWhy = Status.Why.WAITING
-    }
     /**
      * The back-off's own monitor.
      *
@@ -264,113 +263,120 @@ internal class Dialer(
             }
             deferredTo = null
 
-            var burst = false
-            var l: Link? = null
             val began = targets.era
-            try {
-                val opened = targets.open(target)
-                l = opened
-                lastPeer = opened.peerDevice()
-                val current = take(opened, began)
-                val winner = if (current) peers.register(opened) else null
-                if (!current) {
-                    Logger.i("$target: closed, the network or the settings changed while it was connecting")
-                    backoff = BACKOFF_MIN_MS
-                } else if (winner == null) {
-                    backoff = BACKOFF_MIN_MS
-                    connected()
-                    burst = opened.run()
-                } else {
-                    // Not a fault: two routes to one machine, and this is the pair choosing the
-                    // one already carrying traffic. Reported so the row is not silent, coloured
-                    // as ordinary information because that is what it is.
-                    note(ctx.getString(R.string.peer_same_as, winner.target), Status.Why.NOTED)
-                    // A duplicate of a peer another target already holds. Remember which link
-                    // won, so the next round skips the dial entirely instead of connecting and
-                    // handshaking only to be rejected again.
-                    deferredTo = winner
-                    backoff = backoffMax()
-                    Logger.i(target + ": deferring to " + winner.target + " while that link is open")
-                }
-            } catch (e: Introduction.SelfConnection) {
-                Logger.i(e.message.toString())
-                targets.reachedSelf(this, began)
-                return
-            } catch (e: Exception) {
-                if (l != null) {
-                    // A link that was up and ended: the network changed, the configuration was
-                    // reloaded, the heartbeat found it dead, or the peer went away. Nothing to act
-                    // on yet, so no fault; if the peer cannot be reached again, the next dial says why.
-                    if (l.isOpen()) Logger.i("$target: $e")
-                    note(ctx.getString(R.string.peer_disconnected), Status.Why.WAITING)
-                } else if (e is NotAdvertised) {
-                    // The peer left the network, which is the ordinary end of a visit. The target goes
-                    // too, once enough browses have missed it.
-                    note(ctx.getString(R.string.peer_disconnected), Status.Why.WAITING)
-                } else {
-                    Logger.i("$target: $e")
-                    // The one branch that IS a fault: a timeout, a refusal, a name that will not
-                    // resolve.
-                    note(ctx.getString(failureText(e)), Status.Why.FAULT)
-                    // And it is not merely asleep: a device that will not answer at all has a
-                    // better explanation than the last one it gave, and this is also what keeps a
-                    // peer switched off while idle from reading as *Idle* for the life of the
-                    // process.
-                    val lp = lastPeer
-                    if (lp != null) peers.notIdle(lp)
-                }
-            } finally {
-                if (l != null) host.teardown(l)
-                live = null
-                // A link that ended without an exception ended cleanly: the peer closed, or a
-                // burst finished. Without a reason here the target shows in the sheet with a
-                // blank line and no account of the silence that follows. Not a fault: a clean
-                // close is the screen-off path working, and there is nothing to act on.
-                if (lastError == null) note(ctx.getString(R.string.peer_disconnected), Status.Why.WAITING)
-                host.refreshStatus()
-            }
-            if (!device.isRunning() || stop) return
-            // Why this target is not connected, in the order the answers override each other.
-            //
-            // Another route won, first: it is the only one with somewhere better to point, and
-            // the only one that can lapse on its own when that route closes.
-            val endedPid = if (l != null && l.endedOnPurpose()) l.peerDevice() else null
-            val winner = peers.linkTo(endedPid)
-            val lp = lastPeer
-            if (winner != null && winner.isOpen() && winner !== l) {
-                deferredTo = winner
-                note(ctx.getString(R.string.peer_same_as, winner.target), Status.Why.NOTED)
-                backoff = backoffMax()
-            } else if (lp != null && peers.isIdle(lp)) {
-                // It said it was going to sleep. This device keeps listening and the peer dials
-                // out the moment its screen comes on, so the long wait costs nothing that a
-                // redial would buy. Asked of the registry rather than of this link, because the
-                // goodbye may have arrived on an inbound one that this dialler never sees.
-                //
-                // The wait is long, not infinite, and that is deliberate: suppressing the dial
-                // outright would be cheaper still, and would leave a peer that was switched off
-                // while idle reading as *Idle* forever, since the only things that clear the
-                // claim are a handshake and a failed dial. One connect per minute, and only
-                // while this device's own screen is on, or the gate above stops it, buys a
-                // state that corrects itself instead of one that needs a timeout to babysit it.
-                note(ctx.getString(R.string.peer_idle), Status.Why.ASLEEP)
-                backoff = backoffMax()
-            } else if (l != null && l.endedOnPurpose()) {
-                // Closed on purpose, reason unknown or no longer relevant. Redialling straight
-                // away would rebuild exactly the link that was just discarded.
-                backoff = backoffMax()
-            } else if (burst && !device.isScreenOn()) {
-                // With the screen on again there is every reason to be back at once. Off, a burst
-                // ending is success, so no back-off ladder, but not *no delay*, and not
-                // a 1 s floor either. The gate normally closes right after, because
-                // the clip has been released; it does not when another live peer has yet to take
-                // the same clip, or when a send failed before it could be marked delivered. Then
-                // this spins: connect, burst, close, connect. At one second that is up to three
-                // hundred connects and handshakes per dialer across the five-minute window a
-                // pending clip stays worth waking for, a bound in name only.
-                backoff = BURST_RETRY_MS
-            }
+            val ended = attempt(began)
+            if (ended is Ended.Self) targets.reachedSelf(this, began)
+            else settle(ended)
+            host.refreshStatus()
+            if (ended is Ended.Self || !device.isRunning() || stop) return
             waitBackoff(true)
+        }
+    }
+
+    /** Dial the target and, unless its peer is connected already, keep the link up until it ends. */
+    private fun attempt(began: Int): Ended {
+        var l: Link? = null
+        try {
+            val opened = targets.open(target)
+            l = opened
+            lastPeer = opened.peerDevice()
+            if (!take(opened, began)) {
+                Logger.i("$target: closed, the network or the settings changed while it was connecting")
+                return Ended.OutOfDate
+            }
+            val winner = peers.register(opened)
+            if (winner != null) {
+                Logger.i(target + ": deferring to " + winner.target + " while that link is open")
+                return Ended.Duplicate(winner)
+            }
+            backoff = BACKOFF_MIN_MS
+            cause = null
+            return Ended.Over(opened, burst = opened.run())
+        } catch (e: Introduction.SelfConnection) {
+            Logger.i(e.message.toString())
+            return Ended.Self
+        } catch (e: NotAdvertised) {
+            return Ended.Gone
+        } catch (e: Exception) {
+            val up = l
+            if (up == null) {
+                Logger.i("$target: $e")
+                return Ended.Failed(e)
+            }
+            if (up.isOpen()) Logger.i("$target: $e")
+            return Ended.Over(up, burst = false)
+        } finally {
+            if (l != null) host.teardown(l)
+            live = null
+        }
+    }
+
+    /**
+     * What the end of an attempt means: why the target is not connected, which link it defers to, and how
+     * long it waits, which is the ladder's to say where nothing here does. The first answer that holds
+     * counts.
+     */
+    private fun settle(ended: Ended) {
+        val pid = lastPeer
+        val link = (ended as? Ended.Over)?.link
+        val onPurpose = link != null && link.endedOnPurpose()
+        val winner = when {
+            ended is Ended.Duplicate -> ended.winner
+            onPurpose -> peers.linkTo(pid)?.takeIf { it.isOpen() && it !== link }
+            else -> null
+        }
+        when {
+            // Two routes to one machine, and this is the pair choosing the one that carries traffic already.
+            // First, because it is the only answer with somewhere better to point. Remembered, so that the
+            // next round skips the dial instead of connecting and shaking hands only to be rejected again.
+            winner != null -> {
+                deferredTo = winner
+                cause = Status.Cause(Status.Reason.SAME_AS, winner.target)
+                backoff = backoffMax()
+            }
+            // A timeout, a refusal, a name that will not resolve. A device that will not answer at all has a
+            // better explanation than the last one it gave, and forgetting that is also what keeps a peer
+            // switched off while idle from reading as *Idle* for the life of the process.
+            ended is Ended.Failed -> {
+                cause = Status.Cause(reasonFor(ended.e))
+                if (pid != null) peers.notIdle(pid)
+            }
+            // It said it was going to sleep. This device keeps listening and the peer dials
+            // out the moment its screen comes on, so the long wait costs nothing that a
+            // redial would buy. Asked of the registry rather than of this link, because the
+            // goodbye may have arrived on an inbound one that this dialler never sees.
+            //
+            // The wait is long, not infinite, and that is deliberate: suppressing the dial
+            // outright would be cheaper still, and would leave a peer that was switched off
+            // while idle reading as *Idle* forever, since the only things that clear the
+            // claim are a handshake and a failed dial. One connect per minute, and only
+            // while this device's own screen is on, or the gate above stops it, buys a
+            // state that corrects itself instead of one that needs a timeout to babysit it.
+            pid != null && peers.isIdle(pid) -> {
+                cause = Status.Cause(Status.Reason.IDLE)
+                backoff = backoffMax()
+            }
+            // The network changed, the settings were reloaded, the heartbeat found the link dead, or the
+            // peer went away. Nothing to act on; if the peer cannot be reached again, the next dial says why.
+            else -> {
+                cause = Status.Cause(Status.Reason.DISCONNECTED)
+                if (onPurpose) {
+                    // Redialling straight away would rebuild exactly the link that was just discarded.
+                    backoff = backoffMax()
+                } else if (ended is Ended.Over && ended.burst && !device.isScreenOn()) {
+                    // With the screen on again there is every reason to be back at once. Off, a burst
+                    // ending is success, so no back-off ladder, but not *no delay*, and not
+                    // a 1 s floor either. The gate normally closes right after, because
+                    // the clip has been released; it does not when another live peer has yet to take
+                    // the same clip, or when a send failed before it could be marked delivered. Then
+                    // this spins: connect, burst, close, connect. At one second that is up to three
+                    // hundred connects and handshakes per dialer across the five-minute window a
+                    // pending clip stays worth waking for, a bound in name only.
+                    backoff = BURST_RETRY_MS
+                } else if (ended is Ended.OutOfDate) {
+                    backoff = BACKOFF_MIN_MS
+                }
+            }
         }
     }
 

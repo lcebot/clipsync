@@ -35,6 +35,9 @@ import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -49,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.base.Amount
+import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.ui.common.CONTROL_GAP
 import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
 import io.github.lcebot.clipsync.ui.common.LINE_PADDING
@@ -78,22 +82,30 @@ import java.util.Locale
  * beneath them, and the buttons follow at the bottom.
  */
 @Composable
-internal fun ShareSheet(onAnswer: (Choice) -> Unit, onCancel: () -> Unit, onBackground: () -> Unit, onClosed: () -> Unit) {
+internal fun ShareSheet(onAnswer: (Choice) -> Unit, onBackground: () -> Unit, onClosed: () -> Unit) {
     val state by ShareJob.state.collectAsStateWithLifecycle()
     val ui = state ?: return
     val haptics = rememberHaptics()
     val closer = rememberSheetCloser(onClosed)
 
+    // When the outcome was felt, by Clock.sinceBoot, or 0. Saved, because a rotation shows it again.
+    var told by rememberSaveable(ShareJob.id) { mutableLongStateOf(0) }
     LaunchedEffect(ui is Ui.Copied, ui is Ui.Unreadable || ui is Ui.TooMuch, ui is Ui.Copying && ui.stopped) {
         when (ui) {
             is Ui.Copying -> if (ui.stopped) closer.close()
             is Ui.Copied -> {
-                haptics.confirm()
+                if (told == 0L) {
+                    told = Clock.sinceBoot()
+                    haptics.confirm()
+                }
                 // Long enough to read the count, and nothing is left to do here.
-                delay(AUTO_CLOSE_MS)
+                delay(told + AUTO_CLOSE_MS - Clock.sinceBoot())
                 closer.close()
             }
-            is Ui.Unreadable, is Ui.TooMuch -> haptics.reject()
+            is Ui.Unreadable, is Ui.TooMuch -> if (told == 0L) {
+                told = Clock.sinceBoot()
+                haptics.reject()
+            }
             else -> Unit
         }
     }
@@ -101,11 +113,6 @@ internal fun ShareSheet(onAnswer: (Choice) -> Unit, onCancel: () -> Unit, onBack
     val act: (Act) -> Unit = { a ->
         haptics.tap()
         when (a) {
-            Act.CANCEL -> {
-                // Called off at the press, while the sheet still slides away as however else it closes.
-                onCancel()
-                closer.close()
-            }
             Act.SKIP_OVER -> onAnswer(Choice.SKIP_OVER)
             Act.ANYWAY, Act.ALL -> onAnswer(Choice.ALL)
             Act.BACKGROUND -> {
@@ -113,7 +120,8 @@ internal fun ShareSheet(onAnswer: (Choice) -> Unit, onCancel: () -> Unit, onBack
                 onBackground()
                 closer.close()
             }
-            Act.CLOSE -> closer.close()
+            // Called off once the sheet has gone: caught as it slides away, it still asks its question.
+            Act.CANCEL, Act.CLOSE -> closer.close()
         }
     }
 

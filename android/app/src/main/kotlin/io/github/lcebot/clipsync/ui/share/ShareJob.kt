@@ -64,8 +64,8 @@ internal object ShareJob {
         /**
          * Copying into this app's cache and on to the devices, as one run from 0 to [total].
          * [devices] is how many it is going to, 0 when none is connected. [stopped] once the copy
-         * ended short of them, because a newer clip took its place or the user called it off: there
-         * is no outcome to tell, so the sheet leaves as it stands.
+         * ended short of them, because a newer clip took its place: there is no outcome to tell, so
+         * the sheet leaves as it stands.
          */
         data class Copying(
             val files: Int,
@@ -148,15 +148,11 @@ internal object ShareJob {
         return mine
     }
 
-    /**
-     * The user called the copy off. It stops at once, while [state] keeps what it was, for the sheet
-     * to show as it slides away.
-     */
+    /** The user called the copy off, and the sheet is gone. */
     @Synchronized
     fun cancel() {
         job?.cancel()
         asked = null
-        (ui.value as? Ui.Copying)?.let { ui.value = it.copy(stopped = true) }
     }
 
     @Synchronized

@@ -159,6 +159,9 @@ fun MainScreen(
     // attached below, it stays that way. Settings reopens the bar when it is at the top, since a
     // collapsed bar over content that has not scrolled reads as broken. Further down it stays as the
     // Log left it, and only a bar whose collapse was cut short by the way back finishes collapsing.
+    // On the spring the bar settles on after a scroll. One that overshoots would be cut off at the end,
+    // since the bar's height stays within its limits.
+    val settle = topBar.snapAnimationSpec ?: motion.defaultEffectsSpec()
     LaunchedEffect(tab) {
         val bar = topBar.state
         // The limit is only known once the bar has been measured; before that it is a sentinel, and
@@ -172,7 +175,7 @@ fun MainScreen(
             bar.heightOffset == 0f || bar.heightOffset == bar.heightOffsetLimit -> return@LaunchedEffect
             else -> bar.heightOffsetLimit
         }
-        animate(bar.heightOffset, target, animationSpec = motion.defaultSpatialSpec()) { v, _ -> bar.heightOffset = v }
+        animate(bar.heightOffset, target, animationSpec = settle) { v, _ -> bar.heightOffset = v }
     }
 
     Scaffold(

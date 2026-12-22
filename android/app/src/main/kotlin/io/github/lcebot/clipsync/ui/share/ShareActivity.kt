@@ -72,7 +72,6 @@ class ShareActivity : ComponentActivity() {
             ClipSyncTheme {
                 ShareSheet(
                     onAnswer = ShareJob::answer,
-                    onCancel = ShareJob::cancel,
                     onBackground = {
                         sliding = true
                         ShareJob.toBackground()

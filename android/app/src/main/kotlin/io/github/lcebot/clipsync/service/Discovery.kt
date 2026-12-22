@@ -4,7 +4,6 @@ package io.github.lcebot.clipsync.service
 
 import android.content.Context
 import android.net.Network
-import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.ConfigChecks
@@ -141,7 +140,7 @@ internal class Discovery(
             }
             for (t in want) {
                 if (dialers.containsKey(t) || selfTargets.contains(ConfigChecks.normalisePeer(t))) continue
-                val d = Dialer(ctx, t, lock, peers, device, this, host)
+                val d = Dialer(t, lock, peers, device, this, host)
                 dialers[t] = d
                 val th = Thread(d, "clipsync-dial-" + (if (isMdns(t)) instanceOf(t) else t))
                 th.isDaemon = true
@@ -188,9 +187,10 @@ internal class Discovery(
     private val discovered: MutableMap<String, Mdns.Instance> = java.util.concurrent.ConcurrentHashMap()
     /** How many browses in a row have missed each of [discovered]. Under [browseLock]. */
     private val missed: MutableMap<String, Int> = HashMap()
-    /** Why nothing has been found, for the sheet; null once discovery has a peer of its own. */
+    /** The last browse was in vain, for the sheet to say. */
     @Volatile
-    private var discoveryState: String? = null
+    var foundNone = false
+        private set
     /**
      * Counts the networks and configurations there have been. What was begun in an earlier one, a
      * browse or a link being opened, is about somewhere else by the time it ends, and is dropped.
@@ -204,10 +204,6 @@ internal class Discovery(
     private var browseAsked = 0
     private var browser: Thread? = null
 
-    fun state(): String? {
-        return discoveryState
-    }
-
     /**
      * Forget everything learned about targets so far: every advertisement seen, and which of the
      * targets are this device. The LAN they were on is not the one this device is on now, or the
@@ -219,7 +215,7 @@ internal class Discovery(
             era++
             discovered.clear()
             missed.clear()
-            discoveryState = null
+            foundNone = false
         }
         synchronized(dialers) { selfTargets.clear() }
     }
@@ -242,7 +238,7 @@ internal class Discovery(
                 host.advertiseIfAllowed()
                 browse()
             } else {
-                discoveryState = null
+                foundNone = false
                 // A listed address that was this device on the last network may be another on this one.
                 if (!device.usesLocalNetwork(ctx)) syncDialers()
             }
@@ -294,7 +290,7 @@ internal class Discovery(
         // This device's own advertisement is no peer found.
         val none = synchronized(dialers) { discovered.keys.all { ConfigChecks.normalisePeer(MDNS + it) in selfTargets } }
         synchronized(browseLock) {
-            if (began == era) discoveryState = if (none) ctx.getString(R.string.discovery_none) else null
+            if (began == era) foundNone = none
         }
         syncDialers()
         host.refreshStatus()    // the sheet's list of targets just changed; do not wait for a heartbeat

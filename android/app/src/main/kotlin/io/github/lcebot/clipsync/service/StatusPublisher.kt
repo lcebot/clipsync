@@ -1,7 +1,6 @@
 package io.github.lcebot.clipsync.service
 
 import android.content.Context
-import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.PeerRegistry
@@ -33,8 +32,8 @@ internal class StatusPublisher(
         /** Every dialer, for the targets that are not up. */
         fun dialers(): List<Dialer>
 
-        /** Why local discovery has found nothing, or null when it has a peer or is not looking. */
-        fun discoveryState(): String?
+        /** Has local discovery looked and found nothing? */
+        fun foundNone(): Boolean
     }
 
     companion object {
@@ -179,17 +178,13 @@ internal class StatusPublisher(
             val lastPeer = d.lastPeer
             val byOther = peers.linkTo(lastPeer)
             if (byOther != null && byOther.isOpen()) continue
-            targets.add(Status.Target(target = name, reason = d.lastError, why = d.lastWhy, device = lastPeer))
+            targets.add(Status.Target(target = name, cause = d.cause, device = lastPeer))
         }
         // Discovery itself, when it is on and has nothing to show for it. Without this the sheet is
         // simply empty in exactly the case someone opens it to understand: the switch is on, no peer
         // has been found, and there is no target row to carry the reason because there is no target.
-        val searching = host.discoveryState()
-        // Waiting, not a fault: browsing and finding nothing is a fact about the network, not a
-        // failure of this device, and the three ordinary causes are all outside it.
-        if (searching != null) {
-            targets.add(Status.Target(target = ctx.getString(R.string.target_discovery), reason = searching,
-                    why = Status.Why.WAITING, device = null))
+        if (host.foundNone()) {
+            targets.add(Status.Target(target = null, cause = Status.Cause(Status.Reason.NONE_FOUND), device = null))
         }
         // Nothing new to say, and something said recently enough: don't say it again. The heartbeat
         // calls in here every thirty seconds whether or not anything moved, and each call would be a

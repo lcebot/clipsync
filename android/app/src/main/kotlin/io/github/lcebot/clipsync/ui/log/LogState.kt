@@ -24,8 +24,14 @@ class LogState {
     var emptied by mutableStateOf(emptyList<Logger.Line>())
         private set
 
-    /** Whether the log has been read and holds nothing, as against not having been read yet. */
-    val empty: Boolean get() = pulled && lines.isEmpty()
+    enum class Content { UNREAD, EMPTY, LINES }
+
+    val content: Content
+        get() = when {
+            lines.isNotEmpty() -> Content.LINES
+            pulled -> Content.EMPTY
+            else -> Content.UNREAD
+        }
 
     private var pulled by mutableStateOf(false)
 

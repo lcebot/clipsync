@@ -577,7 +577,7 @@ class SyncService : Service() {
 
         override fun dialers(): List<Dialer> { return discovery.snapshotDialers() }
 
-        override fun discoveryState(): String? { return discovery.state() }
+        override fun foundNone(): Boolean = discovery.foundNone
     })
 
     private val heartbeat = Heartbeat(device, peers, object : Heartbeat.Host {

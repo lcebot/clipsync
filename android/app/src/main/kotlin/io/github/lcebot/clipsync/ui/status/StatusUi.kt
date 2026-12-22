@@ -75,8 +75,18 @@ data class PeerUi(
 @Immutable
 data class IndirectPeerUi(val device: String?, val name: String?, val type: String?, val via: String?)
 
+/**
+ * A target that is not connected, or discovery itself when [target] is null. [reason] is null until a first
+ * attempt has told, and takes [other], another target, where it names one.
+ */
 @Immutable
-data class TargetUi(val target: String?, val reason: String?, val why: Status.Why, val device: String?)
+data class TargetUi(
+    val target: String?,
+    @StringRes val reason: Int?,
+    val other: String?,
+    val why: Status.Why,
+    val device: String?,
+)
 
 /**
  * The rules from one status snapshot to the screen.
@@ -86,6 +96,20 @@ data class TargetUi(val target: String?, val reason: String?, val why: Status.Wh
  * snapshot.
  */
 object StatusRules {
+    @StringRes
+    private fun wording(r: Status.Reason): Int = when (r) {
+        Status.Reason.SAME_AS -> R.string.peer_same_as
+        Status.Reason.DISCONNECTED -> R.string.peer_disconnected
+        Status.Reason.IDLE -> R.string.peer_idle
+        Status.Reason.TIMEOUT -> R.string.peer_timeout
+        Status.Reason.NOT_LISTENING -> R.string.peer_not_listening
+        Status.Reason.UNKNOWN_HOST -> R.string.peer_unknown_host
+        Status.Reason.OTHER_KEY -> R.string.peer_other_key
+        Status.Reason.OTHER_VERSION -> R.string.peer_other_version
+        Status.Reason.FAILED -> R.string.peer_failed
+        Status.Reason.NONE_FOUND -> R.string.discovery_none
+    }
+
     fun toUi(s: Status.Snapshot, alive: Boolean, exemptFromBatteryOptimisation: Boolean, lanAllowed: Boolean): StatusUi {
         // A process that is gone without saying it stopped has been killed. The watchdog restarts
         // it, and until then the screen says it is not running and lists nothing, rather than
@@ -107,7 +131,10 @@ object StatusRules {
         val indirect = if (killed) emptyList() else s.indirectPeers.map {
             IndirectPeerUi(it.device, it.name, it.type, it.via)
         }
-        val targets = if (killed) emptyList() else s.targets.map { TargetUi(it.target, it.reason, it.why, it.device) }
+        val targets = if (killed) emptyList() else s.targets.map {
+            TargetUi(it.target, it.cause?.reason?.let(::wording), it.cause?.other, it.cause?.reason?.why ?: Status.Why.WAITING,
+                it.device)
+        }
 
         val battery = when {
             exemptFromBatteryOptimisation && !s.suspended -> StatusUi.Battery.HIDDEN
