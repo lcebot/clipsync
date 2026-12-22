@@ -6,6 +6,7 @@ no console window shows.
 """
 import ctypes
 import ctypes.wintypes as wt
+import itertools
 import logging
 import os
 import signal
@@ -16,7 +17,7 @@ import time
 from clipsync.clipboard.win32 import HWND_MESSAGE, WM_CLIPBOARDUPDATE, WM_QUIT, WNDCLASSW, WNDPROC, kernel32, user32
 from clipsync.config.paths import LOG_PATH
 from clipsync.config.schedule import PRE_RETIRE_MS, short_key
-from clipsync.config.settings import Cfg, read_config
+from clipsync.config.settings import Cfg, ConfigError, NoConfigYet, read_config
 from clipsync.files.cache import FileCache
 from clipsync.network.channel import PROTOCOL_VERSION, audit_hello_sent
 from clipsync.security.identity import device, node_name, session_id, short_id
@@ -112,6 +113,7 @@ def _set_up_logging():
 
 
 _HEARTBEAT_INTERVAL = 30    # seconds between PINGs, matching Android's PING_WIFI_MS
+_PRUNE_EVERY = 60           # heartbeats between two looks at the folder, which makes half an hour
 _MUTEX = []            # the single-instance handle, held for the life of the process
 
 
@@ -121,7 +123,7 @@ def _single_instance() -> bool:
     Four things can start this service: the scheduled task at logon, the installer, the settings
     window's Apply, and a person double-clicking it, and two of them running at once is not
     harmless. Both register a clipboard listener, so every copy is read twice and broadcast twice;
-    both build a FileCache over the same folder, so each one's prune deletes the other's `.part`
+    both build a FileCache over the same folder, so each one's prune deletes the other's partial
     files mid-transfer. The exclusive bind of the listening socket is not enough of a guard,
     because the loser would only exit after it had already done the damage.
 
@@ -132,7 +134,7 @@ def _single_instance() -> bool:
     out that anyone can create the name first and keep an application from starting. The thing that
     actually guarantees one listener is the exclusive bind in server_thread(); the mutex only exists
     so that the second instance stops before it has registered a clipboard listener and started
-    pruning the other one's .part files.
+    pruning the other one's partial files.
     """
     error_already_exists = 183                  # ERROR_ALREADY_EXISTS
     error_access_denied = 5                     # ERROR_ACCESS_DENIED
@@ -203,12 +205,12 @@ def _startup_report(cfg: Cfg, state: SyncState):
         files, used = [], 0
     log.info('config: key %s age %dh%02dm (rotate %s, next %s), ring %d old key(s), '
              'listening [::]:%d, data_out %s, discovery %s, files_dir %s (%.1f MB, %d files, '
-             'prune every %ds, keep %sh / %s MB)',
+             'keep %sh / %s MB)',
              short_key(s.psk), age // 60, age % 60, 'on' if state.keys.rotate else 'off',
              short_key(s.next) if s.next else 'none', ring, cfg.port,
              hello['data_out'],
              'advertise only (this end does not browse)' if cfg.discovery else 'off',
-             cfg.files_dir, used / (1024 * 1024), len(files), _HEARTBEAT_INTERVAL,
+             cfg.files_dir, used / (1024 * 1024), len(files),
              cfg.keep_hours or 'forever', cfg.keep_max_bytes // (1024 * 1024) or 'unlimited')
     if state.keys.rotate and s.psk and now - s.since < PRE_RETIRE_MS:
         log.info('rotation: nothing due for another %dh',
@@ -222,51 +224,61 @@ def _heartbeat_thread(state: SyncState):
     the PONG branch of the link loop run, which keeps the offset the HELLO gave accurate for as long
     as the link lasts. And a link that dies without closing (a cable pulled, a laptop lid shut) would
     otherwise be noticed only when READ_TIMEOUT expires ninety seconds later; a ping that fails is a
-    dead link found in thirty.
+    dead link found in thirty. A link that takes nothing at all for a whole interval is closed as well,
+    since what is queued on it, the PING included, is going nowhere.
 
     prune rides along because its only other caller is receiving a file, so a PC that only ever
     sends would keep everything for ever, and `keep_hours` would be a setting that does nothing on
-    it.
+    it. Its limits are counted in hours, so it looks far less often than the links need.
     """
-    while True:
+    for beat in itertools.count():
         time.sleep(_HEARTBEAT_INTERVAL)
         with state.links.lock:
             targets = list(state.links.clients)
         for c in targets:
-            c.ping()
-        try:
-            state.cache.prune(state.files.held_paths())
-        except Exception as e:
-            log.info('prune failed: %s', e)
+            if c.stuck(_HEARTBEAT_INTERVAL):
+                log.info('%s has taken nothing for %d s, closing its link', c.name, _HEARTBEAT_INTERVAL)
+                c.close()
+            else:
+                c.ping()
+        if beat % _PRUNE_EVERY == 0:
+            try:
+                state.cache.prune(state.files.held_paths())
+            except Exception as e:
+                log.info('prune failed: %s', e)
 
 
-# How long the goodbyes may take between them. Whoever asked the service to leave ends it by force a
-# little later, and a link whose peer is gone can block a send for much longer than either.
+# How long the goodbyes may take between them, to the peers and to the LAN. Whoever asked the service to
+# leave ends it by force a little later, and a link whose peer is gone can block a send for much longer
+# than either.
 _GOODBYE_TIMEOUT_S = 1.0
 
 
-def _say_goodbye(state: SyncState):
-    """Tell every peer we are going, on the way out.
+def _say_goodbye(state: SyncState, advertiser: threading.Thread, leaving: threading.Event):
+    """Tell every peer we are going, and take the mDNS advertisement back, on the way out.
 
     Without it each of them waits out a full READ_TIMEOUT before deciding we are gone, and in the
     meantime keeps handing clips to a socket nobody is reading. It turns ninety seconds of a peer
-    talking to a corpse into an immediate, deliberate close.
+    talking to a corpse into an immediate, deliberate close. An advertisement left behind has every
+    phone on the LAN dial a PC that is not there until the record expires.
     """
+    leaving.set()
     with state.links.lock:
         targets = list(state.links.clients)
-    threads = [threading.Thread(target=c.bye, args=('shutting down',), daemon=True) for c in targets]
-    for t in threads:
-        t.start()
     deadline = time.monotonic() + _GOODBYE_TIMEOUT_S
-    for t in threads:
-        t.join(max(0.0, deadline - time.monotonic()))
+    for c in targets:
+        c.bye('shutting down')
+    for c in targets:
+        c.wait_closed(max(0.0, deadline - time.monotonic()))
+    if advertiser.is_alive():
+        advertiser.join(max(0.0, deadline - time.monotonic()))
 
 
 def main():
     if not _single_instance():
         log.error('another ClipSync service is already running; this one is exiting')
         return
-    # Early, so that a service still digesting its folder can already be told to leave.
+    # Early, so that a service that is still starting can already be told to leave.
     stop = create_stop_event()
     if not stop:
         log.warning('no stop event; this service can only be ended by force')
@@ -297,10 +309,13 @@ def main():
         except (ValueError, OSError):
             pass                              # not the main thread, or not supported here
 
+    leaving = threading.Event()
+    advertiser = threading.Thread(target=mdns_thread, args=(cfg, leaving), daemon=True, name='clipsync-mdns')
+
     def start_network():
         threading.Thread(target=server_thread, args=(cfg, state), daemon=True).start()
         if cfg.discovery:
-            threading.Thread(target=mdns_thread, args=(cfg,), daemon=True).start()
+            advertiser.start()
         if cfg.direct and cfg.peers:
             start_dialling(cfg, state)
 
@@ -360,7 +375,7 @@ def main():
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
     finally:
-        _say_goodbye(state)
+        _say_goodbye(state, advertiser, leaving)
 
 
 def run():
@@ -370,9 +385,12 @@ def run():
     The same `sys.stderr is None` that _set_up_logging is built around has a second
     consequence, and this is it: the default excepthook prints an uncaught traceback to sys.stderr,
     and in a windowless process there is nowhere for it to go. Left uncaught, any `raise` in main(),
-    such as the WinError()s around the listener window or an unreadable config, would end the
-    process leaving nothing behind but a missing service. One catch-all puts them in the file
-    instead.
+    such as the WinError()s around the listener window, would end the process leaving nothing behind
+    but a missing service. One catch-all puts them in the file instead.
+
+    Settings the service cannot run with are the user's to correct rather than a fault here, so they
+    get one line and no traceback. No settings at all is a PC where ClipSync is installed and not set
+    up yet, which is no failure, and an exit code of 0 keeps the scheduled task from trying again.
 
     The process is then ended outright rather than by returning. The interpreter waits for every
     thread of the inbound pool before it exits, and one that is reading a data connection may take
@@ -382,8 +400,11 @@ def run():
     code = 0
     try:
         main()
-    except SystemExit:
-        raise
+    except NoConfigYet as e:
+        log.info('%s', e)
+    except ConfigError as e:
+        log.error('%s', e)
+        code = 1
     except BaseException:
         log.exception('ClipSync is stopping on an unhandled error')
         code = 1

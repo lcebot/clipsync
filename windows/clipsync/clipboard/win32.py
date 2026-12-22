@@ -6,6 +6,7 @@ import ctypes.wintypes as wt
 import hashlib
 import logging
 import os
+import re
 import struct
 import time
 
@@ -77,6 +78,14 @@ for fn, res, args in [
 
 _CF_PNG = user32.RegisterClipboardFormatW('PNG')     # used by Chrome, GIMP, Paint.NET, Discord, ...
 
+# How a program marks what it copies as not to be kept, which password managers do: the first by being
+# there, whatever it holds, and the other two by holding a DWORD of 0. Reference:
+# https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats
+_CF_EXCLUDE = user32.RegisterClipboardFormatW('ExcludeClipboardContentFromMonitorProcessing')
+_CF_IN_HISTORY = user32.RegisterClipboardFormatW('CanIncludeInClipboardHistory')
+_CF_IN_CLOUD = user32.RegisterClipboardFormatW('CanUploadToCloudClipboard')
+_NO = bytes(4)
+
 
 def _open_clipboard(retries=10, delay=0.02) -> bool:
     for _ in range(retries):
@@ -123,6 +132,9 @@ def _dib_to_bmp(dib: bytes) -> bytes:
     return b'BM' + struct.pack('<IHHI', 14 + len(dib), 0, 0, offset) + dib
 
 
+_ONE_URL = re.compile(r'\s*[A-Za-z][A-Za-z0-9+.-]*://\S+\s*')
+
+
 class ClipboardBusy(Exception):
     """Another program holds the clipboard open."""
 
@@ -147,11 +159,26 @@ def _format_handle(fmt: int):
     return user32.GetClipboardData(fmt) if user32.IsClipboardFormatAvailable(fmt) else None
 
 
+def _marked_sensitive() -> bool:
+    """Whether the source of what is on the open clipboard asked for it not to be kept."""
+    if user32.IsClipboardFormatAvailable(_CF_EXCLUDE):
+        return True
+    for fmt in (_CF_IN_HISTORY, _CF_IN_CLOUD):
+        h = _format_handle(fmt)
+        if h and _global_bytes(h)[:4] == _NO:
+            return True
+    return False
+
+
 def _grab(passed_over):
     """
-    The highest-value content as the clipboard holds it: (CF_HDROP, paths), (_CF_PNG, bytes),
-    (CF_DIB, bytes), (_CF_UNICODETEXT, text) or (None, None). `passed_over` is a list of paths of no
-    use to the caller, which has the next best content instead.
+    The content that counts, as the clipboard holds it: (CF_HDROP, paths), (_CF_UNICODETEXT, (text,
+    sensitive)), (_CF_PNG, bytes), (CF_DIB, bytes) or (None, None). `passed_over` is a list of paths of
+    no use to the caller, which has the next best content instead.
+
+    Files, then text, then an image, because a spreadsheet or a note puts a picture of the text beside
+    it, and the text is what was copied. A text that is one URL and nothing else is the exception, as
+    long as there is an image: a browser that copies an image adds the address it came from.
 
     The clipboard is open only while memory is copied out of it, because every other program waits
     for as long as it is. Everything that reads a disk or converts anything is `read`'s.
@@ -168,6 +195,17 @@ def _grab(passed_over):
                 paths.append(buf.value)
             if paths and paths != passed_over:
                 return CF_HDROP, paths
+        text = None
+        h = _format_handle(_CF_UNICODETEXT)
+        if h:
+            p = kernel32.GlobalLock(h)
+            if p:
+                try:
+                    text = ctypes.wstring_at(p)
+                finally:
+                    kernel32.GlobalUnlock(h)
+        if text is not None and text.strip() and not _ONE_URL.fullmatch(text):
+            return _CF_UNICODETEXT, (text, _marked_sensitive())
         h = _format_handle(_CF_PNG)
         if h:
             data = _global_bytes(h)
@@ -176,14 +214,8 @@ def _grab(passed_over):
         h = _format_handle(CF_DIB)
         if h:
             return CF_DIB, _global_bytes(h)
-        h = _format_handle(_CF_UNICODETEXT)
-        if h:
-            p = kernel32.GlobalLock(h)
-            if p:
-                try:
-                    return _CF_UNICODETEXT, ctypes.wstring_at(p)
-                finally:
-                    kernel32.GlobalUnlock(h)
+        if text is not None:
+            return _CF_UNICODETEXT, (text, _marked_sensitive())
         return None, None
     finally:
         user32.CloseClipboard()
@@ -191,7 +223,8 @@ def _grab(passed_over):
 
 def read(cfg: Cfg, cache: FileCache):
     """
-    Highest-value content on the clipboard: file > image > text. None if nothing usable.
+    The content on the clipboard that counts: files, then text, then an image, except that an image goes
+    before a text that is only a URL (see _grab). None if nothing usable.
     Images that only exist in memory are written to files_dir so they can be served later.
     Raises ClipboardBusy when another program does not let go of the clipboard.
     """
@@ -218,7 +251,11 @@ def read(cfg: Cfg, cache: FileCache):
         # image or text beside them is rarely wanted and can be costly to render. A copy made in the
         # meantime has other paths, which are then looked at in the same way.
         fmt, data = _grab(data)
-    # 2. an image (screenshot tool, browser "copy image", ...)
+    # 2. text
+    if fmt == _CF_UNICODETEXT:
+        text, sensitive = data
+        return Item('text', text=text.replace('\r\n', '\n'), sensitive=sensitive)
+    # 3. an image (screenshot tool, browser "copy image", ...)
     if fmt == _CF_PNG:
         return _save_capture(cache, data, '.png', 'image/png')
     if fmt == CF_DIB:
@@ -230,9 +267,6 @@ def read(cfg: Cfg, cache: FileCache):
             log.info('DIB to PNG conversion failed, sending the BMP: %s', e)
             return _save_capture(cache, bmp, '.bmp', 'image/bmp')
         return _save_capture(cache, png, '.png', 'image/png')
-    # 3. text
-    if fmt == _CF_UNICODETEXT:
-        return Item('text', text=data.replace('\r\n', '\n'))
     return None
 
 
@@ -249,7 +283,7 @@ def _set_clipboard_data(fmt: int, data: bytes) -> bool:
 
 
 def _write(required: tuple, *optional: tuple) -> int:
-    """Replace the clipboard with `required` and any `optional` renditions, each (format, bytes).
+    """Replace the clipboard with `required` and any `optional` renditions or marks, each (format, bytes).
 
     Every payload is prepared before the clipboard is opened, so it is held only for the copies
     into global memory and other applications are never kept waiting on an image conversion.
@@ -272,10 +306,14 @@ def _write(required: tuple, *optional: tuple) -> int:
     return user32.GetClipboardSequenceNumber() if ok else 0
 
 
-def set_text(text: str) -> int:
+def set_text(text: str, sensitive: bool = False) -> int:
     """Put text on the clipboard; returns the write's sequence number, or 0 (see _write)."""
     data = text.replace('\r\n', '\n').replace('\n', '\r\n')
-    return _write((_CF_UNICODETEXT, (data + '\0').encode('utf-16-le')))
+    # A sensitive text is kept out of the cloud clipboard, and Win+V on this PC still lists it, as the
+    # user wants. ExcludeClipboardContentFromMonitorProcessing and CanIncludeInClipboardHistory are not
+    # set, because either would take it out of that list.
+    marks = [(_CF_IN_CLOUD, _NO)] if sensitive else []
+    return _write((_CF_UNICODETEXT, (data + '\0').encode('utf-16-le')), *marks)
 
 
 def set_files(paths: list, mime: str) -> int:

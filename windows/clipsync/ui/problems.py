@@ -17,12 +17,15 @@ def failure_text(error) -> str:
     return t('pair_cannot_open', error)
 
 
-# The sentence for each kind of problem a single field can have. The other kinds are about the
-# address lists as a whole or the two switches, and AddressList and SettingsForm word those.
+# The sentence for each kind of problem a single field or a row of a list can have. The other kinds are
+# about the peer list as a whole and the two switches, and SettingsForm words those.
 _TEXT_KEYS = {
     ProblemKind.REQUIRED: 'problem_required',
     ProblemKind.NOT_WHOLE_NUMBER: 'problem_whole_number',
     ProblemKind.OUT_OF_RANGE: 'problem_range',
+    ProblemKind.BELOW_INTERNET: 'problem_lan_below_internet',
+    ProblemKind.LISTED_TWICE: 'peer_duplicate',
+    ProblemKind.OWN_ADDRESS: 'peer_is_self',
     ProblemKind.BAD_PSK: 'problem_psk_length',
     ProblemKind.WITH_SCHEME: 'problem_scheme',
     ProblemKind.INTERFACE_NAME: 'problem_interface',
@@ -45,6 +48,8 @@ def problem_text(problem: Problem | None, unit: int = 1):
         return str(problem)
     if problem.kind is ProblemKind.OUT_OF_RANGE:
         values = [bound // unit for bound in values[:2]]
+    elif problem.kind is ProblemKind.BELOW_INTERNET:
+        values = ['%d MB' % (values[0] // unit)]
     elif problem.kind is ProblemKind.BAD_PSK and values == (64,):
         key = 'problem_psk_hex'             # the length is right, so a character is wrong
     return t(key, *values)

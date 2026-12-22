@@ -30,7 +30,7 @@ def _parse_clip(payload: bytes, cfg: Cfg, ch: SecureChannel):
     # text passed through, not of the clip: Windows hands back CRLF for text that arrived as LF, so
     # hashing what we hold would make the two ends disagree about a clip they both have, every
     # reconnect would re-send it, and each catch-up would decide the peer was behind again.
-    item = Item('text', text=text.replace('\r\n', '\n'))
+    item = Item('text', text=text.replace('\r\n', '\n'), sensitive=msg.get('sensitive') is True)
     if msg.get('sha256') != item.sha256:
         log.warning('hash mismatch in a clip from %s, dropping', ch.name)
         return None
@@ -46,6 +46,9 @@ def _serve(ch: SecureChannel, state: SyncState):
     """
     while True:
         typ, payload = ch.recv()
+        if ch.leaving:
+            # This end has said goodbye, and the link is open only until that is out.
+            raise ConnectionError('closed from here')
         if typ == T_BYE:
             reason = str(json.loads(payload.decode('utf-8')).get('reason', '')) or 'no reason given'
             log.info('%s said goodbye: %s', ch.name, reason)
@@ -54,7 +57,9 @@ def _serve(ch: SecureChannel, state: SyncState):
             ping = json.loads(payload.decode('utf-8')) if payload else {}
             t1 = ping.get('t1', 0)
             t2 = int(time.time() * 1000)
-            ch.send_json(T_PONG, {'t1': t1, 't2': t2, 't3': int(time.time() * 1000)})
+            # t3 is taken as the PONG leaves, because what it waits behind in the queue is no part of
+            # the way it takes.
+            ch.send_json(T_PONG, lambda t1=t1, t2=t2: {'t1': t1, 't2': t2, 't3': int(time.time() * 1000)})
             # Answering is the whole of this end's part. The offset is computed from the PONG to
             # *our own* PING below, where all four timestamps are known; a one-way estimate taken
             # from someone else's PING is not merely coarser, it is an estimate that includes the

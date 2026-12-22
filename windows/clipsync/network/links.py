@@ -118,6 +118,7 @@ class Links:
             # HELLO requires one, and without it none of the rules above can be applied: an
             # anonymous peer cannot be recognised as a duplicate, or as this PC.
             return 'no session'
+        ch.queue_sends()
         dead = None                        # a link that did not answer, see _answers
         while True:
             with self.lock:
@@ -145,11 +146,7 @@ class Links:
         if dead is other:
             log.info('the %s link to %s [%s] does not answer, replacing it',
                      'outbound' if other.initiator else 'inbound', other.name, short_id(other.session))
-            # No goodbye: nobody is there to read it, and a send can block on a link that is gone.
-            try:
-                other.sock.close()
-            except OSError:
-                pass
+            other.close()                  # no goodbye: nobody is there to read it
             return None
         log.info('two links to %s [%s], closing the %s one', other.name,
                  short_id(other.session), 'outbound' if other.initiator else 'inbound')
@@ -243,8 +240,8 @@ class Links:
             return ch in self.clients
 
     # -- rosters --
-    def _send_roster(self, ch: SecureChannel):
-        """Send this node's direct-peer roster to one peer, excluding that peer.
+    def _roster(self, ch: SecureChannel) -> dict:
+        """This node's direct-peer roster as one peer is told it, excluding that peer.
 
         Excluded because telling B that we are connected to B is noise, and one hop only: we report the
         peers we hold a connection to, never peers we learned about from someone else. That single rule
@@ -264,16 +261,17 @@ class Links:
                         'type': c.node_type, 'persistent': c.persistent,
                         'battery': c.battery, 'lan': c.lan, 'limit': c.limit,
                     })
-        ch.send_json(T_PEERS, {'peers': entries})
         names = ', '.join(e.get('name', '?') for e in entries) if entries else '(empty)'
-        log.info('sent roster to %s: %d peer(s) [%s]', ch.name, len(entries), names)
+        log.info('roster for %s: %d peer(s) [%s]', ch.name, len(entries), names)
+        return {'peers': entries}
 
     def broadcast_rosters(self):
         """Send an updated T_PEERS to every connected peer."""
         with self.lock:
             targets = list(self.clients)
         for c in targets:
-            c.post(lambda c=c: self._send_roster(c))
+            # Built when its turn comes, so that the last roster a peer gets is the latest one.
+            c.send_json(T_PEERS, lambda c=c: self._roster(c))
 
     def on_roster(self, ch: SecureChannel, msg: dict):
         """A peer reported its direct-peer roster. Replace our record for that sender.

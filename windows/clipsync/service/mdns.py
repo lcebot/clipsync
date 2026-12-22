@@ -2,10 +2,10 @@
 ClipSync - advertising this PC on the LAN, which is how a device finds it with nothing configured.
 """
 import logging
-import time
+import threading
 
 from clipsync.config.settings import Cfg
-from clipsync.network.addresses import local_addresses, open_zeroconf
+from clipsync.network.addresses import ADDRESS_SCAN, local_addresses, open_zeroconf
 from clipsync.network.channel import PROTOCOL_VERSION
 from clipsync.security.identity import node_name
 
@@ -13,15 +13,15 @@ log = logging.getLogger('clipsync')
 
 
 _MDNS_TYPE = '_clipsync._tcp.local.'
-_MDNS_SCAN = 5              # seconds between local-address rescans (local only, cheap)
 
 
-def mdns_thread(cfg: Cfg):
+def mdns_thread(cfg: Cfg, leaving: threading.Event):
     """
-    Advertise _clipsync._tcp on every network this PC is attached to.
+    Advertise _clipsync._tcp on every network this PC is attached to, until `leaving` is set. The
+    advertisement is then taken back, so that no device goes on dialling a PC that has left.
 
     One cadence, on one thread: "what are my addresses?" is local and instant, so it is asked every
-    _MDNS_SCAN seconds and is the only thing that drives the advertisement. There is no hub to
+    ADDRESS_SCAN seconds and is the only thing that drives the advertisement. There is no hub to
     arbitrate against and nothing here waits on a resolver.
     """
     try:
@@ -109,4 +109,6 @@ def mdns_thread(cfg: Cfg):
                 publish(addrs)
         except Exception as e:
             log.warning('mDNS error: %s', e)
-        time.sleep(_MDNS_SCAN)
+        if leaving.wait(ADDRESS_SCAN):
+            stop('leaving')
+            return

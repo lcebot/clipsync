@@ -43,7 +43,7 @@ HAVE, SKIP, or WANT {ranges of missing chunks}; the bytes then move over up to N
 connections that *one* of the two ends opens (HELLO role=data), whichever
 SecureChannel.drives_transfer() names, which is the dialler when both ends can open them.  The opener
 pushes CHUNKs when it holds the file and sends PULL {ranges} when it wants them.  Chunks are written
-in place into a pre-sized .part file with a persisted chunk map, so a lost connection, a restart or
+in place into a pre-sized partial file with a persisted chunk map, so a lost connection, a restart or
 an ABORT (a newer clip superseded the transfer) leaves a resumable partial and the next OFFER/WANT
 moves only what is missing.  Two size limits: max_file_bytes for clients on the internet,
 max_file_bytes_local for clients on the LAN (the client says which in HELLO: it connected via mDNS,

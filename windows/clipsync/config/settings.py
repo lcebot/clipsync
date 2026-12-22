@@ -175,9 +175,17 @@ def save_schedule(sched: Schedule, computed_from: str, path: str = CONFIG_PATH) 
     return write_config(schedule_to_raw(sched), path, check)
 
 
+class ConfigError(Exception):
+    """The settings are ones the service cannot run with. The message says which and why."""
+
+
+class NoConfigYet(ConfigError):
+    """There is no settings file, which is a first run and not a broken one."""
+
+
 class Cfg:
-    """The service's view of config.json: parsed, coerced and derived. Raises SystemExit on a config
-    the service cannot run with, because that is exactly what should happen at start-up.
+    """The service's view of config.json: parsed, coerced and derived. Raises ConfigError on a config
+    the service cannot run with.
 
     A snapshot from start-up, `keys` included. The keys in force are KeyRotation's `schedule`, which
     starts from it and moves on while the process runs.
@@ -187,16 +195,16 @@ class Cfg:
         try:
             raw = read_config(path)
         except (ValueError, OSError) as e:
-            raise SystemExit('{}: {}'.format(os.path.basename(path), e))
+            raise ConfigError('{}: {}'.format(os.path.basename(path), e)) from None
         problems = check_all(raw)
         if problems:
             # No file at all is the first run, not a broken config, and it has a different answer:
             # run the settings window. Saying "psk: required" to someone who has never configured
             # anything names a field they have never seen.
             if not os.path.exists(path):
-                raise SystemExit('No {} yet. Open ClipSync.exe'.format(os.path.basename(path)))
+                raise NoConfigYet('No {} yet. Open ClipSync.exe'.format(os.path.basename(path)))
             first = sorted(problems)[0]
-            raise SystemExit('{}: {}: {}'.format(os.path.basename(path), first, problems[first]))
+            raise ConfigError('{}: {}: {}'.format(os.path.basename(path), first, problems[first]))
 
         self.rotate = as_bool(raw.get('psk_rotate', True))
         self.keys = schedule_from_raw(raw)

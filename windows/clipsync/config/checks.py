@@ -18,6 +18,7 @@ class ProblemKind(enum.Enum):
     REQUIRED = 'required'
     NOT_WHOLE_NUMBER = 'must be a whole number'
     OUT_OF_RANGE = 'must be between {} and {}{}'                  # low, high, the unit with a space before it
+    BELOW_INTERNET = 'must be at least max_file_bytes, which is {} bytes'
     BAD_PSK = 'must be 64 hex characters ({} given)'
     WITH_SCHEME = 'just the host or address, without http://'
     INTERFACE_NAME = 'an interface name means nothing on another device'
@@ -68,7 +69,7 @@ def as_list(v) -> list:
     return [p.strip() for p in str(v).split(',') if p.strip()]
 
 
-def normalise_peer(s: str) -> str:
+def _normalise_peer(s: str) -> str:
     """Trim, strip the brackets an IPv6 literal is often pasted in, lower-case. Matches
     Config.normalisePeer so that the two sides agree on what counts as the same entry."""
     t = s.strip().lower()
@@ -85,11 +86,11 @@ def _is_ip_literal(s: str) -> bool:
         return False
 
 
-def check_peer(s: str):
+def _check_peer(s: str):
     """One entry of the peers list: a host name, an IPv4 literal or an IPv6 literal. Nothing here
     requires dynamic DNS; a static address, a LAN address, a .local name or a VPN address are all
     equally valid, and the service resolves them all the same way."""
-    t = normalise_peer(s)
+    t = _normalise_peer(s)
     if not t:
         return Problem(ProblemKind.REQUIRED)
     if '://' in t:
@@ -110,36 +111,40 @@ def check_peer(s: str):
     return None
 
 
-def _check_addresses(stored, *, allow_empty: bool, own=None):
+def check_addresses(entries, *, allow_empty: bool, own=()) -> list:
     """
-    A whole address list: every entry valid, no repeats, and optionally at least one entry.
+    A list of addresses, as one Problem or None for each entry, in order.
 
     Used for both lists, which is the point: `peers` and `own_addresses` accept exactly the same
     things and must not drift into accepting different ones. They differ in two parameters only:
-    the peer list needs an entry while `direct` is on, the own list never does; and a peer entry is
-    additionally refused when it names this device.
+    a blank entry is a problem in the peer list, which the settings window keeps one row of while
+    `direct` is on, and not in the own list, which may be empty; and a peer entry is additionally
+    refused when it names this device.
 
-    `own` is the normalised own-address list. Checking it here rather than at the call site keeps
-    the rule in the same place as the rest, so the settings window and the service cannot disagree
-    about it.
+    A repeat is reported on the second entry: the first is not wrong, and marking both would leave no
+    clue which to change. `own` is the normalised own-address list.
     """
-    own = set(own or ())
-    seen = []
-    any_entry = False
-    for s in as_list(stored):
-        any_entry = True
-        problem = check_peer(s)
-        if problem is not None:
-            return problem
-        t = normalise_peer(s)
-        if t in seen:
-            return Problem(ProblemKind.LISTED_TWICE, (t,))
-        if t in own:
-            return Problem(ProblemKind.OWN_ADDRESS, (t,))
-        seen.append(t)
-    if not any_entry and not allow_empty:
+    out, seen = [], set()
+    for s in entries:
+        t = _normalise_peer(s)
+        problem = None if allow_empty and not t else _check_peer(s)
+        if problem is None and t in seen:
+            problem = Problem(ProblemKind.LISTED_TWICE, (t,))
+        elif problem is None and t in own:
+            problem = Problem(ProblemKind.OWN_ADDRESS, (t,))
+        if problem is None and t:
+            seen.add(t)
+        out.append(problem)
+    return out
+
+
+def _check_list(stored, *, allow_empty: bool, own=()):
+    """A whole address list as config.json holds it: the first problem in it, or that it is empty and
+    may not be."""
+    entries = as_list(stored)
+    if not entries and not allow_empty:
         return Problem(ProblemKind.NO_ADDRESS)
-    return None
+    return next((p for p in check_addresses(entries, allow_empty=allow_empty, own=own) if p is not None), None)
 
 
 def check_range(s: str, low, high, unit: str = ''):
@@ -194,7 +199,7 @@ def _check_files_dir(s: str):
 def own_set(raw: dict) -> set:
     """This device's own addresses, normalised, as a set. The one place that spelling is decided, so
     that validation, dialling and the mDNS filter all agree on what counts as the same name."""
-    return {normalise_peer(s) for s in as_list(raw.get('own_addresses', []))}
+    return {_normalise_peer(s) for s in as_list(raw.get('own_addresses', []))}
 
 
 def is_self(address: str, own) -> bool:
@@ -204,7 +209,7 @@ def is_self(address: str, own) -> bool:
     keystroke. It therefore catches the spellings that were declared and nothing else: a second name
     for the same host still reaches the handshake, where the session decides.
     """
-    return normalise_peer(address) in (own if isinstance(own, (set, frozenset)) else set(own or ()))
+    return _normalise_peer(address) in (own if isinstance(own, (set, frozenset)) else set(own or ()))
 
 
 def check_all(raw: dict, *, discovery: bool = None, direct: bool = None) -> dict:
@@ -233,13 +238,21 @@ def check_all(raw: dict, *, discovery: bool = None, direct: bool = None) -> dict
         'keep_hours': check_range(raw.get('keep_hours', ''), 0, 8760, 'h'),
         'keep_max_mb': check_range(raw.get('keep_max_mb', ''), 0, 1024 * 1024, 'MB'),
         'start_delay': check_range(raw.get('start_delay', ''), 0, 3600, 's'),
-        'own_addresses': _check_addresses(raw.get('own_addresses', []), allow_empty=True),
+        # Neither list is used while direct connections are off, and a form that hides them then could not
+        # show what is wrong in them.
+        'own_addresses': _check_list(raw.get('own_addresses', []), allow_empty=True) if direct else None,
         # Checked against the own list, so pasting this machine's own name into the peer list is
         # refused in the field rather than dialled, connected, handshaken and discarded. This is the
         # cheap half of the self-connection guard; the session comparison in HELLO remains the
         # authority, because a second name for the same host looks like any other name here.
-        'peers': _check_addresses(peers, allow_empty=False, own=own_set(raw)) if direct else None,
+        'peers': _check_list(peers, allow_empty=False, own=own_set(raw)) if direct else None,
     }
+    if not problems['max_file_bytes'] and not problems['max_file_bytes_local']:
+        # As on Android: a device on the LAN is never the one a copy is too large for while one on the
+        # internet can take it.
+        internet = int(raw['max_file_bytes'])
+        if int(raw['max_file_bytes_local']) < internet:
+            problems['max_file_bytes_local'] = Problem(ProblemKind.BELOW_INTERNET, (internet,))
     if not discovery and not direct:
         # Same invariant as Config.from() on Android: with neither half enabled nothing can be
         # reached. Reported against peers because that is the half the user can act on here.

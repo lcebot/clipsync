@@ -8,8 +8,11 @@ import ipaddress
 import logging
 import os
 import socket
+import time
 
 log = logging.getLogger('clipsync')
+
+ADDRESS_SCAN = 5            # seconds between looks at the addresses of this PC (local only, cheap)
 
 
 def local_addresses() -> list:
@@ -43,6 +46,23 @@ def local_addresses() -> list:
 
     out.sort(key=rank)
     return out
+
+
+def _resolved(name: str) -> set:
+    try:
+        return {info[4][0] for info in socket.getaddrinfo(name, None)}
+    except (OSError, UnicodeError):
+        return set()
+
+
+def wait_while_self(name: str):
+    """`name` leads to this PC. Return once it may not: this PC has other addresses, or the name has."""
+    ours, its = local_addresses(), _resolved(name)
+    while True:
+        time.sleep(ADDRESS_SCAN)
+        # A name that does not resolve for a moment has not moved anywhere.
+        if local_addresses() != ours or _resolved(name) - its:
+            return
 
 
 def open_zeroconf():

@@ -4,8 +4,6 @@ ClipSync - the building blocks of the settings page.
 import tkinter as tk
 from tkinter import ttk
 
-from clipsync.config.checks import check_peer, normalise_peer
-from clipsync.ui.problems import problem_text
 from clipsync.ui.text import t
 from clipsync.ui.theme import PAD, entry_background
 
@@ -229,10 +227,14 @@ class AddressList:
             self.add(value)
         self._refresh()
 
+    def texts(self) -> list:
+        """What each row holds, blank ones included."""
+        return [row.get() for row in self.rows]
+
     def values(self):
         """Blank rows dropped: a blank is either an error the user is looking at or a lone row
         standing in for an empty list, and neither belongs in the file."""
-        return [v for v in (row.get() for row in self.rows) if v]
+        return [v for v in self.texts() if v]
 
     def set_enabled(self, enabled: bool):
         self.enabled = enabled
@@ -246,34 +248,12 @@ class AddressList:
             self._regrid()
         self._refresh()
 
-    def validate(self, *, own=frozenset(), empty_message=None) -> bool:
-        """
-        Per row, with a repeat reported on the second one; the first is not wrong, and marking both
-        would leave no clue which to change.
-
-        `own` is this device's declared addresses; an entry matching one is refused here rather than
-        dialled. `empty_message` is what a blank row says when the list may not be empty.
-        """
-        if not self.enabled:
-            for row in self.rows:
-                row.show(None)
-            return True
+    def show(self, problems) -> bool:
+        """Show each row what is wrong with it, or nothing for None, in the order of `texts`. A list that
+        is switched off has no problems."""
         ok = True
-        seen = []
-        for row in self.rows:
-            value = row.get()
-            if not value:
-                problem = empty_message
-            else:
-                problem = problem_text(check_peer(value))
-                normal = normalise_peer(value)
-                if problem is None and normal in seen:
-                    problem = t('peer_duplicate')
-                elif problem is None and normal in own:
-                    problem = t('peer_is_self')
-                if problem is None:
-                    seen.append(normal)
-            ok &= row.show(problem)
+        for row, problem in zip(self.rows, problems):
+            ok &= row.show(problem if self.enabled else None)
         return ok
 
     def _regrid(self):

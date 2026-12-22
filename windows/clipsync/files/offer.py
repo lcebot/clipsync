@@ -14,6 +14,11 @@ _MIME = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif
          '.bmp': 'image/bmp', '.pdf': 'application/pdf', '.txt': 'text/plain', '.zip': 'application/zip',
          '.mp4': 'video/mp4', '.mp3': 'audio/mpeg', '.apk': 'application/vnd.android.package-archive'}
 
+# What a transfer on its way here is called: the name it will have, and this. A name of our own, because
+# files_dir may be a folder other programs work in too, and `.part` is what browsers call theirs. Whatever
+# ends in it is ours to resume and to delete.
+PART_SUFFIX = '.clipsync-part'
+
 _DIGEST = re.compile('[0-9a-f]{64}')
 
 
@@ -42,17 +47,17 @@ def _safe_name(name: str) -> str:
 
 
 def unique_path(folder: str, name: str, ignore_part: str = None) -> str:
-    """A free path for `name` in `folder`, treating a reserved `.part` as taken.
+    """A free path for `name` in `folder`, treating one a transfer has reserved as taken.
 
     `ignore_part` is the transfer's *own* part file. Without it finalize() would ask whether
-    `clip.png.part` exists, find the very file it is about to rename, decide the name is taken and
+    the partial file of `clip.png` exists, find the very file it is about to rename, decide the name is taken and
     save as `clip (1).png`, for every received file.
     """
     os.makedirs(folder, exist_ok=True)
     base, ext = os.path.splitext(name)
     p = os.path.join(folder, name)
     i = 1
-    while os.path.exists(p) or (os.path.exists(p + '.part') and p + '.part' != ignore_part):
+    while os.path.exists(p) or (os.path.exists(p + PART_SUFFIX) and p + PART_SUFFIX != ignore_part):
         p = os.path.join(folder, f'{base} ({i}){ext}')
         i += 1
     return p

@@ -55,7 +55,7 @@ class Serving:
         # to reach _stream_gone or the transfer stalls until the peer's next OFFER.
         was_pull = False
         clean = False
-        fh = None                                    # this connection's own handle on the .part file
+        fh = None                                    # this connection's own handle on the partial file
         try:
             while f is None or f.over is None:
                 typ, payload = ch.recv()
@@ -154,7 +154,7 @@ class Serving:
         """Forward chunks from an in-progress Partial as they arrive.
         Waits on the Partial's condition for each missing chunk, for up to _RELAY_CHUNK_TIMEOUT_S.
 
-        A relay that dies mid-transfer costs the waiter nothing new: it is left holding a .part and
+        A relay that dies mid-transfer costs the waiter nothing new: it is left holding a partial file and
         its chunk map, and falls back to asking the origin for the ranges it is missing, the
         ordinary resume path, unchanged.
         """

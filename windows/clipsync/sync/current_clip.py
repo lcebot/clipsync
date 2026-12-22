@@ -57,13 +57,13 @@ class CurrentClip:
                 offers = [dataclasses.replace(o, bundle=item.sha256, index=i, count=len(offers), total=item.size)
                           for i, o in enumerate(offers)]
 
-        def send(c):
+        for c in targets:
             if item.kind == 'text':
                 if text_size > c.peer_max_text:
                     log.info('not sending %s to %s: %d bytes > %d, the largest text it takes', item, c.name,
                              text_size, c.peer_max_text)
-                    return
-                c.send_json(T_CLIP, {
+                    continue
+                msg = {
                     'ts': clip.ts,
                     'from': clip.author,
                     'to': list(sessions),
@@ -71,7 +71,10 @@ class CurrentClip:
                     'mime': 'text/plain',
                     'sha256': clip.sha,
                     'data': item.text,
-                })
+                }
+                if item.sensitive:
+                    msg['sensitive'] = True
+                c.send_json(T_CLIP, msg)
                 if forwarded:
                     log.info('forwarded clip to %s', c.name)
             elif item.size > c.limit and not item.limit_waived and self.links.relay_route(c, item.size) is None:
@@ -82,9 +85,6 @@ class CurrentClip:
                     c.send_json(T_OFFER, o.frame())
                 log.info('offered %s to %s%s', item if item.kind == 'files' else item.name, c.name,
                          ' (forwarded)' if forwarded else '')
-
-        for c in targets:
-            c.post(lambda c=c: send(c))
 
     def catch_up(self, ch: SecureChannel, peer_clip_ts: int, peer_clip_sha: str):
         """Send our clip if it is newer than the peer's.
@@ -130,7 +130,7 @@ class CurrentClip:
                 self.seen_set.pop(next(iter(self.seen_set)))
         return seen
 
-    def judge_locked(self, sha: str, ts: int, author: str) -> str:
+    def judge_locked(self, sha: str, ts: int, author: str, sensitive: bool = False) -> str:
         """
         How a received clip compares with the one this node holds; the caller holds the lock. The one
         comparison for text, files and groups alike, and it is by version alone.
@@ -138,13 +138,14 @@ class CurrentClip:
         That a content was sent or received before says nothing: a copy of A after B is a new clip,
         and an old one coming round again carries its old version. Newer content that is already the
         current clip's brings nothing but its version, which is taken over here, so that all nodes
-        go on agreeing about what is current.
+        go on agreeing about what is current. Unless it is `sensitive` and the one held is not, because
+        the mark has to reach the clipboard and the other nodes like a new clip.
         """
         if self.clip is None:
             return _NEWER
         if (ts, author) <= self.clip.version:
             return _OLDER
-        if sha != self.clip.sha:
+        if sha != self.clip.sha or (sensitive and not self.clip.content.sensitive):
             return _NEWER
         self.clip = dataclasses.replace(self.clip, ts=ts, author=author)
         return _SAME
@@ -165,7 +166,7 @@ class CurrentClip:
         """
         item = clip.content
         with self.lock:
-            verdict = self.judge_locked(clip.sha, clip.ts, clip.author)
+            verdict = self.judge_locked(clip.sha, clip.ts, clip.author, item.sensitive)
             if verdict == _NEWER:
                 self.clip = clip
             others = [c for c in self.links.clients if c is not origin]

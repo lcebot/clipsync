@@ -4,12 +4,13 @@ ClipSync - the page of settings.
 import os
 import time
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
-from clipsync.config.checks import as_bool, as_list, check_all, check_psk, check_range, normalise_peer
+from clipsync.config.checks import (Problem, ProblemKind, as_bool, as_list, check_addresses, check_all, check_psk,
+                                    check_range, own_set)
 from clipsync.config.paths import CONFIG_PATH
 from clipsync.config.settings import DEFAULTS, key_text, read_config
-from clipsync.ui.dialogs import confirm
+from clipsync.ui.dialogs import confirm, notice
 from clipsync.ui.problems import problem_text
 from clipsync.ui.text import t
 from clipsync.ui.theme import PAD
@@ -204,7 +205,7 @@ class SettingsForm:
 
     def _rotate_toggled(self):
         if self.psk_rotate.get():
-            messagebox.showinfo(t('psk_rotate_title'), t('settings_psk_rotate_body'), parent=self.root)
+            notice(self.root, t('psk_rotate_title'), t('settings_psk_rotate_body'))
         self.revalidate()
 
     def _direct_toggled(self):
@@ -222,9 +223,10 @@ class SettingsForm:
         try:
             raw = read_config()
         except (ValueError, OSError) as e:
-            messagebox.showerror(t('read_failed_title'),
-                                 t('read_failed_body', os.path.basename(CONFIG_PATH), e),
-                                 parent=self.root)
+            # Not here and now: the form is first filled before the window is shown, and a dialog stays
+            # hidden along with the window it belongs to.
+            body = t('read_failed_body', os.path.basename(CONFIG_PATH), e)
+            self.root.after(0, lambda: notice(self.root, t('read_failed_title'), body))
             raw = dict(DEFAULTS)
 
         self.port.set(raw['port'])
@@ -324,25 +326,14 @@ class SettingsForm:
             text = self.fields[key].get()
             problems[key] = None if not text else check_range(text, 1, high)
         texts = {key: problem_text(problems.get(key), _UNITS.get(key, 1)) for key in self.fields}
-        # The LAN limit is at least the internet one, as on Android: a device on the LAN is never the
-        # one a copy is too large for while one on the internet can take it.
-        internet, lan = raw.get('max_file_bytes'), raw.get('max_file_bytes_local')
-        if (not texts['max_file_bytes'] and not texts['max_file_bytes_local']
-                and isinstance(internet, int) and isinstance(lan, int) and lan < internet):
-            texts['max_file_bytes_local'] = t('problem_lan_below_internet',
-                                              '%d MB' % (internet // (1024 * 1024)))
 
         ok = True
         for key, field in self.fields.items():
             ok &= field.show(texts[key])
 
-        # The own list first: the peer list is checked against it, so it has to be current.
-        own = {normalise_peer(v) for v in self.own_list.values()}
-        ok &= self.own_list.validate()
-        ok &= self.peer_list.validate(
-            own=own,
-            empty_message=t('peer_empty_last', t('switch_direct')) if len(self.peer_list.rows) == 1
-            else t('peer_empty'))
+        for rows, may_be_empty, own in ((self.own_list, True, ()), (self.peer_list, False, own_set(raw))):
+            found = check_addresses(rows.texts(), allow_empty=may_be_empty, own=own)
+            ok &= rows.show([self._row_text(p, len(found)) for p in found])
 
         none = not self.discovery.get() and not self.direct.get()
         (self.paths_error.grid if none else self.paths_error.grid_remove)()
@@ -350,6 +341,13 @@ class SettingsForm:
 
         self.on_change(ok)
         return ok
+
+    @staticmethod
+    def _row_text(problem: Problem | None, rows: int):
+        """What a row of a list shows. A blank one is worded by whether there is another to fall back on."""
+        if problem is not None and problem.kind is ProblemKind.REQUIRED:
+            return t('peer_empty_last', t('switch_direct')) if rows == 1 else t('peer_empty')
+        return problem_text(problem)
 
     def note_saved(self, written: dict):
         """Show the settings in `written` as the saved ones. Any other edit on the form stays

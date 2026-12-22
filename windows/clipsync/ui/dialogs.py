@@ -4,6 +4,7 @@ ClipSync - dialogs in the window's own look, with buttons named for what they do
 import tkinter as tk
 from tkinter import ttk
 
+from clipsync.ui.text import t
 from clipsync.ui.theme import PAD, dark_mode, title_bar
 
 
@@ -42,19 +43,39 @@ def open_dialog(parent, title):
 
 
 def add_buttons(win, row, *buttons):
-    """The dialog's buttons at its bottom right, the last one the accented default."""
+    """The dialog's buttons at its bottom right, the last one the accented default, which is returned."""
     bar = ttk.Frame(win)
     bar.grid(row=row, column=0, sticky='e', padx=PAD * 2, pady=PAD * 2)
     for i, (text, command) in enumerate(buttons):
         last = i == len(buttons) - 1
-        ttk.Button(bar, text=text, command=command, style='Accent.TButton' if last else 'TButton'
-                   ).pack(side='left', padx=(PAD if i else 0, 0))
+        button = ttk.Button(bar, text=text, command=command, style='Accent.TButton' if last else 'TButton')
+        button.pack(side='left', padx=(PAD if i else 0, 0))
+    return button
+
+
+def _add_body(win, text):
+    ttk.Label(win, text=text, wraplength=380, justify='left').grid(
+        row=0, column=0, sticky='w', padx=PAD * 2, pady=(PAD * 2, 0))
+
+
+def notice(parent, title, body):
+    """Something the user has to know, with one button that closes it, as do Enter and Escape."""
+    win = open_dialog(parent, title)
+    _add_body(win, body)
+    add_buttons(win, 1, (t('ok'), win.destroy))
+    for key in ('<Return>', '<Escape>'):
+        win.bind(key, lambda _e: win.destroy())
+    show_modal(win, parent, win)
 
 
 def confirm(parent, title, body, yes, no, timeout=None) -> bool:
     """
     A question with the two answers named for what they do, as Android's dialogs name them,
-    rather than OK and Cancel. `timeout`, in seconds, closes it unanswered, which is a no.
+    rather than OK and Cancel. Escape is a no. `timeout`, in seconds, closes it unanswered, which is
+    a no too.
+
+    Enter is a yes only without a `timeout`: a question that has one comes up by itself, and a key
+    meant for something else must not answer it.
     """
     win = open_dialog(parent, title)
     out = {'yes': False}
@@ -63,10 +84,12 @@ def confirm(parent, title, body, yes, no, timeout=None) -> bool:
         out['yes'] = value
         win.destroy()
 
-    ttk.Label(win, text=body, wraplength=380, justify='left').grid(
-        row=0, column=0, sticky='w', padx=PAD * 2, pady=(PAD * 2, 0))
+    _add_body(win, body)
     add_buttons(win, 1, (no, lambda: answer(False)), (yes, lambda: answer(True)))
+    win.bind('<Escape>', lambda _e: answer(False))
     if timeout:
         win.after(int(timeout * 1000), lambda: win.winfo_exists() and win.destroy())
-    show_modal(win, parent)
+    else:
+        win.bind('<Return>', lambda _e: answer(True))
+    show_modal(win, parent, win)
     return out['yes']

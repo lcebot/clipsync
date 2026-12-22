@@ -7,14 +7,23 @@ import socket
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 from clipsync.config.checks import check_port, check_psk
 from clipsync.config.settings import DEFAULTS, key_text, stored_key, stored_port
-from clipsync.ui.dialogs import add_buttons, confirm, open_dialog, show_modal
+from clipsync.ui.dialogs import add_buttons, confirm, notice, open_dialog, show_modal
 from clipsync.ui.problems import failure_text, problem_text
 from clipsync.ui.text import t
 from clipsync.ui.theme import PAD, flat_tree_style
+
+
+def _post(win, fn) -> bool:
+    """Run `fn` on tk's thread, from another one. False when the settings window itself has gone."""
+    try:
+        win.after(0, fn)
+        return True
+    except (tk.TclError, RuntimeError):
+        return False
 
 
 class Pairing:
@@ -30,9 +39,9 @@ class Pairing:
         """
         Take the key from a device that offers it, and put it to use at once, as Android does.
 
-        Three things here take seconds, so the bar says what the window is waiting for (see
-        SettingsWindow.busy): the four-second browse, the key derivation, and the wait while somebody
-        at the other device decides whether to send the key, which can take ASK_TIMEOUT.
+        Three things here take seconds. For the four-second browse the bar says what the window is
+        waiting for (see SettingsWindow.busy); the key derivation, and the wait while somebody at the
+        other device decides whether to send the key, which can take ASK_TIMEOUT, are the dialog's.
         """
         if check_psk(self.form.psk.get()) is None and not confirm(
                 self.root, t('replace_pc_key_title'), t('replace_pc_key_body'),
@@ -41,36 +50,27 @@ class Pairing:
         try:
             from clipsync.network import pairing
         except (ImportError, OSError) as e:         # pragma: no cover - a broken install
-            messagebox.showerror(t('pair_join_title'), t('pair_cannot_open', e), parent=self.root)
+            notice(self.root, t('pair_join_title'), t('pair_cannot_open', e))
             return
 
         while True:
             try:
                 found = self.window.busy(t('pair_searching'), pairing.find)
             except RuntimeError as e:
-                messagebox.showerror(t('pair_join_title'), t('pair_cannot_open', e), parent=self.root)
+                notice(self.root, t('pair_join_title'), t('pair_cannot_open', e))
                 return
             if found:
                 break
-            if not messagebox.askretrycancel(t('pair_join_title'), t('pair_none_found'), parent=self.root):
+            if not confirm(self.root, t('pair_join_title'), t('pair_none_found'), t('pair_search_again'),
+                           t('pair_cancel')):
                 return
 
-        picked = self._join_dialog(found, pairing.CODE_DIGITS)
-        if picked is None:
-            return
-        name, addrs, salt, code = picked
-
         own_name = socket.gethostname().split('.')[0]
-        try:
-            answer = self.window.busy(t('pair_checking'), lambda: pairing.join(addrs, salt, code, own_name))
-        except Exception as e:                      # noqa: BLE001 - every failure is the user's to read
-            messagebox.showerror(t('pair_join_title'), failure_text(e), parent=self.root)
+        joined = self._join_dialog(found, pairing.CODE_DIGITS,
+                                   lambda addrs, salt, code: pairing.join(addrs, salt, code, own_name))
+        if joined is None:
             return
-
-        bad = check_psk(answer.get('psk', ''))
-        if bad is not None:
-            messagebox.showerror(t('pair_join_title'), problem_text(bad), parent=self.root)
-            return
+        name, answer = joined
         # Saved straight away, like Android.
         patch = {'psk': answer['psk'].strip().lower()}
         # The port comes with the key, and is taken only if it is one: a provider that sends nonsense
@@ -80,10 +80,15 @@ class Pairing:
             patch['port'] = int(shared)
         self.window.adopt_key(patch, t('pair_join_done', answer.get('name', name)))
 
-    def _join_dialog(self, found, digits):
+    def _join_dialog(self, found, digits, check):
         """
         Which device, when more than one offers, and the code it shows, in one window as on Android.
-        Returns (name, addresses, salt, code), or None if cancelled.
+        `check(addresses, salt, code)` tries the code and returns what the device answers, or raises.
+        Returns (name, answer), the answer holding a usable key, or None if cancelled.
+
+        The window stays while the code is checked, and after a failure, because the other device goes
+        on waiting: one wrong digit is then put right here, without looking for the devices again.
+        Cancelling during a check leaves it to end by itself, and nobody takes its answer.
 
         The count of digits has to be exact before anything is sent: the code is the whole
         authentication, and a field that accepted one digit short would spend one of the provider's
@@ -92,7 +97,7 @@ class Pairing:
         the grouping, because a key derived from the spaced string would fail as a wrong code.
         """
         win = open_dialog(self.root, t('pair_join_title'))
-        out = {'value': None}
+        out = {'value': None, 'checking': False}
         row = 0
         box = None
         if len(found) > 1:
@@ -113,7 +118,7 @@ class Pairing:
         var = tk.StringVar()
         entry = ttk.Entry(win, textvariable=var, font=('Consolas', 16), width=digits + 6)
         entry.grid(row=row + 1, column=0, sticky='w', padx=PAD * 2, pady=(PAD, 0))
-        hint = ttk.Label(win, text=t('pair_code_hint'), style='Muted.TLabel')
+        hint = ttk.Label(win, text=t('pair_code_hint'), style='Muted.TLabel', wraplength=360)
         hint.grid(row=row + 2, column=0, sticky='w', padx=PAD * 2)
 
         def chosen():
@@ -126,7 +131,34 @@ class Pairing:
             box.bind('<<TreeviewSelect>>', update_prompt)
         update_prompt()
 
+        def set_checking(on):
+            out['checking'] = on
+            for widget in (entry, connect):
+                widget.state(['disabled' if on else '!disabled'])
+            if box is not None:
+                box.configure(selectmode='none' if on else 'browse')
+
+        def failed(text):
+            set_checking(False)
+            hint.configure(text=text, style='Error.TLabel')
+            entry.focus_set()
+            entry.selection_range(0, 'end')
+
+        def ended(name, answer, error):
+            if not win.winfo_exists():
+                return                      # cancelled in the meantime
+            bad = None if error else check_psk(answer.get('psk', ''))
+            if error:
+                failed(failure_text(error))
+            elif bad is not None:
+                failed(problem_text(bad))
+            else:
+                out['value'] = name, answer
+                win.destroy()
+
         def ok():
+            if out['checking']:
+                return                      # Enter, which does not ask whether the button is disabled
             # All whitespace, not just U+0020: a code pasted from a chat message can carry a newline
             # or a non-breaking space.
             code = re.sub(r'\s+', '', var.get())
@@ -134,11 +166,22 @@ class Pairing:
                 hint.configure(text=t('pair_code_length'), style='Error.TLabel')
                 return
             name, addrs, salt = chosen()
-            out['value'] = (name, addrs, salt, code)
-            win.destroy()
+            set_checking(True)
+            hint.configure(text=t('pair_checking'), style='Muted.TLabel')
 
-        add_buttons(win, row + 3, (t('pair_cancel'), win.destroy), (t('pair_connect'), ok))
+            def run():
+                answer = error = None
+                try:
+                    answer = check(addrs, salt, code)
+                except Exception as e:              # noqa: BLE001 - every failure is the user's to read
+                    error = e
+                _post(win, lambda: ended(name, answer, error))
+
+            threading.Thread(target=run, name='clipsync-pair-join', daemon=True).start()
+
+        connect = add_buttons(win, row + 3, (t('pair_cancel'), win.destroy), (t('pair_connect'), ok))
         win.bind('<Return>', lambda _e: ok())
+        win.bind('<Escape>', lambda _e: win.destroy())
         show_modal(win, self.root, entry)
         return out['value']
 
@@ -162,7 +205,7 @@ class Pairing:
         if not psk:
             if key_text(self.form.psk.get()):
                 # A key typed here is offered once it is applied, and so running.
-                messagebox.showinfo(t('pair_offer_title'), t('pair_no_key'), parent=self.root)
+                notice(self.root, t('pair_offer_title'), t('pair_no_key'))
                 return
             # The first device, as Android's "Create a new key": make a key, save it and restart the
             # service on it, then offer it like any other device would.
@@ -172,7 +215,7 @@ class Pairing:
         try:
             from clipsync.network import pairing
         except (ImportError, OSError) as e:         # pragma: no cover - a broken install
-            messagebox.showerror(t('pair_offer_title'), t('pair_cannot_open', e), parent=self.root)
+            notice(self.root, t('pair_offer_title'), t('pair_cannot_open', e))
             return
 
         win = open_dialog(self.root, t('pair_offer_title'))
@@ -277,13 +320,6 @@ class Pairing:
             if not state['dismissed']:
                 finish(t('pair_cannot_open', e))
 
-        def post(fn) -> bool:
-            try:
-                win.after(0, fn)
-                return True
-            except (tk.TclError, RuntimeError):
-                return False                # the settings window itself has gone
-
         # The saved port, like the saved key: the service listens on it, and the pairing range the
         # firewall opens follows it, both in install.ps1 and on every Apply that moves the port. A
         # port typed here and not applied is one nothing serves and the firewall has not opened.
@@ -297,9 +333,9 @@ class Pairing:
             try:
                 p = pairing.Provider(psk, base, own_name, ask, paired, closed)
             except Exception as e:                  # noqa: BLE001 - the message is the user's to read
-                post(lambda err=e: failed(err))
+                _post(win, lambda err=e: failed(err))
                 return
-            if not post(lambda: opened(p)):
+            if not _post(win, lambda: opened(p)):
                 p.close()
 
         threading.Thread(target=open_window, name='clipsync-pair-open', daemon=True).start()

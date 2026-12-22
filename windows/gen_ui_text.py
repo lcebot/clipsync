@@ -35,6 +35,7 @@ pair_ask_give_title pair_ask_detail pair_ask_yes pair_ask_refuse pair_offer_hint
 
 # Windows-only strings, as signed off.
 WINDOWS = {
+    'ok': ('OK', '确定'),
     'win_title': ('ClipSync settings', 'ClipSync 设置'),
     'start_delay': ('Start delay after logon (seconds)', '登录后延迟启动（秒）'),
     'start_delay_help': ('Use when the DDNS record is published only after logon', '用于等待登录后才发布的 DDNS 记录'),

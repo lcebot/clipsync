@@ -67,7 +67,7 @@ class LocalClipboard:
                 return
             try:
                 if item.kind == 'text':
-                    written = win32.set_text(item.text)
+                    written = win32.set_text(item.text, item.sensitive)
                 else:
                     files = item.files()
                     written = win32.set_files([m.path for m in files], files[0].mime)

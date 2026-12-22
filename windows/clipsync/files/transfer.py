@@ -208,15 +208,9 @@ class Transfers:
                 origin.send_json(T_HAVE, {'sha256': f.sha})
             return
 
-        def ask():
-            try:
-                origin.send_json(T_WANT, {'sha256': f.sha, 'ranges': missing})
-            except Exception:
-                self.end(f, FAILED)
-                raise
-
-        # Posted, so that an ABORT of an earlier fetch of this file cannot follow it and end this one.
-        origin.post(ask)
+        # A link that dies first has nobody left to answer, so the fetch ends there and then, and a wait
+        # for a relay walks on.
+        origin.send_json(T_WANT, {'sha256': f.sha, 'ranges': missing}, failed=lambda: self.end(f, FAILED, origin))
         log.info('offer from %s: %s (%d bytes), want %s', origin.name, offer.name, offer.size,
                  'all' if len(pt.have) == 0 else f'{sum(b - a for a, b in missing)}/{pt.n} chunks (resume)')
         # Only one end opens the data connections. When it is this one, the WANT above is not the
@@ -260,11 +254,13 @@ class Transfers:
                 self.fetches[offer.sha] = f
             return f
 
-    def end(self, f: Fetch, how: str) -> bool:
+    def end(self, f: Fetch, how: str, asked: SecureChannel | None = None) -> bool:
         """End a fetch, once: the first caller decides how, and the relay waiters hear it from here.
-        A file whose every byte is here and being verified is past ending."""
+        A file whose every byte is here and being verified is past ending. `asked` is the link that
+        gave the reason, which counts for nothing once the fetch has gone on over another one: a link
+        that dies reports the WANT it never sent only as it closes."""
         with self.lock:
-            if f.over is not None or f.finishing:
+            if f.over is not None or f.finishing or (asked is not None and f.origin is not asked):
                 return False
             f.over = how
         self._wind_down(f)
@@ -419,7 +415,7 @@ class Transfers:
         missing = f.partial.missing()
         log.info('%s incomplete (%s), asking %s again for %d chunk(s)', f.partial.name, f.partial, origin.name,
                  sum(b - a for a, b in missing))
-        origin.post(lambda: origin.send_json(T_WANT, {'sha256': f.sha, 'ranges': missing}))
+        origin.send_json(T_WANT, {'sha256': f.sha, 'ranges': missing}, failed=lambda: self.end(f, FAILED, origin))
 
     def link_gone(self, ch: SecureChannel, held: bool, waiting):
         """

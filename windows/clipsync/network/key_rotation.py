@@ -95,7 +95,7 @@ class KeyRotation:
         s = self.schedule
         if not s.psk:
             return
-        ch.post(lambda: ch.send_json(T_KEYS, {'psk': s.psk, 'since': s.since, 'next': s.next}))
+        ch.send_json(T_KEYS, {'psk': s.psk, 'since': s.since, 'next': s.next})
 
     def announce(self):
         """Send T_KEYS to every connected peer, suppressing only *repeats* inside the window.

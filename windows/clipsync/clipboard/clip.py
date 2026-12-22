@@ -28,13 +28,16 @@ class Item:
     `limit_waived` is the originator lifting the size limits for this one clip, which Android's
     share sheet can ask for. It travels with the clip, so a device that connects later, or one a
     clip is forwarded to, is treated the same way.
+
+    `sensitive` is a text whose source marked it as something not to show or keep, and travels likewise.
     """
 
     def __init__(self, kind, text=None, name=None, mime=None, path=None, size=0, sha256=None,
-                 members=None, limit_waived=False):
+                 members=None, limit_waived=False, sensitive=False):
         self.kind, self.text, self.name, self.mime, self.path, self.size = kind, text, name, mime, path, size
         self.members = members or []
         self.limit_waived = limit_waived
+        self.sensitive = sensitive
         self._sha = sha256
 
     @property
@@ -63,6 +66,7 @@ class Item:
                     size=os.path.getsize(path), sha256=sha)
 
     def __str__(self):
+        # What the log shows, and so never a word of a text: it may be a password, marked or not.
         if self.kind == 'text':
             return f'text {len(self.text)} chars'
         if self.kind == 'files':

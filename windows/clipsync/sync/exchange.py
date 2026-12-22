@@ -74,12 +74,8 @@ class FileExchange:
         it, as done."""
         with self.lock:
             ch = self.links.by_peer.get(origin_session)
-        if ch is None:
-            return
-        try:
+        if ch is not None:
             ch.send_json(T_HAVE, {'sha256': sha})
-        except Exception as e:
-            log.info('receipt for %s to %s failed: %s', sha[:12], ch.name, e)
 
     # -- calling a file off --
     def abort(self, sha: str, reason: str, notify=(), how: str = FAILED):
@@ -90,9 +86,8 @@ class FileExchange:
         # would go on to fetch from the next source.
         self.relay_waits.take(sha)
         self.transfers.stop(sha, how)
-        # Posted, as the OFFER it takes back and the WANT it cancels are, so that it follows them.
         for c in notify:
-            c.post(lambda c=c: c.send_json(T_ABORT, {'sha256': sha, 'reason': reason}))
+            c.send_json(T_ABORT, {'sha256': sha, 'reason': reason})
         log.info('transfer %s aborted: %s', sha[:12], reason)
         # A waiter may have been accepted for a file no fetch was started for. One whose last chunk
         # is in and being checked is still coming.

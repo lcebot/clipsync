@@ -128,13 +128,9 @@ class RelayServing:
             waiters = self.accepted.pop(sha, None) or ()
             self.waived.discard(sha)
             targets = [c for c in waiters if c in self.links.clients]
-
-        def tell(c):
+        for c in targets:
             c.send_json(T_RELAY_NO, {'sha256': sha, 'reason': how})
             log.info('relay: told %s that %s %s here', c.name, sha[:12], how)
-
-        for c in targets:
-            c.post(lambda c=c: tell(c))
 
     def offer_to_waiters(self, sha: str, offer: Offer = None):
         """Offer a file that is here to every waiter that asked for it via RELAY_ASK.
@@ -184,12 +180,8 @@ class RelayServing:
         their RELAY_ASK and is no clip of its own, and `forwarded`, so that they pass it no further,
         which keeps it to one hop.
         """
-
-        def hand(ch):
-            ch.send_json(T_OFFER, dataclasses.replace(offer, forwarded=True, relayed=True, to=(ch.session,),
-                                                      bundle='', limit_waived=waived).frame())
-            log.info('relay: ' + what, offer.name, ch.name)
-
         for ch in waiters:
             if self.links.is_live(ch):
-                ch.post(lambda ch=ch: hand(ch))
+                ch.send_json(T_OFFER, dataclasses.replace(offer, forwarded=True, relayed=True, to=(ch.session,),
+                                                          bundle='', limit_waived=waived).frame())
+                log.info('relay: ' + what, offer.name, ch.name)

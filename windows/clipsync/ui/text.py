@@ -111,6 +111,7 @@ _TEXT = {
     'pair_ask_yes': ('Send', '发送'),
     'pair_ask_refuse': ('Decline', '拒绝'),
     'pair_offer_hint': ('In the setup guide on each new device, choose “Pair and get the existing key”, then enter the code below', '在各个新设备的设置向导中选择“配对并获取已有密钥”，然后输入下方的配对码'),
+    'ok': ('OK', '确定'),
     'win_title': ('ClipSync settings', 'ClipSync 设置'),
     'start_delay': ('Start delay after logon (seconds)', '登录后延迟启动（秒）'),
     'start_delay_help': ('Use when the DDNS record is published only after logon', '用于等待登录后才发布的 DDNS 记录'),

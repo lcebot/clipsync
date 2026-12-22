@@ -9,8 +9,10 @@ import threading
 import time
 
 from clipsync.config.settings import Cfg
+from clipsync.files.transfer import close_quietly
 from clipsync.network.addresses import exclusive_bind
-from clipsync.network.channel import HANDSHAKE_READ_TIMEOUT, READ_TIMEOUT, T_HELLO, SecureChannel
+from clipsync.network.channel import (HANDSHAKE_READ_TIMEOUT, READ_TIMEOUT, T_HELLO, SecureChannel,
+                                      VersionMismatch)
 from clipsync.network.links import link_limit
 from clipsync.security.identity import identity, session_id, short_id
 from clipsync.service.link_loop import run_link
@@ -37,7 +39,13 @@ def _client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
     ch = None
     try:
         ch = SecureChannel(sock, identity(), cfg.max_frame, psks=lambda hs: state.keys.candidates(hs.remote_static))
-        hello = ch.read_hello()
+        try:
+            hello = ch.read_hello()
+        except VersionMismatch:
+            # Answered before the close, because a dialler that reads nothing takes this for another key,
+            # while from our HELLO it learns the version and can say what is wrong.
+            ch.send_json(T_HELLO, state.hello())
+            raise
         sock.settimeout(READ_TIMEOUT)          # it has spoken; the short leash was for silence
         role = hello.get('role')
         if role not in (None, '', 'data'):
@@ -92,10 +100,9 @@ def _client_thread(sock: socket.socket, addr, cfg: Cfg, state: SyncState):
     finally:
         if ch:
             state.link_gone(ch)
-        try:
-            sock.close()
-        except OSError:
-            pass
+            ch.close()
+        else:
+            close_quietly(sock)
 
 
 def server_thread(cfg: Cfg, state: SyncState):
@@ -170,7 +177,4 @@ def server_thread(cfg: Cfg, state: SyncState):
         except RuntimeError as e:
             slots.release()
             log.warning('refusing %s: %s', addr[0], e)
-            try:
-                sock.close()
-            except OSError:
-                pass
+            close_quietly(sock)

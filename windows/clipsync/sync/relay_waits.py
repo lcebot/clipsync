@@ -207,13 +207,12 @@ class RelayWaits:
             ask['limit_waived'] = True
         return ask
 
-    def _arm(self, rw: RelayWait, cid: str, seconds: float):
+    def _arm_locked(self, rw: RelayWait, cid: str, seconds: float):
         """Start the clock on the current step of the walk: `cid` has `seconds` to answer the ask,
         or once it has accepted, to start passing the file on. Each step arms its own timer, and a
-        timer that finds a later step in place does nothing."""
-        with self.lock:
-            rw.ask_time = time.monotonic()
-            rw.timeout = seconds
+        timer that finds a later step in place does nothing. The caller holds the lock."""
+        rw.ask_time = time.monotonic()
+        rw.timeout = seconds
 
         def _timeout():
             with self.lock:
@@ -226,6 +225,19 @@ class RelayWaits:
         t = threading.Timer(seconds + 0.5, _timeout)
         t.daemon = True
         t.start()
+
+    def _put_question(self, rw: RelayWait, cid: str, relay: SecureChannel):
+        """Send RELAY_ASK to the current candidate, whose clock runs already. A link that dies before the
+        question is out moves the walk on at once.
+
+        `size` lets the candidate refuse immediately when the file is over its own limit, rather than
+        leaving the walk to its timeout at every step."""
+
+        def unasked():
+            if self._advance(rw, cid):
+                self.ask(rw)
+
+        relay.send_json(T_RELAY_ASK, self._relay_ask(rw), failed=unasked)
 
     def ask(self, rw: RelayWait):
         """Walk the candidate list: send RELAY_ASK to the next viable candidate, or fall back
@@ -241,28 +253,18 @@ class RelayWaits:
                     # not be asked of it.
                     del self.waits[rw.sha]
                     break
-            if cid in rw.failed:
-                if not self._advance(rw, cid):
-                    return                         # another thread is already walking
-                continue
-            with self.lock:
-                relay_ch = self.links.by_peer.get(cid)
-            if relay_ch is None:
-                if not self._advance(rw, cid):
-                    return
-                continue
-            try:
-                # `size` lets the candidate refuse immediately when the file is over its own limit,
-                # rather than leaving the walk to its timeout at every step.
-                relay_ch.send_json(T_RELAY_ASK, self._relay_ask(rw))
-                rw.retried = False
-                rw.fetching = False
-                self._arm(rw, cid, _RELAY_ASK_TIMEOUT_S)
+                relay = None if cid in rw.failed else self.links.by_peer.get(cid)
+                if relay is not None:
+                    # Before the question goes out, because a relay that has the file offers it so soon
+                    # that these would overwrite what its answer has set.
+                    rw.retried = rw.fetching = False
+                    self._arm_locked(rw, cid, _RELAY_ASK_TIMEOUT_S)
+            if relay is not None:
                 log.info('relay: asking %s to relay %s', short_id(cid), rw.sha[:12])
+                self._put_question(rw, cid, relay)
                 return
-            except Exception:
-                if not self._advance(rw, cid):
-                    return
+            if not self._advance(rw, cid):
+                return                             # another thread is already walking
 
         if not self.links.is_live(rw.origin):
             return
@@ -290,11 +292,9 @@ class RelayWaits:
         again: a RELAY_NO decides if one comes, and the walk moves on if none does, because a relay
         that already handed the file on has none left to send."""
         with self.lock:
-            stopped = rw.fetching and relay.session == self.current_for(rw)
-            if stopped:
+            if rw.fetching and relay.session == self.current_for(rw):
                 rw.fetching = False
-        if stopped:
-            self._arm(rw, relay.session, _RELAY_START_TIMEOUT_S)
+                self._arm_locked(rw, relay.session, _RELAY_START_TIMEOUT_S)
 
     def end_wait(self, rw: RelayWait, reason: str):
         """The file a relay wait is for was called off at its origin: end the wait for good, with
@@ -329,11 +329,14 @@ class RelayWaits:
     def on_ok(self, msg: dict, origin: SecureChannel):
         """Relay accepted our request; wait for its OFFER."""
         sha = str(msg.get('sha256', ''))
-        rw = self.waits.get(sha)
-        if rw is None or origin.session != self.current_for(rw):
-            return
+        with self.lock:
+            # Under the lock the clock runs out under, so that an answer which comes as it does cannot
+            # take the clock from the candidate asked next.
+            rw = self.waits.get(sha)
+            if rw is None or origin.session != self.current_for(rw):
+                return
+            self._arm_locked(rw, origin.session, _RELAY_START_TIMEOUT_S)
         log.info('relay: %s accepted relay for %s', short_id(origin.session), sha[:12])
-        self._arm(rw, origin.session, _RELAY_START_TIMEOUT_S)
 
     def on_no(self, msg: dict, origin: SecureChannel):
         """The relay we are asking declined, or its own fetch of the file failed: walk to the next
@@ -357,25 +360,20 @@ class RelayWaits:
             rw.retried = True
             jitter = 0.5 + struct.unpack('>H', os.urandom(2))[0] / 65535.0
 
-            def _retry(sha_ref=sha, rw_ref=rw, pid=origin.session):
-                w = self.waits.get(sha_ref)
-                if w is not rw_ref:
-                    return
+            def _retry(pid=origin.session):
                 with self.lock:
-                    relay_ch = self.links.by_peer.get(pid)
-                if relay_ch is not None:
-                    try:
-                        # size goes on the retry too: a relay that refuses on its own file limit can
-                        # only do so if it is told the size, and leaving it off here would leave the
-                        # busy path to the timeout the size field exists to avoid.
-                        relay_ch.send_json(T_RELAY_ASK, self._relay_ask(rw_ref))
-                        self._arm(rw_ref, pid, _RELAY_ASK_TIMEOUT_S)
-                        log.info('relay: retrying %s for %s', short_id(pid), sha_ref[:12])
+                    # The walk may have moved on to another candidate in the meantime, or the relay may
+                    # have started passing the file on after all, and either has a clock of its own.
+                    if self.waits.get(sha) is not rw or self.current_for(rw) != pid or rw.fetching:
                         return
-                    except Exception:
-                        pass
-                if self._advance(rw_ref, pid):
-                    self.ask(rw_ref)
+                    relay = self.links.by_peer.get(pid)
+                    if relay is not None:
+                        self._arm_locked(rw, pid, _RELAY_ASK_TIMEOUT_S)
+                if relay is not None:
+                    log.info('relay: retrying %s for %s', short_id(pid), sha[:12])
+                    self._put_question(rw, pid, relay)
+                elif self._advance(rw, pid):
+                    self.ask(rw)
 
             t = threading.Timer(jitter, _retry)
             t.daemon = True

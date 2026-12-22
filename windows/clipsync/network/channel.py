@@ -112,7 +112,11 @@ BYE_IDLE = 'idle'
 # clipsync.config.schedule.Schedule for the phase clock and the reconciliation rules.
 T_KEYS = 5
 
-# Clipboard.  {ts, from, to, forwarded, mime, sha256, data}.
+# Clipboard.  {ts, from, to, forwarded, mime, sha256, data, sensitive}.
+#
+# `sensitive` is true when the program the text was copied in marked it as something not to show or
+# keep, such as a password, and is left out otherwise.  Such a text is synced like any other; the mark
+# goes along, through every hop, and each platform applies what it has for it.
 #
 # Every copy goes to every connected peer; there is no hub to route through, so "which clip is
 # newer" needs an answer every node computes the same way.  The version is `(wall clock ms, session)`
@@ -368,6 +372,112 @@ class VersionMismatch(ConnectionError):
     is why a pairing provider tells this apart from every other ending."""
 
 
+def _close_socket(sock: socket.socket):
+    try:
+        sock.close()
+    except OSError:
+        pass
+
+
+# How long a goodbye may take, with everything queued before it, until the socket is closed regardless.
+# Matches Android's Connection.
+_LEAVE_TIMEOUT_S = 2.0
+# The pieces a queued frame is written in. A text of many megabytes takes a slow link minutes, so what
+# tells a link that is gone from one that is slow is whether a piece has gone out lately.
+_PIECE = 32 * 1024
+
+
+class _Outbox:
+    """
+    What a link has yet to send: its frames in the order they were given, written by one thread, which
+    lives for as long as there is something to write.
+
+    A peer that has gone without closing blocks a write as soon as the link's buffer is full, for as
+    long as READ_TIMEOUT. That must hold up neither the other peers nor the thread that reads the
+    clipboard, nor the one that reads this link, so nothing but this thread ever waits for a peer.
+
+    A frame that cannot be written ends the link, and so does the heartbeat when `stuck` says so: the
+    socket is closed, which is what makes the link's own thread, blocked in recv(), let go of it. Every
+    frame that was still to go, or is given later, then has its `failed` called, on this thread, for a
+    caller whose next step would otherwise wait for an answer that cannot come.
+    """
+
+    def __init__(self, ch: 'SecureChannel'):
+        self._ch = ch
+        self._lock = threading.Lock()
+        self._queue = collections.deque()      # (type, function that builds the payload, failed)
+        self._running = False                  # whether the thread lives, which is while _queue is not empty
+        self._moved_at = None                  # monotonic time the frame being written last made progress
+        self._closer: threading.Timer | None = None    # closes the socket if the goodbye takes too long
+        self.over = threading.Event()          # the socket is closed, and nothing more goes out
+
+    @property
+    def leaving(self) -> bool:
+        return self._closer is not None
+
+    def put(self, typ: int, build, failed=None):
+        with self._lock:
+            self._queue.append((typ, build, failed))
+            if self._running:
+                return
+            self._running = True
+        threading.Thread(target=self._run, daemon=True, name='clipsync-send').start()
+
+    def _run(self):
+        while True:
+            with self._lock:
+                if not self._queue:
+                    self._running = False
+                    return
+                typ, build, failed = self._queue.popleft()
+            try:
+                if not self.over.is_set():
+                    self._moved()
+                    self._ch.write(typ, build(), self._moved)
+                    if typ == T_BYE:
+                        self.end()
+                    continue
+            except Exception as e:
+                if not self.over.is_set():
+                    log.info('send to %s failed: %s', self._ch.name, e)
+                    self.end()
+            finally:
+                self._moved_at = None
+            if failed is not None:
+                try:
+                    failed()
+                except Exception:
+                    log.exception('after a failed send to %s', self._ch.name)
+
+    def _moved(self):
+        self._moved_at = time.monotonic()
+
+    def stuck(self, seconds: float) -> bool:
+        moved = self._moved_at
+        return moved is not None and time.monotonic() - moved > seconds
+
+    def leave(self, reason: str):
+        """Send a goodbye after everything queued, then close, both within _LEAVE_TIMEOUT_S. What is
+        given to the _Outbox after this never goes out."""
+        with self._lock:
+            if self._closer is not None or self.over.is_set():
+                return
+            self._closer = threading.Timer(_LEAVE_TIMEOUT_S, self.end)
+            self._closer.daemon = True
+            self._closer.start()
+        self.put(T_BYE, lambda: json.dumps({'reason': reason}).encode('utf-8'))
+
+    def end(self):
+        """Close the socket now."""
+        with self._lock:
+            if self.over.is_set():
+                return
+            self.over.set()
+            if self._closer is not None:
+                self._closer.cancel()
+        _close_socket(self._ch.sock)
+
+
 class SecureChannel:
     """
     One TCP connection, opened with the Noise handshake and then carrying AEAD frames.
@@ -436,11 +546,9 @@ class SecureChannel:
         self.clock_offset = 0
         # PONGs received, which is how Links._answers sees the peer reply to its PING.
         self.pongs = 0
-        self._pinging = threading.Lock()       # held while a PING is on its way out, see ping()
-        self.send_lock = threading.Lock()
-        # What post() was given and nobody has run yet, and whether a thread is at it; both under the lock.
-        self._posted, self._posting = collections.deque(), False
-        self._post_lock = threading.Lock()
+        self._ping_waits = False       # a PING is queued and its turn has not come, see ping()
+        self._outbox: _Outbox | None = None     # see queue_sends()
+        self._write_lock = threading.Lock()
         self.rx_ctr = 0
         self.tx_ctr = 0
         # Set while read_hello waits: a close then is the one a refused key causes, while a data
@@ -582,73 +690,68 @@ class SecureChannel:
         self.rx_ctr += 1
         return pt[0], pt[1:]
 
-    def send(self, typ: int, payload: bytes = b''):
-        with self.send_lock:
+    def send(self, typ: int, payload: bytes = b'', failed=None):
+        """
+        Send one frame. On a registered link it is queued, so this neither blocks nor raises, and
+        `failed`, if given, is called when the frame turns out not to go out (see _Outbox). On any other
+        channel it is written here and now, and what goes wrong is raised.
+        """
+        self._submit(typ, lambda: payload, failed)
+
+    def send_json(self, typ: int, obj, failed=None):
+        """`send` with a JSON payload. `obj` may be a function that returns it, called when the frame's
+        turn has come, for what has to be as true as possible when it leaves."""
+        self._submit(typ, lambda: json.dumps(obj() if callable(obj) else obj, ensure_ascii=False).encode('utf-8'),
+                     failed)
+
+    def _submit(self, typ: int, build, failed):
+        if self._outbox is None:
+            self.write(typ, build())
+        else:
+            self._outbox.put(typ, build, failed)
+
+    def write(self, typ: int, payload: bytes, moved=None):
+        """
+        Encrypt one frame and put it on the wire, for `send` and the _Outbox only. `moved` is called after
+        every piece of it. The lock keeps the nonce counter and the order on the wire together.
+        """
+        with self._write_lock:
             ct = self.tx.encrypt(self._nonce(self.tx_ctr), bytes([typ]) + payload, None)
             self.tx_ctr += 1
-            self.sock.sendall(struct.pack('>I', len(ct)) + ct)
-
-    def send_json(self, typ: int, obj: dict):
-        self.send(typ, json.dumps(obj, ensure_ascii=False).encode('utf-8'))
-
-    def post(self, send):
-        """
-        Run `send`, which sends on this channel, on a thread of the channel's own, after everything
-        posted before it.
-
-        For what goes to several peers at once, and for what has to keep its order with that. A peer that
-        has gone without closing blocks a send as soon as the link's buffer is full, for as long as
-        READ_TIMEOUT, and neither the other peers nor the thread that reads the clipboard should wait
-        for that. The thread ends with the last send.
-        """
-        with self._post_lock:
-            self._posted.append(send)
-            if self._posting:
+            frame = memoryview(struct.pack('>I', len(ct)) + ct)
+            if moved is None:
+                self.sock.sendall(frame)
                 return
-            self._posting = True
-        threading.Thread(target=self._send_posted, daemon=True, name='clipsync-send').start()
+            for at in range(0, len(frame), _PIECE):
+                self.sock.sendall(frame[at:at + _PIECE])
+                moved()
 
-    def _send_posted(self):
-        while True:
-            with self._post_lock:
-                if not self._posted:
-                    self._posting = False
-                    return
-                send = self._posted.popleft()
-            try:
-                send()
-            except Exception as e:
-                log.info('send to %s failed: %s', self.name, e)
+    def queue_sends(self):
+        """From here on every frame goes through an _Outbox. Links does this as it registers the link,
+        before anybody else can reach it, so that nothing that sends to a peer has to choose."""
+        if self._outbox is None:
+            self._outbox = _Outbox(self)
+
+    def stuck(self, seconds: float) -> bool:
+        """Has the frame on its way out made no progress for this long?"""
+        return self._outbox is not None and self._outbox.stuck(seconds)
 
     def ping(self):
-        """
-        Send a PING, without waiting for it to go out.
-
-        On a thread of its own, because a send blocks once a dead link's buffer is full, or behind
-        another thread that is already blocked in one, and no other link should wait for that. While
-        one PING is stuck, the next is skipped. A PING that fails closes the link: the thread that
-        owns it is blocked in recv(), and closing the socket is what makes that return and the link
-        get rebuilt.
-        """
-        if not self._pinging.acquire(blocking=False):
+        """Send a PING, unless one is still waiting for its turn."""
+        if self._ping_waits:
             return
+        self._ping_waits = True
 
-        def run():
-            try:
-                self.send_json(T_PING, {'t1': int(time.time() * 1000)})
-            except Exception:
-                try:
-                    self.sock.close()
-                except OSError:
-                    pass
-            finally:
-                self._pinging.release()
+        def now():
+            self._ping_waits = False
+            return {'t1': int(time.time() * 1000)}
 
-        threading.Thread(target=run, daemon=True, name='clipsync-ping').start()
+        self.send_json(T_PING, now)
 
     def bye(self, reason: str):
         """
-        Close deliberately, telling the peer why first.
+        Close deliberately, telling the peer why first. Returns at once: the goodbye is the last frame
+        of the _Outbox, which closes the socket after it.
 
         The BYE is the whole point: a close without one becomes a loop. The far side would see only
         a disconnect, reconnect, and rebuild exactly the link that was discarded.
@@ -657,11 +760,22 @@ class SecureChannel:
         unwinds through its own `finally`, so this is safe to call from another thread and needs no
         co-operation from the one that owns the channel.
         """
-        try:
-            self.send_json(T_BYE, {'reason': reason})
-        except Exception:
-            pass                       # it is going away regardless; the peer still sees the close
-        try:
-            self.sock.close()
-        except OSError:
-            pass
+        self.queue_sends()
+        self._outbox.leave(reason)
+
+    @property
+    def leaving(self) -> bool:
+        """Has this end said goodbye? What the peer still sends is then of no use."""
+        return self._outbox is not None and self._outbox.leaving
+
+    def close(self):
+        """Close at once, unless a goodbye is on its way out, which closes the socket by itself."""
+        if self._outbox is None:
+            _close_socket(self.sock)
+        elif not self._outbox.leaving:
+            self._outbox.end()
+
+    def wait_closed(self, timeout: float):
+        """Wait for a goodbye to be out, or given up."""
+        if self._outbox is not None:
+            self._outbox.over.wait(timeout)

@@ -23,12 +23,13 @@ from ctypes import wintypes as wt
 import os
 import threading
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
 import tkinter.font as tkfont
 
 from clipsync.config.paths import PROGRAM_DIR
 from clipsync.config.settings import stored_port, write_config
 from clipsync.ui.apply import move_firewall, restart_service
+from clipsync.ui.dialogs import notice
 from clipsync.ui.form import SettingsForm
 from clipsync.ui.pairing import Pairing
 from clipsync.ui.text import t
@@ -161,7 +162,7 @@ class SettingsWindow:
         except (OSError, ValueError) as e:
             # ValueError as well as OSError: write_config reads the existing file first, so a
             # config.json that is not valid JSON stops the save rather than being silently replaced.
-            messagebox.showerror(t('win_title'), t('snack_save_failed', e), parent=self.root)
+            notice(self.root, t('win_title'), t('snack_save_failed', e))
             return False
         self.form.note_saved(values)
 
@@ -177,11 +178,9 @@ class SettingsWindow:
 
         problem, had_task, failure = self.busy(done_text or '', put_in_use)
         if problem:
-            messagebox.showwarning(t('firewall_title'), t('firewall_body', old_port, new_port, problem),
-                                   parent=self.root)
+            notice(self.root, t('firewall_title'), t('firewall_body', old_port, new_port, problem))
         if failure is not None:
-            messagebox.showwarning(t('restart_failed_title'), t('restart_failed_body', failure),
-                                   parent=self.root)
+            notice(self.root, t('restart_failed_title'), t('restart_failed_body', failure))
             self._show_status(t('restart_failed_title'))
             return True
         text = done_text or t('snack_applied' if had_task else 'applied_no_task')

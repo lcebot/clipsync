@@ -8,7 +8,7 @@ import threading
 
 from clipsync.config.private_file import retry_denied
 from clipsync.config.settings import CHUNK
-from clipsync.files.offer import Offer, sha256_file, unique_path
+from clipsync.files.offer import PART_SUFFIX, Offer, sha256_file, unique_path
 
 
 _MAP_SAVE_EVERY = 8         # persist the received-chunk bitmap every N chunks
@@ -39,8 +39,8 @@ def expand(ranges, count: int) -> list:
 class Partial:
     """
     An inbound file being assembled from CHUNK frames that may arrive on several data
-    connections, in any order.  Backed by <final>.part (pre-sized, positional writes) plus
-    <final>.part.json (header + received-chunk list), so an interrupted transfer, whether from a
+    connections, in any order.  Backed by <final>.clipsync-part (pre-sized, positional writes) plus
+    <final>.clipsync-part.json (header + received-chunk list), so an interrupted transfer, whether from a
     lost connection, a PC restart, or a sender abort, resumes with only the missing chunks.
 
     Only the file is kept here and on disk. Who sent it and what is to become of it belong to the
@@ -72,7 +72,7 @@ class Partial:
 
     @staticmethod
     def create(folder: str, offer: Offer) -> 'Partial':
-        pt = Partial(unique_path(folder, offer.name) + '.part', offer.name, offer.size, offer.sha)
+        pt = Partial(unique_path(folder, offer.name) + PART_SUFFIX, offer.name, offer.size, offer.sha)
         with open(pt.part, 'wb') as f:
             f.truncate(pt.size)
         pt.save_map()
@@ -92,7 +92,7 @@ class Partial:
 
     @property
     def final(self) -> str:
-        return self.part[:-5]
+        return self.part[:-len(PART_SUFFIX)]
 
     @property
     def resumable(self) -> bool:
@@ -177,7 +177,7 @@ class Partial:
 
     def finalize(self) -> str:
         """
-        Verify the whole file, drop the .part suffix.  Raises ValueError on a hash mismatch, with the
+        Verify the whole file, drop the suffix.  Raises ValueError on a hash mismatch, with the
         file discarded, and OSError when it cannot be read or renamed.
 
         The hash runs outside the lock, because it reads the whole file and the relay's serve threads
@@ -211,7 +211,7 @@ class Partial:
                 retry_denied(os.replace, self.part, final)
                 Partial.remove(self.part)             # the map, here too
                 self.finalized = True
-                self.part = final + '.part'
+                self.part = final + PART_SUFFIX
                 return final
         finally:
             with self.lock:
@@ -219,7 +219,7 @@ class Partial:
                 self.cond.notify_all()                # a second finalizer, which then finds the verdict
 
     def keep(self):
-        """Stop for now but leave .part + map on disk so the transfer can resume later."""
+        """Stop for now but leave the partial file and its map on disk so the transfer can resume later."""
         with self.lock:
             # Not while finalizing: the map is about to be dropped, or deleted with the file.
             if self.resumable and not self.finalizing:
@@ -236,7 +236,7 @@ class Partial:
                 pass
 
     def read_chunk(self, idx: int) -> bytes:
-        """Read chunk `idx` from the .part file, for forwarding it on while we are still receiving.
+        """Read chunk `idx` from the partial file, for forwarding it on while we are still receiving.
 
         A chunk in `self.have` has been fully written; chunks occupy disjoint ranges, so reading
         from a separate file handle while another connection is writing a *different* chunk is safe.
