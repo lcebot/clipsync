@@ -4,10 +4,12 @@ import android.app.ComponentCaller
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentResolver
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Process
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.core.content.IntentCompat
@@ -51,7 +53,7 @@ class ShareActivity : ComponentActivity() {
                 return
             }
             val caller = initialCaller
-            mine = ShareJob.start(applicationContext, uris) { mayRead(caller, it) }
+            mine = ShareJob.start(applicationContext, uris) { mayRead(applicationContext, caller, it) }
         }
 
         // Watched from creation to destruction, not only while in front: a copy finishing in the
@@ -104,11 +106,22 @@ class ShareActivity : ComponentActivity() {
         const val KEY_ID = "share_id"
 
         /**
-         * Whether the app that shared `uri` had access to it when it did, by its own right or by a grant.
+         * Whether the app that shared `uri` has access to it, which either of two things shows.
+         *
+         * This app holds a grant for it. The system issues one with a share only when the sender has
+         * access itself, and what this app can read in its own right, such as the files it received,
+         * does not count as one. It issues none where any app may read the URI anyway.
+         *
+         * Or the system says that the caller had access. That alone is not enough: before Android 17
+         * QPR2 it works this out under a lock that keeps it from asking MediaStore, and then says no to
+         * every `content://media` URI, which is what a gallery shares.
+         *
          * A `file://` URI carries no grant, so there is nothing to tell it by, and apps share none.
          */
-        fun mayRead(caller: ComponentCaller, uri: Uri): Boolean {
+        fun mayRead(ctx: Context, caller: ComponentCaller, uri: Uri): Boolean {
             if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
+            val granted = ctx.checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (granted == PackageManager.PERMISSION_GRANTED) return true
             return try {
                 caller.checkContentUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
                         PackageManager.PERMISSION_GRANTED

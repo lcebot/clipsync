@@ -1,7 +1,6 @@
 package io.github.lcebot.clipsync.service
 
 import android.content.Context
-import android.os.SystemClock
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.PeerRegistry
@@ -195,14 +194,17 @@ internal class StatusPublisher(
         // calls in here every thirty seconds whether or not anything moved, and each call would be a
         // synchronous file write plus an inotify event that wakes the UI process to re-parse and
         // re-render an identical snapshot, about 2 900 of each a day on an idle phone.
+        //
+        // By the time of day, because that is how a reader tells the file's age: were it set forward,
+        // the file would look too old at once, and set back, written in the future. Both are written anew.
         val status = Status.Snapshot(device = Node.device(), name = Node.name(), type = Node.type(ctx), state = lastState,
                 suspended = suspendedOnce, peers = peerList, indirectPeers = indirectPeers, targets = targets,
                 relayCount = host.relayingCount()).toJson()
         val said = status.toString()
-        val now = SystemClock.elapsedRealtime()
-        if (said == lastSaid && now - lastStatusAt < STATUS_MAX_QUIET_MS) return
+        val now = System.currentTimeMillis()
+        if (said == lastSaid && now - lastStatusAt in 0 until STATUS_MAX_QUIET_MS) return
         lastSaid = said
         lastStatusAt = now
-        Status.write(ctx, status, System.currentTimeMillis())
+        Status.write(ctx, status, now)
     }
 }

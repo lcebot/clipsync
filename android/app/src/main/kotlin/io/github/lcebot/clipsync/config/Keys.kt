@@ -7,7 +7,8 @@ import java.util.Properties
 /**
  * The PSK's life: when it is replaced, what replaces it, and what is still accepted meanwhile.
  *
- * Pure arithmetic and string handling, with no I/O, no sockets, no Android. Everything about rotation
+ * The schedule is pure arithmetic and string handling, with no I/O, no sockets, no Android; beside it are
+ * only the functions that turn it into the fields of the settings file and back. Everything about rotation
  * that can be reasoned about by reading lives here, so that the parts which cannot be (the handshake
  * accepting two keys at once, the frame that carries a schedule between devices) have nothing to
  * decide for themselves.
