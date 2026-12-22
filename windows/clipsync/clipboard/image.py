@@ -104,10 +104,10 @@ class _Session:
     """
     COM for the length of one conversion, and every interface it creates released at the end.
 
-    Initialised here rather than once per process because the conversions run on whichever thread
-    the clipboard or a transfer happens on. A thread that already has COM in the other threading
-    model answers RPC_E_CHANGED_MODE, which is fine: WIC works in either, and only a successful
-    initialisation is balanced by CoUninitialize.
+    Initialised here rather than once per process because the conversions run on several threads, the
+    one that reads the clipboard and those that write a picture to it. A thread that already has COM in
+    the other threading model answers RPC_E_CHANGED_MODE, which is fine: WIC works in either, and only a
+    successful initialisation is balanced by CoUninitialize.
     """
 
     def __enter__(self):

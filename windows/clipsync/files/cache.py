@@ -31,12 +31,16 @@ def _key(path: str) -> str:
 
 
 def _check_folder(folder: str):
-    """Make `folder` if need be. Raises OSError unless files can be made, listed and deleted in it."""
+    """Make `folder` if need be. Raises OSError unless files can be made, renamed, deleted and listed in it."""
     os.makedirs(folder, exist_ok=True)
-    # Tried, because what an account may do in a folder is more than its attributes and access rights say.
-    # Windows deletes the file as it is closed, also when this process ends halfway.
-    os.close(os.open(os.path.join(folder, secrets.token_hex(8) + PART_SUFFIX),
-                     os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_TEMPORARY))
+    # Tried, because a transfer needs every one of these and some folders allow only the first. The names
+    # are always the same, so that a folder nothing can be deleted from gets one such file and not one with
+    # each start, and they are those of partial files, which the scan clears away.
+    made, renamed = (os.path.join(folder, n + PART_SUFFIX) for n in ('check', 'checked'))
+    with open(made, 'wb'):
+        pass
+    os.replace(made, renamed)
+    os.remove(renamed)
     os.scandir(folder).close()
 
 
@@ -48,6 +52,10 @@ def _choose_folder(wanted: str) -> str:
 
     With no place at all it is `wanted` again: every file is then refused until that folder can be used,
     and text goes on.
+
+    Decided once per run, because moving to another folder in the middle would leave an index, partial files
+    and the files of the current clip behind. What a folder has received stays there when a later start uses
+    another one, as it does when the setting is changed, and is pruned whenever that folder is in use.
     """
     default = os.path.join(paths.ROOT, DEFAULTS['files_dir'])
     root, name = os.path.split(default)

@@ -49,6 +49,7 @@ class KeyRotation:
         self.lock = threading.Lock()
         self.last_announce = 0.0     # monotonic time of the last T_KEYS broadcast (rate limit)
         self.last_announced = None   # (psk, next) of it; only exact repeats are damped
+        self.not_saved = ''          # why the schedule could not be saved, as last logged
 
     def persist(self, sched: Schedule) -> bool:
         """Persist a new key schedule to config.json and put it in force. The caller holds `lock` since
@@ -61,8 +62,13 @@ class KeyRotation:
             log.info('key schedule not saved: %s', e)
             return False
         except Exception as e:
-            log.warning('rotation: could not save schedule: %s', e)
+            # Tried again with every tick of the rotation clock, and a folder that cannot be written to would
+            # push everything else out of the log.
+            if str(e) != self.not_saved:
+                self.not_saved = str(e)
+                log.warning('rotation: could not save schedule: %s', e)
             return False
+        self.not_saved = ''
         if problem:
             log.warning('could not restrict who can read the settings file: %s', problem)
         self.schedule = sched

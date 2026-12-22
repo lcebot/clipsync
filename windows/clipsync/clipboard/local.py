@@ -71,8 +71,8 @@ class LocalClipboard:
             try:
                 # Not under `lock`, because a copy made here meanwhile is not to wait.
                 pictures = win32.pictures(item)
-            except OSError as e:
-                log.warning('cannot read the file for the clipboard: %s', e)
+            except (OSError, MemoryError) as e:
+                log.warning('cannot read the file for the clipboard: %s', e or 'out of memory')
                 return
         self._write(item, pictures)
 

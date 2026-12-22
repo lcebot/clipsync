@@ -3,6 +3,7 @@
 # clipsync/ui/apply.py.
 
 $stopEvent = 'Global\ClipSyncStop'
+$serviceExe = Join-Path $PSScriptRoot 'ClipSync.exe'
 
 function Stop-ClipSyncService {
     [CmdletBinding()]
@@ -31,6 +32,13 @@ function Stop-ClipSyncService {
         # still there and exits.
         Wait-ClipSyncServiceGone -Seconds 5
     }
+
+    # One of this copy that did not leave, which may be one the task knows nothing of: as long as it runs,
+    # another exits as soon as it starts. --service is clipsync.config.paths.SERVICE_FLAG.
+    $left = @(Get-CimInstance Win32_Process | Where-Object {
+        $_.ExecutablePath -eq $serviceExe -and "$($_.CommandLine)".Contains('--service') })
+    foreach ($p in $left) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+    if ($left) { Wait-ClipSyncServiceGone -Seconds 5 }
 }
 
 function Wait-ClipSyncServiceGone {
