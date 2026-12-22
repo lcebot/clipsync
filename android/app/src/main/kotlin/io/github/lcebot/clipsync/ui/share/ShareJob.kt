@@ -58,11 +58,16 @@ internal object ShareJob {
         /** Over the limit of some devices only; with none connected, the devices are left out. */
         data class SomeOver(val total: Amount, val devices: List<Device>) : Ui
 
-        /** Over [Amount.MOST], which nobody can lift. */
-        data class TooMuch(val total: Amount) : Ui
+        /**
+         * Over [Amount.MOST], which nobody can lift. [cut] when the copying stopped there, so that what it
+         * comes to in all is not known.
+         */
+        data class TooMuch(val total: Amount, val cut: Boolean = false) : Ui
 
         /**
          * Copying into this app's cache and on to the devices, as one run from 0 to [total].
+         * While an app has not said how large its file is, or was wrong about it, [total] is 0 and [done]
+         * what has been copied here.
          * [devices] is how many it is going to, 0 when none is connected. [stopped] once the copy
          * ended short of them, because a newer clip took its place: there is no outcome to tell, so
          * the sheet leaves as it stands.
@@ -214,7 +219,7 @@ internal object ShareJob {
         }
         val p = planFor(ctx, total)
         val waived = question(p)?.let { ask(it) } == Choice.ALL
-        copy(ctx, uris, described.map { it.first }, p, waived)
+        copy(ctx, uris, described.map { it.first }, p, sized = described.all { it.second >= 0 }, waived)
     }
 
     /** What to call a file whose provider is not to be asked. */
@@ -279,7 +284,8 @@ internal object ShareJob {
     }
 
     /** Copy the files into this app's cache, put them on the clipboard, and follow them out. */
-    private suspend fun copy(ctx: Context, uris: List<Uri>, names: List<String>, planned: Plan, agreed: Boolean) {
+    private suspend fun copy(ctx: Context, uris: List<Uri>, names: List<String>, planned: Plan, sized: Boolean,
+                             agreed: Boolean) {
         var plan = planned
         var waived = agreed
         var going = plan.routes.count { waived || !it.over }
@@ -293,19 +299,27 @@ internal object ShareJob {
         val shared = SharedFiles.begin(ctx).use { files ->
             var done = 0L
             var shown = 0L
+            fun moving(name: String) =
+                if (sized && done <= plan.total.bytes) Ui.Copying(uris.size, going, done / halves, plan.total.bytes, name)
+                else Ui.Copying(uris.size, going, done, 0, name)
             for ((i, uri) in uris.withIndex()) {
                 val name = names[i]
-                show(job, Ui.Copying(uris.size, going, done / halves, plan.total.bytes, name))
+                show(job, moving(name))
                 try {
                     files.copy(uri, name, ProviderFiles.mimeOf(ctx, uri, name)) { n ->
                         job.ensureActive()
                         done += n
+                        // No later than this, because a file of unknown size may fill the storage.
+                        if (done > Amount.MOST.bytes) throw ProviderFiles.TooLarge(name, Amount.MOST.bytes)
                         val now = Clock.sinceBoot()
                         if (now - shown > FRAME_MS) {
                             shown = now
-                            show(job, Ui.Copying(uris.size, going, done / halves, Math.max(plan.total.bytes, done), name))
+                            show(job, moving(name))
                         }
                     }
+                } catch (e: ProviderFiles.TooLarge) {
+                    failure = Ui.TooMuch(Amount(done, uris.size), cut = true)
+                    return@use null
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     Logger.w("share: cannot read $name: $e")
@@ -317,18 +331,14 @@ internal object ShareJob {
             // tell, and when they are kept from anyone the user has not been asked about, ask now.
             // Before the copies are kept, so that calling it off here leaves nothing behind.
             val copied = Amount(files.bytes, uris.size)
-            if (!copied.within(Amount.MOST)) {
-                failure = Ui.TooMuch(copied)
-                return@use null
-            }
             if (!waived && copied != plan.total) {
                 val real = planFor(ctx, copied)
                 if (!plan.refused.containsAll(real.refused)) waived = question(real)?.let { ask(it) } == Choice.ALL
                 plan = real
                 going = plan.routes.count { waived || !it.over }
                 halves = if (going > 0) 2 else 1
-                show(job, Ui.Copying(uris.size, going, done / halves, plan.total.bytes, names.last()))
             }
+            show(job, Ui.Copying(uris.size, going, done / halves, copied.bytes, names.last()))
             val refs = try {
                 files.finish()
             } catch (e: Exception) {

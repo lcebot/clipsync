@@ -364,6 +364,8 @@
     <string name="share_over_body">%1$s in total. The limit per transfer in Settings is %2$s. You can lift the limit for this transfer.</string>
     <!-- For a limit that cannot be lifted. -->
     <string name="share_most_body">%1$s in total. A transfer takes up to %2$s.</string>
+    <!-- For the same limit, when copying stopped at it and the total is not known. -->
+    <string name="share_most_reached">A transfer takes up to %1$s. This one has reached the limit.</string>
     <!-- A number of files, then a size. -->
     <string name="share_both">%1$s, %2$s</string>
     <plurals name="share_total_files">

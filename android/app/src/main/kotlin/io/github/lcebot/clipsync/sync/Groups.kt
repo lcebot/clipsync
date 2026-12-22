@@ -15,7 +15,7 @@ internal class GroupFetch(offer: Offer, place: Offer.Place, var origin: Link) {
 
     val members = HashMap<Int, Offer>()           // index: the member's OFFER
     val uris = HashMap<Int, Uri>()                // index: where the member is, once it is here
-    var active: String? = null                    // the member being fetched now
+    var active: Int? = null                       // the index of the member being fetched now
     val refetched = HashSet<String>()             // members that were here, were lost, and are fetched again
 
     /**
@@ -77,7 +77,8 @@ internal class Groups internal constructor(private val held: HeldFiles, private 
                 while (groups.size > GROUPS_MAX) groups.remove(groups.keys.iterator().next())
             }
             g.offered(place.index, o)
-            return Added(g, had == null, o.sha == g.active)
+            // By its place and not by its content, which another member may have as well.
+            return Added(g, had == null, place.index == g.active)
         }
     }
 
@@ -115,7 +116,8 @@ internal class Groups internal constructor(private val held: HeldFiles, private 
             } else {
                 if (g.active != null && !again) return
                 val index = g.members.keys.filter { it !in g.uris }.minOrNull() ?: return
-                next = g.members.getValue(index).also { g.active = it.sha }
+                next = g.members.getValue(index)
+                g.active = index
                 origin = g.origin
             }
         }
@@ -164,7 +166,7 @@ internal class Groups internal constructor(private val held: HeldFiles, private 
         val waiting = synchronized(this) {
             groups.values.filter { g -> g.members.values.any { it.sha == sha } }.onEach { g ->
                 for ((i, m) in g.members) if (m.sha == sha) g.uris[i] = uri
-                if (g.active == sha) g.active = null
+                if (g.members[g.active]?.sha == sha) g.active = null
             }
         }
         for (g in waiting) advance(g, false)

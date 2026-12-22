@@ -180,7 +180,7 @@ internal class RelayWaits internal constructor(
      */
     internal fun originalOf(l: Link, offer: Offer): Offer? {
         val rw = waits[offer.sha] ?: return null
-        return if (l.peerDevice() == currentRelayFor(rw)) rw.offer else null
+        return synchronized(rw) { if (l.peerDevice() == currentRelayFor(rw)) rw.offer else null }
     }
 
     /**

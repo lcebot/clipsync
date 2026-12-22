@@ -285,8 +285,12 @@ internal class SyncCore(private val service: Service, initial: Config) {
     // ------------------------------------------------------------------ from start to stop
 
     fun start() {
-        trust.prune(cfg.keys)
-        keys.recordKeyAge()
+        // In the background, as everything here that may write a file, because this is the main thread, on
+        // which the share sheet draws.
+        background {
+            trust.prune(cfg.keys)
+            keys.recordKeyAge()
+        }
         startupReport()
 
         clipboard.addPrimaryClipChangedListener(clipListener)
@@ -306,7 +310,7 @@ internal class SyncCore(private val service: Service, initial: Config) {
         listener.start()
         heartbeat.start()
         discovery.startBrowsing()
-        status.refresh()
+        background { status.refresh() }
         // root: whitelist + app-ops + standby bucket, so vendor battery managers leave us alone
         val ka = Thread({ Logger.i(Root.keepAlive(service.packageName)) }, "clipsync-root")
         ka.isDaemon = true
@@ -333,32 +337,33 @@ internal class SyncCore(private val service: Service, initial: Config) {
         cache.save()
     }
 
-    /** Read the configuration again and run on it; an invalid one leaves this one in use. */
-    fun reload() {
-        try {
-            keys.reload()
-        } catch (e: RuntimeException) {
-            Logger.w("reload: invalid config, keeping the old one (" + e.message + ")")
-            return
-        }
-        Node.freeze(service, cfg.relayOptOut)
-        Node.setLimits(cfg)
-        Logger.i("config reloaded: " + targets(cfg) +
-                ", " + cfg.threads + " streams, files in " + cfg.filesDir)
-        background(this::startOver)
-    }
+    /**
+     * Read the configuration again and run on it; an invalid one leaves this one in use.
+     *
+     * In the background, because it waits for its turn and for the key schedule, and deletes files, and the
+     * caller is on the main thread.
+     */
+    fun reload() = background(this::startOver)
 
     /** One [startOver] at a time: two reloads close together would undo each other's half of it. */
     private val startingOver = Any()
 
     /**
-     * Drop everything that runs on the configuration as it was, and begin again on [cfg].
-     *
-     * In the background, because it waits for its turn and deletes files, and [reload] is on the main
-     * thread. The peers of a transfer that is cut short are told before the links are closed.
+     * Drop everything that runs on the configuration as it was, and begin again on the one that is stored.
+     * The peers of a transfer that is cut short are told before the links are closed.
      */
     private fun startOver() {
         synchronized(startingOver) {
+            try {
+                keys.reload()
+            } catch (e: RuntimeException) {
+                Logger.w("reload: invalid config, keeping the old one (" + e.message + ")")
+                return
+            }
+            Node.freeze(service, cfg.relayOptOut)
+            Node.setLimits(cfg)
+            Logger.i("config reloaded: " + targets(cfg) +
+                    ", " + cfg.threads + " streams, files in " + cfg.filesDir)
             // A key typed in or paired since the last read replaces the schedule the lists belong to.
             trust.prune(cfg.keys)
             files.abortAll("configuration changed")

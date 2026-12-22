@@ -133,7 +133,9 @@ class CurrentClip:
 
         The digest is part of the key: two different clips from one sender can land in the same
         millisecond, and a key without it would drop the second one without trace. `stamp` is the
-        `ts` of a text and the `seq` of a file, as the originator sent it in either case.
+        `seq` its originator gave a file, or the `ts` of a text. A text that is passed on has the `ts`
+        of the clock it was passed on by, so a copy that comes by another route is new here, and
+        judge_locked is what stops it.
         """
         key = f'{stamp}:{author}:{sha}'
         with self.lock:

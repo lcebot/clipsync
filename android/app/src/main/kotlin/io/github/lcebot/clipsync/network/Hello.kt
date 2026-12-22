@@ -63,37 +63,37 @@ import java.util.TreeSet
  */
 class Hello private constructor(
     @JvmField val v: Int,
-    /** Null when the peer sent none, which [readHello] refuses on a peer link or a data connection. */
-    @JvmField val device: String?,
-    /** "" when absent; the caller falls back to the address it dialled. */
-    @JvmField val name: String,
-    /** "?" when absent. */
-    @JvmField val type: String,
-    /** "" when absent, which is the ordinary case on a peer link. */
-    @JvmField val role: String,
-    /** "" when the peer's clipboard is empty; it then omits the key entirely. */
-    @JvmField val clipSha: String,
-    /** "" unless [role] is [ROLE_DATA]. */
-    @JvmField val sha256: String,
-    @JvmField val persistent: Boolean,
-    @JvmField val dataOut: Boolean,
-    /** Meaningful only when [has]`("lan")`; the accepter never sends one back. */
-    @JvmField val lan: Boolean,
-    /** A bucket, not a percentage: "mains" | "high" | "medium" | "low". "medium" when absent. */
-    @JvmField val battery: String,
-    @JvmField val clipTs: Long,
-    /** 0 when absent; [clockOffset] is what a receiver uses. */
-    @JvmField val clock: Long,
-    /** 0 when absent; the caller keeps whatever it already believed. */
-    @JvmField val port: Int,
-    /** 0 when absent, and then the peer is sent no text at all. Both ends of a link always name it. */
-    @JvmField val maxText: Long,
-    /** The two file limits likewise: 0 when absent, which makes 0 the limit of the link. */
-    @JvmField val maxFile: Long,
-    @JvmField val maxFileLocal: Long,
-    /** Likewise 0 when absent. */
-    @JvmField val maxFiles: Int,
     present: Set<String>,
+    /** Null when the peer sent none, which [readHello] refuses on a peer link or a data connection. */
+    @JvmField val device: String? = null,
+    /** "" when absent; the caller falls back to the address it dialled. */
+    @JvmField val name: String = "",
+    /** "?" when absent. */
+    @JvmField val type: String = "?",
+    /** "" when absent, which is the ordinary case on a peer link. */
+    @JvmField val role: String = "",
+    /** "" when the peer's clipboard is empty; it then omits the key entirely. */
+    @JvmField val clipSha: String = "",
+    /** "" unless [role] is [ROLE_DATA]. */
+    @JvmField val sha256: String = "",
+    @JvmField val persistent: Boolean = false,
+    @JvmField val dataOut: Boolean = false,
+    /** Meaningful only when [has]`("lan")`; the accepter never sends one back. */
+    @JvmField val lan: Boolean = false,
+    /** A bucket, not a percentage: "mains" | "high" | "medium" | "low". "medium" when absent. */
+    @JvmField val battery: String = "medium",
+    @JvmField val clipTs: Long = 0,
+    /** 0 when absent; [clockOffset] is what a receiver uses. */
+    @JvmField val clock: Long = 0,
+    /** 0 when absent; the caller keeps whatever it already believed. */
+    @JvmField val port: Int = 0,
+    /** 0 when absent, and then the peer is sent no text at all. Both ends of a link always name it. */
+    @JvmField val maxText: Long = 0,
+    /** The two file limits likewise: 0 when absent, which makes 0 the limit of the link. */
+    @JvmField val maxFile: Long = 0,
+    @JvmField val maxFileLocal: Long = 0,
+    /** Likewise 0 when absent. */
+    @JvmField val maxFiles: Int = 0,
 ) {
     /**
      * Which keys this object actually carries.
@@ -252,9 +252,11 @@ class Hello private constructor(
             if (lan != null) keys.add(K_LAN)
             Collections.addAll(keys, K_PORT, K_DATA_OUT, K_CLOCK, K_MAX_TEXT, K_MAX_FILE, K_MAX_FILE_LOCAL,
                 K_MAX_FILES)
-            return Hello(Wire.PROTOCOL_VERSION, device, name, type, "", clipSha ?: "",
-                "", persistent, true, lan ?: false, battery, clipTs, Clock.timeOfDay(), port,
-                maxText, maxFile, maxFileLocal, maxFiles, keys)
+            return Hello(
+                v = Wire.PROTOCOL_VERSION, present = keys, device = device, name = name, type = type,
+                clipSha = clipSha ?: "", persistent = persistent, dataOut = true, lan = lan ?: false,
+                battery = battery, clipTs = clipTs, clock = Clock.timeOfDay(), port = port, maxText = maxText,
+                maxFile = maxFile, maxFileLocal = maxFileLocal, maxFiles = maxFiles)
         }
 
         /**
@@ -268,8 +270,9 @@ class Hello private constructor(
         fun data(device: String, name: String, sha256: String): Hello {
             val keys: MutableSet<String> = LinkedHashSet()
             Collections.addAll(keys, K_V, K_DEVICE, K_NAME, K_ROLE, K_SHA256)
-            return Hello(Wire.PROTOCOL_VERSION, device, name, "?", ROLE_DATA, "", sha256,
-                false, false, false, "medium", 0, 0, 0, 0, 0, 0, 0, keys)
+            return Hello(
+                v = Wire.PROTOCOL_VERSION, present = keys, device = device, name = name, role = ROLE_DATA,
+                sha256 = sha256)
         }
 
         /**
@@ -284,8 +287,7 @@ class Hello private constructor(
         fun pair(name: String, type: String): Hello {
             val keys: MutableSet<String> = LinkedHashSet()
             Collections.addAll(keys, K_V, K_ROLE, K_NAME, K_TYPE)
-            return Hello(Wire.PROTOCOL_VERSION, null, name, type, ROLE_PAIR, "", "",
-                false, false, false, "medium", 0, 0, 0, 0, 0, 0, 0, keys)
+            return Hello(v = Wire.PROTOCOL_VERSION, present = keys, name = name, type = type, role = ROLE_PAIR)
         }
 
         /** Parse what a peer sent. Never throws: every field is optional at this layer. */
@@ -294,25 +296,25 @@ class Hello private constructor(
             val it = o.keys()
             while (it.hasNext()) keys.add(it.next())
             return Hello(
-                o.optInt(K_V, -1),
-                if (o.opt(K_DEVICE) == null) null else o.optString(K_DEVICE),
-                o.optString(K_NAME, ""),
-                o.optString(K_TYPE, "?"),
-                o.optString(K_ROLE, ""),
-                o.optString(K_CLIP_SHA, ""),
-                o.optString(K_SHA256, ""),
-                o.optBoolean(K_PERSISTENT, false),
-                o.optBoolean(K_DATA_OUT, false),
-                o.optBoolean(K_LAN, false),
-                o.optString(K_BATTERY, "medium"),
-                o.optLong(K_CLIP_TS, 0),
-                o.optLong(K_CLOCK, 0),
-                o.optInt(K_PORT, 0),
-                o.optLong(K_MAX_TEXT, 0),
-                o.optLong(K_MAX_FILE, 0),
-                o.optLong(K_MAX_FILE_LOCAL, 0),
-                o.optInt(K_MAX_FILES, 0),
-                keys)
+                v = o.optInt(K_V, -1),
+                present = keys,
+                device = if (o.opt(K_DEVICE) == null) null else o.optString(K_DEVICE),
+                name = o.optString(K_NAME, ""),
+                type = o.optString(K_TYPE, "?"),
+                role = o.optString(K_ROLE, ""),
+                clipSha = o.optString(K_CLIP_SHA, ""),
+                sha256 = o.optString(K_SHA256, ""),
+                persistent = o.optBoolean(K_PERSISTENT, false),
+                dataOut = o.optBoolean(K_DATA_OUT, false),
+                lan = o.optBoolean(K_LAN, false),
+                battery = o.optString(K_BATTERY, "medium"),
+                clipTs = o.optLong(K_CLIP_TS, 0),
+                clock = o.optLong(K_CLOCK, 0),
+                port = o.optInt(K_PORT, 0),
+                maxText = o.optLong(K_MAX_TEXT, 0),
+                maxFile = o.optLong(K_MAX_FILE, 0),
+                maxFileLocal = o.optLong(K_MAX_FILE_LOCAL, 0),
+                maxFiles = o.optInt(K_MAX_FILES, 0))
         }
 
         /**

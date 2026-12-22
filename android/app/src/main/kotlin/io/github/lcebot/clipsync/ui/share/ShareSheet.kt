@@ -3,6 +3,7 @@
 package io.github.lcebot.clipsync.ui.share
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -61,6 +62,7 @@ import io.github.lcebot.clipsync.ui.common.ModalSheet
 import io.github.lcebot.clipsync.ui.common.Reveal
 import io.github.lcebot.clipsync.ui.common.SECTION_GAP
 import io.github.lcebot.clipsync.ui.common.SheetPage
+import io.github.lcebot.clipsync.ui.common.lastNonNull
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.rememberSheetCloser
 import io.github.lcebot.clipsync.ui.common.segmentColors
@@ -222,7 +224,9 @@ private fun body(ui: Ui): String = when (ui) {
         else stringResource(R.string.share_line, files(ui.files),
                 pluralStringResource(R.plurals.share_copying_to, ui.devices, ui.devices))
     is Ui.OverLimit -> over(R.string.share_over_body, ui.total, ui.limit)
-    is Ui.TooMuch -> over(R.string.share_most_body, ui.total, Amount.MOST)
+    is Ui.TooMuch ->
+        if (ui.cut) stringResource(R.string.share_most_reached, size(Amount.MOST.bytes))
+        else over(R.string.share_most_body, ui.total, Amount.MOST)
     is Ui.SomeOver -> stringResource(R.string.share_line, files(ui.total.files), size(ui.total.bytes))
     is Ui.Copied -> files(ui.files)
     is Ui.Local -> stringResource(R.string.share_line, files(ui.files), stringResource(R.string.share_local_after))
@@ -259,17 +263,23 @@ private fun files(n: Int): String = pluralStringResource(R.plurals.share_files, 
 
 /**
  * The bar, then the file moving now and how much has moved. The name keeps to one line and gives
- * up its middle when long, so its start and its extension both stay in view.
+ * up its middle when long, so its start and its extension both stay in view. While the total is not known,
+ * the bar only says that something moves, and the amount stands by itself.
  */
 @Composable
 private fun Progress(c: Ui.Copying) {
+    // Kept once the total turns out not to be known, so that the bar does not run back as it fades.
+    val known = lastNonNull(if (c.total > 0) (c.done.toFloat() / c.total).coerceIn(0f, 1f) else null)
     val fraction by animateFloatAsState(
-        if (c.total > 0) (c.done.toFloat() / c.total).coerceIn(0f, 1f) else 0f,
+        known ?: 0f,
         WavyProgressIndicatorDefaults.ProgressAnimationSpec,
         label = "share-progress",
     )
     Column(Modifier.fillMaxWidth().padding(top = SECTION_GAP)) {
-        LinearWavyProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+        Crossfade(c.total > 0, animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(), label = "share-bar") { measured ->
+            if (measured) LinearWavyProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+            else LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -284,7 +294,7 @@ private fun Progress(c: Ui.Copying) {
                 modifier = Modifier.weight(1f),
             )
             Text(
-                pairOfSizes(c.done, c.total),
+                if (c.total > 0) pairOfSizes(c.done, c.total) else unitOf(c.done).let { number(c.done, it) + " " + UNITS[it] },
                 style = MaterialTheme.typography.bodyMedium.withTabularFigures(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = CONTROL_GAP),

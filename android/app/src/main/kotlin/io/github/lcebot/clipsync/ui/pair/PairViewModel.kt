@@ -14,6 +14,9 @@ enum class PairEvent {
     /** A new key is in the config file. */
     KEY_CHANGED,
 
+    /** Local network discovery has been turned on in the config file. */
+    DISCOVERY_TURNED_ON,
+
     /** The sheet is gone and its session is over. */
     CLOSED,
 }
@@ -61,10 +64,8 @@ class PairViewModel(app: Application) : AndroidViewModel(app) {
      * Begin what is [wanted], or say in the sheet that it needs local network access when that was
      * refused; the wish stays then, for the user to grant it from there. Does nothing when nothing is
      * wanted, since the permission is also asked for on its own.
-     *
-     * @param notice a string the sheet shows once as it begins
      */
-    fun begin(granted: Boolean, notice: Int? = null) {
+    fun begin(granted: Boolean) {
         val goal = wanted ?: return
         val c = _session.value ?: open()
         if (!granted) {
@@ -72,7 +73,6 @@ class PairViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         wanted = null
-        c.notice = notice
         c.begin(goal)
     }
 
@@ -94,6 +94,10 @@ class PairViewModel(app: Application) : AndroidViewModel(app) {
             override fun keyChanged() {
                 this@PairViewModel.keyChanged = true
                 val _ = eventChannel.trySend(PairEvent.KEY_CHANGED)
+            }
+
+            override fun discoveryTurnedOn() {
+                val _ = eventChannel.trySend(PairEvent.DISCOVERY_TURNED_ON)
             }
         })
         _session.value = c

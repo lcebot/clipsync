@@ -538,11 +538,11 @@ internal class ClipboardBridge internal constructor(
     }
 
     /**
-     * A file's transfer died with the offer unanswered: the clip it belongs to goes back into the
-     * pending slot.
+     * A link died before its peer had answered the offer of a file, or in the middle of its transfer: the
+     * clip it belongs to goes back into the pending slot.
      *
      * Only if it is still the current clip and nothing else is waiting: a clip copied here or received
-     * from a peer while the transfer was dying is the one that should win.
+     * from a peer while the link was dying is the one that should win.
      */
     internal fun requeue(sha: String) {
         val again = synchronized(lock) {

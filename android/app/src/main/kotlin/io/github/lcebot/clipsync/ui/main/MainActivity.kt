@@ -18,7 +18,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.security.Node
 import io.github.lcebot.clipsync.ui.common.GrantWatch
@@ -67,18 +66,7 @@ class MainActivity : ComponentActivity() {
     /** Asked for to pair, and on its own from the settings page's notice. */
     private val localNetwork = LocalNetworkAccess(this) { granted ->
         if (granted) vm.refreshStatus()
-        // By itself, because what waits for the save is not to hold on to this activity.
-        val session = pairing
-        if (granted && session.wanted != null) {
-            vm.prepareToPair(
-                begin = { turnedOn ->
-                    session.begin(granted = true, notice = if (turnedOn) R.string.pair_turned_discovery_on else null)
-                },
-                giveUp = session::dismiss,
-            )
-        } else {
-            session.begin(granted)
-        }
+        pairing.begin(granted)
     }
 
     /**
@@ -100,7 +88,13 @@ class MainActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                pairing.events.collect { if (it == PairEvent.KEY_CHANGED) vm.onKeyChanged() }
+                pairing.events.collect {
+                    when (it) {
+                        PairEvent.KEY_CHANGED -> vm.onKeyChanged()
+                        PairEvent.DISCOVERY_TURNED_ON -> vm.onDiscoveryTurnedOn()
+                        PairEvent.CLOSED -> Unit
+                    }
+                }
             }
         }
 

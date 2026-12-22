@@ -717,7 +717,11 @@ internal class FileExchange internal constructor(
      * HAVE / SKIP / ABORT, or wholesale by [supersede].
      */
     internal fun linkGone(l: Link) {
-        for (sha in pushes.linkGone(l.connection())) clip.requeue(sha)
+        val c = l.connection()
+        // Those it was carrying, and those its peer had not come to answer. Of the latter there are none to
+        // put back when another link to that peer is up, which has caught it up.
+        val replaced = peers.links().any { it !== l && it.isOpen() && it.peerDevice() == l.peerDevice() }
+        for (sha in pushes.linkGone(c) + (if (replaced) emptySet() else c.unanswered)) clip.requeue(sha)
         fetches.linkGone(l)
     }
 

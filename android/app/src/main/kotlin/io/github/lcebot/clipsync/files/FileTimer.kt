@@ -36,7 +36,10 @@ internal class FileTimer {
      */
     internal fun schedule(delayMs: Long, work: () -> Unit): Boolean {
         try {
-            worker.schedule(Runnable(work), delayMs, TimeUnit.MILLISECONDS)
+            worker.schedule(Runnable {
+                // The executor would keep it to itself, and a transfer that stops here would leave no trace.
+                try { work() } catch (e: Exception) { Logger.w("delayed file work failed", e) }
+            }, delayMs, TimeUnit.MILLISECONDS)
             return true
         } catch (e: RejectedExecutionException) {
             return false       // shutdown() ran, so there is no one left to do it for

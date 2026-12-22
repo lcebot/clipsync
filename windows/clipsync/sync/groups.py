@@ -22,7 +22,7 @@ class GroupFetch:
         self.offer = offer     # the newest version it was offered at
         self.members = {}      # index: the member's Offer
         self.paths = {}        # index: where the member is on disk, once it is
-        self.active = None     # the digest of the member being fetched
+        self.active = None     # the index of the member being fetched
         self.refetched = set() # the digests that were here, were lost, and are fetched a second time
 
 
@@ -65,7 +65,8 @@ class Groups:
             if g.offer.older_than(offer):
                 g.offer = offer                 # copied again while it was still arriving
             g.members[offer.index] = offer
-            return g, new, offer.sha == g.active
+            # By its place and not by its content, which another member may have as well.
+            return g, new, offer.index == g.active
 
     def on_disk(self, g: GroupFetch, index: int, path: str):
         """A member of `g` is here already and need not be fetched."""
@@ -95,7 +96,7 @@ class Groups:
                 if not waiting:
                     return                      # the next member has not been offered yet
                 offer = g.members[waiting[0]]
-                g.active = offer.sha
+                g.active = waiting[0]
                 origin = g.origin
         if complete:
             self.files.apply_group(g)
@@ -132,7 +133,7 @@ class Groups:
             waiting = [g for g in self.groups.values() if any(m.sha == sha for m in g.members.values())]
             for g in waiting:
                 g.paths.update({i: path for i, m in g.members.items() if m.sha == sha})
-                if g.active == sha:
+                if g.active is not None and g.members[g.active].sha == sha:
                     g.active = None
         for g in waiting:
             self.advance(g)

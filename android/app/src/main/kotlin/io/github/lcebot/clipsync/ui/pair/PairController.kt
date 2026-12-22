@@ -6,6 +6,7 @@ import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.ConfigChecks
 import io.github.lcebot.clipsync.config.ConfigFile
+import io.github.lcebot.clipsync.config.ConfigRefused
 import io.github.lcebot.clipsync.config.Keys
 import io.github.lcebot.clipsync.config.Setting
 import io.github.lcebot.clipsync.network.Mdns
@@ -129,6 +130,9 @@ class PairController(
     interface Events {
         /** A new key is in the config file. Called before the service is started or reloaded on it. */
         fun keyChanged()
+
+        /** Discovery has been turned on in the config file. */
+        fun discoveryTurnedOn()
     }
 
     private val app = context.applicationContext
@@ -153,19 +157,9 @@ class PairController(
     private val _outcomes = MutableSharedFlow<PairOutcome>(extraBufferCapacity = 8)
     val outcomes: SharedFlow<PairOutcome> = _outcomes.asSharedFlow()
 
-    /**
-     * A message for the sheet to show once, as it opens, about something done on the way to it.
-     * Here and not on the page: the sheet is a window over the page, so the page's snackbar would
-     * show under it.
-     */
-    @Volatile
-    var notice: Int? = null
-
-    fun takeNotice(): Int? {
-        val n = notice
-        notice = null
-        return n
-    }
+    private val _discoveryTurnedOn = MutableStateFlow(false)
+    /** Local network discovery was off, and has been turned on for this. Said whatever becomes of the session. */
+    val discoveryTurnedOn: StateFlow<Boolean> = _discoveryTurnedOn.asStateFlow()
 
     fun begin(goal: PairGoal) = when (goal) {
         PairGoal.OFFER -> offer()
@@ -189,6 +183,9 @@ class PairController(
     /**
      * Opens a window on the key in the config file, off the main thread. A device without one has
      * nothing to offer and is told so.
+     *
+     * A device that gets the key gets no address with it. So with discovery off it is turned on first, in
+     * the file and in a running service, or the key would connect nothing.
      */
     private fun offerStored() {
         val p = ConfigFile.raw(app)
@@ -196,7 +193,40 @@ class PairController(
             finish(offering = true, app.getString(R.string.pair_no_key), PairOutcome.FAILURE)
             return
         }
+        if (!Setting.DISCOVERY.of(p)) {
+            try {
+                if (!turnDiscoveryOn()) return
+            } catch (e: Exception) {
+                cannotOpen(e)
+                return
+            }
+        }
         openWindow(Setting.PORT.of(p))
+    }
+
+    /** @return false when the session is over, and nothing was saved */
+    private fun turnDiscoveryOn(): Boolean {
+        val v = Properties()
+        v.setProperty(Setting.DISCOVERY.key, "true")
+        val saved = unlessClosed {
+            val _ = ConfigFile.save(app, v)
+            _discoveryTurnedOn.value = true
+            events.discoveryTurnedOn()
+        }
+        if (saved) try {
+            val service = ServiceControl(app)
+            if (service.isAlive()) service.reload()
+        } catch (e: Exception) {
+            Logger.w("pairing: discovery is on in the file, but the service cannot be told now: $e")
+        }
+        return saved
+    }
+
+    private fun cannotOpen(e: Exception) {
+        Logger.w("pairing: cannot open a window: $e")
+        // A setting that is refused is worded for the log.
+        val reason = if (e is ConfigRefused) app.getString(R.string.save_failed_generic) else e.message ?: e.javaClass.simpleName
+        finish(offering = true, app.getString(R.string.pair_cannot_open, reason), PairOutcome.FAILURE)
     }
 
     /**
@@ -226,12 +256,7 @@ class PairController(
         val opened = try {
             PairProvider(app, { Setting.PSK.of(ConfigFile.raw(app)) }, port, providerListener)
         } catch (e: Exception) {
-            Logger.w("pairing: cannot open a window: $e")
-            finish(
-                offering = true,
-                app.getString(R.string.pair_cannot_open, e.message ?: e.javaClass.simpleName),
-                PairOutcome.FAILURE,
-            )
+            cannotOpen(e)
             return
         }
         val adopted = synchronized(lock) {
@@ -357,18 +382,28 @@ class PairController(
     }
 
     /**
-     * Saves a new key with `save`, unless the session is over. In one step with [close], so that a user who
-     * leaves has either kept the old key or been told of the new one. The main thread closes, so it can wait
-     * here for one write of the settings file, which is worth never leaving that in doubt.
+     * Saves a new key with `save`, unless the session is over.
+     *
+     * @return false when it is, and nothing was saved
+     */
+    private fun takeKey(save: () -> Unit): Boolean = unlessClosed {
+        save()
+        // Before the sheet can go: otherwise the next Apply would save the old key back over this one.
+        events.keyChanged()
+    }
+
+    /**
+     * Runs `save`, which writes the settings file and tells of it, unless the session is over. In one step
+     * with [close], so that a user who leaves has either kept the old settings or been told of the new ones.
+     * The main thread closes, so it can wait here for one write of the file, which is worth never leaving
+     * that in doubt.
      *
      * @return false when the session is over, and nothing was saved
      */
-    private fun takeKey(save: () -> Unit): Boolean {
+    private fun unlessClosed(save: () -> Unit): Boolean {
         synchronized(lock) {
             if (closed) return false
             save()
-            // Before the sheet can go: otherwise the next Apply would save the old key back over this one.
-            events.keyChanged()
             return true
         }
     }

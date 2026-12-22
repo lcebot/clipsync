@@ -80,11 +80,11 @@ class SettingsWindow:
 
         def fit_bar(e):
             # The bar's Apply ends where the page's controls end, past neither the page nor the scrollbar.
-            width = min(e.width - scroll.winfo_width(), self.page_width)
-            inner.pack_configure(padx=(0, e.width - width))
-            # The reason a message gives is at its end, after a path as long as the user's folders.
-            self.status.configure(wraplength=max(1, width - PAD * 4))
+            self.bar_width = min(e.width - scroll.winfo_width(), self.page_width)
+            inner.pack_configure(padx=(0, e.width - self.bar_width))
+            self._wrap_status()
 
+        self.bar_width = self.page_width
         bar.bind('<Configure>', fit_bar)
         self.scroll = scroll
         canvas.configure(yscrollcommand=scroll.set)
@@ -171,6 +171,14 @@ class SettingsWindow:
         elif not dirty and shown:
             self.unapplied.pack_forget()
             self.status.pack(side='left', fill='x', padx=PAD * 2, pady=PAD * 2)
+
+    def _wrap_status(self):
+        """Keep the message within the bar, and clear of the progress bar while that is shown. The reason a
+        message gives is at its end, after a path as long as the user's folders."""
+        room = self.bar_width - PAD * 4
+        if self.progress.winfo_manager():
+            room -= self.progress.winfo_reqwidth() + PAD * 4
+        self.status.configure(wraplength=max(1, room))
 
     def _show_status(self, text):
         self.status.configure(text=text)
@@ -286,7 +294,9 @@ class SettingsWindow:
         # ttk's state() answers with the change that undoes it, and with nothing for a widget that
         # was disabled already.
         disabled = [(widget, widget.state(['disabled'])) for widget in inputs(self.root)]
-        self.progress.pack(side='right', padx=PAD * 2)
+        # Ahead of the note, because the packer gives a long one all the room there is left.
+        self.progress.pack(side='right', padx=PAD * 2, before=self.status)
+        self._wrap_status()
         self.progress.start()
         self.root.config(cursor='watch')
         self.root.protocol('WM_DELETE_WINDOW', close)
@@ -300,6 +310,7 @@ class SettingsWindow:
         self.root.config(cursor='')
         self.progress.stop()
         self.progress.pack_forget()
+        self._wrap_status()
         for widget, undo in disabled:
             widget.state(undo)
         self._show_status(status_was)

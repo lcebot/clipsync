@@ -214,11 +214,12 @@ class _OfferDialog:
             ttk.Label(win, text=note, style='Muted.TLabel', wraplength=text_width(win), justify='left').grid(
                 row=4, column=0, sticky='w', padx=PAD * 2, pady=(PAD, 0))
         add_buttons(win, 5, (t('pair_close'), self.close))
+        win.bind('<Escape>', lambda _e: self.close())
         win.protocol('WM_DELETE_WINDOW', self.close)
 
     def show(self):
         threading.Thread(target=self._open, name='clipsync-pair-open', daemon=True).start()
-        show_modal(self.win, self.root)
+        show_modal(self.win, self.root, self.win)
 
     def close(self):
         self.phase = _GONE

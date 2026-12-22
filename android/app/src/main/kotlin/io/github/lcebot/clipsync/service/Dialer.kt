@@ -66,7 +66,8 @@ internal class Dialer(
 
     private companion object {
         /**
-         * How long a dialer waits, with the screen off, after a link it opened to deliver a clip.
+         * How long a dialer waits, with the screen off, after a link it opened to deliver a clip, or one
+         * that did not last as long as this.
          *
          * Not the ordinary minimum: a burst ends in success, so the doubling ladder does not apply,
          * but the gate that should close afterwards only closes once every live peer has the clip. When
@@ -125,8 +126,8 @@ internal class Dialer(
         /** The link was opened and given up at once, because the peer has `winner` already. */
         class Duplicate(val winner: Link) : Ended
 
-        /** The link was up. [burst] when it was only there to deliver a clip, and has. */
-        class Over(val link: Link, val burst: Boolean) : Ended
+        /** The link was up, for [lasted] ms. [burst] when it was only there to deliver a clip, and has. */
+        class Over(val link: Link, val lasted: Long, val burst: Boolean) : Ended
     }
 
     @Volatile
@@ -276,6 +277,7 @@ internal class Dialer(
     /** Dial the target and, unless its peer is connected already, keep the link up until it ends. */
     private fun attempt(began: Int): Ended {
         var l: Link? = null
+        var upSince = 0L
         try {
             val opened = targets.open(target)
             l = opened
@@ -291,7 +293,9 @@ internal class Dialer(
             }
             backoff = BACKOFF_MIN_MS
             cause = null
-            return Ended.Over(opened, burst = opened.run())
+            upSince = Clock.sinceBoot()
+            val burst = opened.run()
+            return Ended.Over(opened, Clock.sinceBoot() - upSince, burst)
         } catch (e: Introduction.SelfConnection) {
             Logger.i(e.message.toString())
             return Ended.Self
@@ -304,7 +308,8 @@ internal class Dialer(
                 return Ended.Failed(e)
             }
             if (up.isOpen()) Logger.i("$target: $e")
-            return Ended.Over(up, burst = false)
+            // Never up when it was turned away before it could run.
+            return Ended.Over(up, if (upSince == 0L) 0 else Clock.sinceBoot() - upSince, burst = false)
         } finally {
             if (l != null) host.teardown(l)
             live = null
@@ -363,15 +368,17 @@ internal class Dialer(
                 if (onPurpose) {
                     // Redialling straight away would rebuild exactly the link that was just discarded.
                     backoff = backoffMax()
-                } else if (ended is Ended.Over && ended.burst && !device.isScreenOn()) {
+                } else if (ended is Ended.Over && !device.isScreenOn() &&
+                        (ended.burst || ended.lasted < BURST_RETRY_MS)) {
                     // With the screen on again there is every reason to be back at once. Off, a burst
                     // ending is success, so no back-off ladder, but not *no delay*, and not
                     // a 1 s floor either. The gate normally closes right after, because
                     // the clip has been released; it does not when another live peer has yet to take
-                    // the same clip, or when a send failed before it could be marked delivered. Then
-                    // this spins: connect, burst, close, connect. At one second that is up to three
-                    // hundred connects and handshakes per dialer across the five-minute window a
-                    // pending clip stays worth waking for, a bound in name only.
+                    // the same clip, or when a send failed before it could be marked delivered, and a link
+                    // that fails soon after each offer puts its clip back every time. Then this spins:
+                    // connect, burst, close, connect. At one second that is up to three hundred connects
+                    // and handshakes per dialer across the five-minute window a pending clip stays worth
+                    // waking for, a bound in name only.
                     backoff = BURST_RETRY_MS
                 } else if (ended is Ended.OutOfDate) {
                     backoff = BACKOFF_MIN_MS

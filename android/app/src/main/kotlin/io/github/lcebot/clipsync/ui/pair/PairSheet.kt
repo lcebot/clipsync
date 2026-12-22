@@ -130,8 +130,15 @@ private fun PairSheet(c: PairController, onAllow: () -> Unit, onDismiss: () -> U
     // The sheet's own snackbar: it is a window over the page, so the page's would show under it.
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
-    // Again once access is granted, because that is when a sheet opened without it begins.
-    LaunchedEffect(c, ui is PairUi.NoLocalAccess) { c.takeNotice()?.let { snackbar.showLatest(context.getString(it)) } }
+    // Once: a rotation shows the same window again.
+    var told by rememberSaveable { mutableStateOf(false) }
+    val turnedOn by c.discoveryTurnedOn.collectAsStateWithLifecycle()
+    LaunchedEffect(turnedOn) {
+        if (turnedOn && !told) {
+            told = true
+            snackbar.showLatest(context.getString(R.string.pair_turned_discovery_on))
+        }
+    }
 
     PairOutcomeHaptics(c)
 

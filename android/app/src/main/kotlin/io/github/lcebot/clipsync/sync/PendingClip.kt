@@ -28,8 +28,8 @@ internal class PendingClip internal constructor(
      * @param since when `clip` *first* entered the slot, on [Clock.sinceBoot]; see [worthWaking].
      *              First, not last, and that distinction is what makes the wake window a bound at all. A
      *              file is released from the slot as soon as every link has been *offered* it, and put
-     *              back by [putBack] when the transfer that followed died with the file
-     *              unanswered, so a file too large for the link it is crossing cycles through the slot
+     *              back by [putBack] when the link died before the peer had answered or had
+     *              all of it, so a file too large for the link it is crossing cycles through the slot
      *              indefinitely. Stamping each re-entry with the current time would restart the window on
      *              every cycle, letting a clip that can never be delivered keep the radio awake.
      */
@@ -136,7 +136,7 @@ internal class PendingClip internal constructor(
      *   is down, so this only points at it;
      * - **connected, but the clip never went out**: sends are failing, and the log above this
      *   line has the exception;
-     * - **connected and offered, and still here**: the transfer started and did not finish.
+     * - **connected and offered, and still here**: the link dropped before the peer had answered or had all of it.
      *   For a file this is almost always the interesting one: a link that drops before the file
      *   is through will retry for as long as the clip is on the clipboard, and the fix is the
      *   size limit, not the battery settings.
