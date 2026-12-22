@@ -72,6 +72,7 @@ import io.github.lcebot.clipsync.ui.common.OUTER_CORNER
 import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
 import io.github.lcebot.clipsync.ui.common.Reveal
 import io.github.lcebot.clipsync.ui.common.fadeThrough
+import io.github.lcebot.clipsync.ui.common.fading
 import io.github.lcebot.clipsync.ui.common.readableWidth
 import io.github.lcebot.clipsync.ui.common.rememberBackTransition
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
@@ -376,7 +377,12 @@ private fun ApplyBar(
                 TextButton(onClick = onRevert, shapes = ButtonDefaults.shapes()) {
                     Text(stringResource(R.string.action_revert))
                 }
-                Button(onClick = onApply, enabled = enabled, shapes = ButtonDefaults.shapes()) {
+                Button(
+                    onClick = onApply,
+                    enabled = enabled,
+                    colors = fading(ButtonDefaults.buttonColors(), enabled),
+                    shapes = ButtonDefaults.shapes(),
+                ) {
                     Text(stringResource(R.string.action_apply))
                 }
             }

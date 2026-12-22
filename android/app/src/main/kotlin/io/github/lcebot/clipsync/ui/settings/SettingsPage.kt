@@ -26,11 +26,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -98,6 +100,8 @@ internal fun SettingsPage(
     // Saveable, so a question still open is still asked after a rotation or a theme change.
     var confirmReplace by rememberSaveable { mutableStateOf(false) }
     var explainRotation by rememberSaveable { mutableStateOf(false) }
+
+    var typingAddress by remember { mutableStateOf(false) }
 
     // An edit anywhere retires a refused save: the message was about values that are gone.
     LaunchedEffect(settings) {
@@ -175,18 +179,23 @@ internal fun SettingsPage(
                     supporting = stringResource(R.string.direct_help),
                     checked = settings.direct,
                     shape = it,
-                    onChange = { on -> settings.direct = on },
+                    // The address being typed folds away with the list, and leaving with the focus it
+                    // would cut the keyboard's slide short.
+                    onChange = { on ->
+                        if (!on && typingAddress) keyboardAway.putAway { settings.direct = false } else settings.direct = on
+                    },
                 )
             }
             conditionalRow(visible = settings.direct) {
                 ContentRow(shape = it) {
                     AddressListEditor(
                         state = settings.peers,
+                        enabled = settings.direct,
                         problems = validation.peers,
                         keyboardAway = keyboardAway,
                         finder = finder,
                         firstRowOverride = problem.on("peers") ?: problem.on("discovery"),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().onFocusChanged { typingAddress = it.hasFocus },
                     )
                 }
             }

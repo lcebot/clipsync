@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from clipsync.config.checks import check_port, check_psk
-from clipsync.config.settings import DEFAULTS, key_text, stored_key, stored_port
+from clipsync.config.settings import DEFAULTS, key_text, stored_discovery, stored_key, stored_port
 from clipsync.ui.dialogs import add_buttons, confirm, notice, open_dialog, show_modal, text_width
 from clipsync.ui.problems import failure_text, problem_text
 from clipsync.ui.text import t
@@ -106,6 +106,10 @@ class _JoinDialog:
     def _pick(self, _event):
         now = self.box.selection()
         if now and now[0] in self.usable:
+            if now[0] != self.picked:
+                # A code typed for one device, and what that device said to it, mean nothing to another.
+                self.code.set('')
+                self.hint.configure(text=t('pair_code_hint'), style='Muted.TLabel')
             self.picked = now[0]
         elif now:
             self.box.selection_set((self.picked,) if self.picked else ())
@@ -183,7 +187,7 @@ class _OfferDialog:
     against `phase` when its turn comes: the dialog may have been closed in between.
     """
 
-    def __init__(self, root, pairing, base_port):
+    def __init__(self, root, pairing, base_port, note=None):
         self.root, self.pairing, self.base_port = root, pairing, base_port
         self.phase = _OPENING
         self.provider = None
@@ -206,7 +210,10 @@ class _OfferDialog:
         # One line per device, kept while the window stays open for the next one.
         self.given = ttk.Label(win, text='', style='Success.TLabel', wraplength=text_width(win), justify='left')
         self.given.grid(row=3, column=0, sticky='w', padx=PAD * 2)
-        add_buttons(win, 4, (t('pair_close'), self.close))
+        if note:
+            ttk.Label(win, text=note, style='Muted.TLabel', wraplength=text_width(win), justify='left').grid(
+                row=4, column=0, sticky='w', padx=PAD * 2, pady=(PAD, 0))
+        add_buttons(win, 5, (t('pair_close'), self.close))
         win.protocol('WM_DELETE_WINDOW', self.close)
 
     def show(self):
@@ -390,10 +397,16 @@ class Pairing:
         except (ImportError, OSError) as e:         # pragma: no cover - a broken install
             notice(self.root, t('pair_offer_title'), t('pair_cannot_open', e))
             return
+        note = None
+        if not stored_discovery():
+            # Said in the dialog, because the bar shows the unapplied changes when there are any.
+            note = t('pair_turned_discovery_on')
+            if not self.window.turn_on_discovery():
+                return
 
         # The saved port, like the saved key: the service listens on it, and the pairing range the
         # firewall opens follows it, both in install.ps1 and on every Apply that moves the port. A
         # port typed here and not applied is one nothing serves and the firewall has not opened.
         saved = stored_port()
         base = saved if saved is not None and check_port(str(saved)) is None else DEFAULTS['port']
-        _OfferDialog(self.root, pairing, base).show()
+        _OfferDialog(self.root, pairing, base, note).show()

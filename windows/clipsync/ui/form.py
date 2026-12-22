@@ -338,10 +338,11 @@ class SettingsForm:
             return t('peer_empty_last', t('switch_direct')) if rows == 1 else t('peer_empty')
         return problem_text(problem)
 
-    def note_saved(self, written: dict):
-        """Show the settings in `written` as the saved ones. Any other edit on the form stays
-        unapplied, for the user to apply or revert."""
-        self.reload_key()
+    def note_saved(self, written: dict, key=True):
+        """Show the settings in `written` as the saved ones, and with `key` the key in the file as well.
+        Any other edit on the form stays unapplied, for the user to apply or revert."""
+        if key:
+            self.reload_key()
         # Pairing writes these two without them having been edited on the form.
         self.discovery.set(written['discovery'])
         if 'port' in written:

@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Properties
 
 /** Something to tell the user in a snackbar. */
 class UiMessage(@StringRes val text: Int, vararg val args: Any)
@@ -209,13 +210,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // Config.from; it still lands on a field the user can act on.
             settings.saveProblem = SaveProblem(e.key, e.problem)
         } catch (e: Exception) {
-            // The user gets a sentence; the log gets the exception. A class name in a snackbar is
-            // not something anyone can act on.
-            Logger.w("config save failed", e)
-            val reason = e.message?.takeIf { it.isNotBlank() } ?: app.getString(R.string.save_failed_generic)
-            say(UiMessage(R.string.snack_save_failed, reason))
+            saySaveFailed(e)
         }
         return false
+    }
+
+    /**
+     * The user gets a sentence; the log gets the exception. A class name in a snackbar is not something
+     * anyone can act on.
+     */
+    private fun saySaveFailed(e: Exception) {
+        Logger.w("config save failed", e)
+        val reason = e.message?.takeIf { it.isNotBlank() }
+            ?: getApplication<Application>().getString(R.string.save_failed_generic)
+        say(UiMessage(R.string.snack_save_failed, reason))
     }
 
     /**
@@ -252,11 +260,41 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Pairing needs discovery at both ends, so it is turned on in the form.
+     * Pairing needs discovery at both ends: a device that gets the key gets no address with it. So with
+     * discovery off in the file it is turned on there, and in the running service, at once. Waiting for
+     * Apply would hand out a key that connects nothing. Every other edit stays unapplied.
      *
-     * @return whether it had to be, which is said out loud, never done silently
+     * Both callbacks outlive the screen, which may be recreated by a rotation while this saves.
+     *
+     * @param begin goes on with the pairing. Told whether discovery had to be turned on, which is said out
+     *              loud, never done silently
+     * @param giveUp ends it, because the save failed, which has been said
      */
-    fun prepareToPair(): Boolean = settings.ensureDiscovery()
+    fun prepareToPair(begin: (turnedOn: Boolean) -> Unit, giveUp: () -> Unit) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val turnedOn = try {
+                val alive = withContext(Dispatchers.IO) {
+                    if (readSettings().discovery) return@withContext null
+                    val patch = Properties()
+                    patch.setProperty(Setting.DISCOVERY.key, "true")
+                    val _ = ConfigFile.save(app, patch)
+                    service.isAlive()
+                }
+                if (alive != null) settings.discoveryTurnedOn()
+                if (alive == true) service.reload()
+                alive != null
+            } catch (e: ConfigRefused) {
+                // A file without a valid key, which pairing finds as well, and says.
+                false
+            } catch (e: Exception) {
+                saySaveFailed(e)
+                giveUp()
+                return@launch
+            }
+            begin(turnedOn)
+        }
+    }
 
     fun say(message: UiMessage) {
         val _ = messageChannel.trySend(message)

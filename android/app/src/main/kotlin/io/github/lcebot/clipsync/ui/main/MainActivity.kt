@@ -67,8 +67,18 @@ class MainActivity : ComponentActivity() {
     /** Asked for to pair, and on its own from the settings page's notice. */
     private val localNetwork = LocalNetworkAccess(this) { granted ->
         if (granted) vm.refreshStatus()
-        val turnedOn = granted && pairing.wanted != null && vm.prepareToPair()
-        pairing.begin(granted, notice = if (turnedOn) R.string.pair_turned_discovery_on else null)
+        // By itself, because what waits for the save is not to hold on to this activity.
+        val session = pairing
+        if (granted && session.wanted != null) {
+            vm.prepareToPair(
+                begin = { turnedOn ->
+                    session.begin(granted = true, notice = if (turnedOn) R.string.pair_turned_discovery_on else null)
+                },
+                giveUp = session::dismiss,
+            )
+        } else {
+            session.begin(granted)
+        }
     }
 
     /**

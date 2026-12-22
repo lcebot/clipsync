@@ -194,7 +194,7 @@
     <string name="pair_summary">Send the key to devices on this network</string>
     <string name="setup_button">Setup guide</string>
     <string name="setup_summary">Get the key from another device, or create a new one</string>
-    <!-- Pairing cannot run with local discovery off, at either end. Said rather than done silently:
+    <!-- Devices paired with local discovery off, at either end, do not find each other. Said rather than done silently:
          a control that quietly changes another one is worse than either refusing or asking. -->
     <string name="pair_turned_discovery_on">Local network discovery turned on for pairing</string>
     <string name="pair_no_key">No key to share yet; set one first</string>

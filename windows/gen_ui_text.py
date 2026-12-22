@@ -31,6 +31,7 @@ pair_offer_over pair_expired pair_burned pair_cannot_open pair_wrong_code pair_u
 pair_join_title pair_other_version pair_searching pair_none_found pair_search_again pair_pick pair_enter_code
 pair_code_hint pair_code_length pair_connect pair_cancel pair_checking pair_join_done pair_close
 pair_ask_give_title pair_ask_detail pair_ask_yes pair_ask_refuse pair_offer_hint
+pair_turned_discovery_on
 """.split()
 
 # Windows-only strings, as signed off.

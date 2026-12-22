@@ -63,8 +63,8 @@ object Status {
 
     /**
      * What the device as a whole is doing. Each one answers "what do I do now" differently, which is
-     * the only reason they are distinct: *Stopped* needs a button pressed, *No network* needs the
-     * network fixed, *Idle* needs nothing at all.
+     * the only reason they are distinct: *Stopped* needs the switch turned on, *No network* needs
+     * the network fixed, *Idle* needs nothing at all.
      */
     enum class State(private val wire: String) {
         STOPPED("stopped"),
@@ -263,7 +263,7 @@ object Status {
      *
      * Every writer shares one temporary file and one rename, and two writers truncating that file at
      * the same time interleave their bytes. The reader's catch-all then yields a stopped snapshot,
-     * so the chip blinks *Stopped*, the button blinks *Start*, and pressing it in that window starts
+     * so the chip blinks *Stopped*, the switch blinks off, and turning it on in that window starts
      * the service instead of reloading it. A per-thread tmp name would also work; serialising is
      * cheaper to be sure of. Only the service's process writes this file, so [AtomicFile.locked] has
      * nothing to add.

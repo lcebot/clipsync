@@ -77,9 +77,15 @@ class SettingsWindow:
         window = canvas.create_window((0, 0), window=body, anchor='nw')
         canvas.bind('<Configure>',
                     lambda e: canvas.itemconfigure(window, width=min(e.width, self.page_width)))
-        # The bar's Apply ends where the page's controls end, past neither the page nor the scrollbar.
-        bar.bind('<Configure>', lambda e: inner.pack_configure(
-            padx=(0, e.width - min(e.width - scroll.winfo_width(), self.page_width))))
+
+        def fit_bar(e):
+            # The bar's Apply ends where the page's controls end, past neither the page nor the scrollbar.
+            width = min(e.width - scroll.winfo_width(), self.page_width)
+            inner.pack_configure(padx=(0, e.width - width))
+            # The reason a message gives is at its end, after a path as long as the user's folders.
+            self.status.configure(wraplength=max(1, width - PAD * 4))
+
+        bar.bind('<Configure>', fit_bar)
         self.scroll = scroll
         canvas.configure(yscrollcommand=scroll.set)
         canvas.pack(side='left', fill='both', expand=True)
@@ -130,7 +136,7 @@ class SettingsWindow:
         # what Android's bar shows: that there are unapplied changes, with Revert and Apply beside
         # it. Its widgets exist before the form, because the lists fire on_change as soon as they
         # have a row, and that reaches _form_changed.
-        self.status = ttk.Label(inner, text='')
+        self.status = ttk.Label(inner, text='', justify='left')
         self.unapplied = ttk.Frame(inner)
         ttk.Label(self.unapplied, text=t('settings_unapplied')).pack(side='left')
         # Made from left to right, which is the order Tab takes, and packed from the right.
@@ -179,11 +185,11 @@ class SettingsWindow:
         values.update(self.form.key_patch(values.pop('psk')))
         self._save(values)
 
-    def _save(self, values: dict, done_text=None) -> bool:
+    def _save(self, values: dict, done_text=None, key=True) -> bool:
         """
         Write `values` over the file, move the firewall rules if the port changed, restart the
-        service, and report it in the bar. `done_text` replaces the usual "saved and applied".
-        False when nothing was written.
+        service, and report it in the bar. `done_text` replaces the usual "saved and applied", and
+        without `key` a key typed on the form stays there, unapplied. False when nothing was written.
         """
         # Read before the write, because after it there is nothing left to compare against: the
         # firewall rules name the OLD port and that name is the only handle on them. A file that cannot be
@@ -197,7 +203,7 @@ class SettingsWindow:
             # A config.json that is not valid JSON is no error here: write_config sets it aside.
             notice(self.root, t('win_title'), t('snack_save_failed', e))
             return False
-        self.form.note_saved(values)
+        self.form.note_saved(values, key)
 
         new_port = stored_port()
         port_moved = old_port is not None and new_port is not None and new_port != old_port
@@ -233,6 +239,14 @@ class SettingsWindow:
         """
         psk = patch.pop('psk')
         return self._save({**patch, 'discovery': True, **self.form.key_patch(psk)}, done_text)
+
+    def turn_on_discovery(self) -> bool:
+        """
+        Turn local network discovery on for pairing, in the file and the service. A device that gets
+        the key gets no address with it, so with discovery off the two would never connect. Every other
+        edit on the form stays unapplied.
+        """
+        return self._save({'discovery': True}, key=False)
 
     def busy(self, note, work):
         """

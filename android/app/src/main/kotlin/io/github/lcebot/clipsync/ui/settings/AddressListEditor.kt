@@ -67,6 +67,7 @@ import io.github.lcebot.clipsync.ui.common.rememberHaptics
  * rather than moving to a neighbouring row, since removing the row ends that edit and the neighbour
  * is not one the user chose to change.
  *
+ * @param enabled whether the list is switched on. It looks the same as it folds away, but takes no new row
  * @param problems one entry per row of the list, those on their way out left out, from the same
  *                 validation pass as the rest of the form
  * @param firstRowOverride a save the file refused, shown on the first row when it has no problem of
@@ -75,6 +76,7 @@ import io.github.lcebot.clipsync.ui.common.rememberHaptics
 @Composable
 internal fun AddressListEditor(
     state: AddressListState,
+    enabled: Boolean,
     problems: List<RowProblem?>,
     keyboardAway: KeyboardAway,
     finder: ProblemFinder,
@@ -111,7 +113,6 @@ internal fun AddressListEditor(
                     Column(Modifier.problemSpot(finder, present = problem != null && !row.leaving)) {
                         OutlinedTextField(
                             state = row.field,
-                            enabled = state.enabled,
                             label = { Text(stringResource(R.string.hint_peer, face.number)) },
                             isError = problem != null,
                             // The slot stays without the button, so the address keeps its line breaks as
@@ -154,10 +155,11 @@ internal fun AddressListEditor(
         }
         FilledTonalButton(
             onClick = {
-                haptics.tap()
-                state.add()
+                if (enabled) {
+                    haptics.tap()
+                    state.add()
+                }
             },
-            enabled = state.enabled,
             shapes = ButtonDefaults.shapes(),
             contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
         ) {

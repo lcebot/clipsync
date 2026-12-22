@@ -386,7 +386,8 @@ internal class Dialer(
 
     private fun waitBackoff(say: Boolean) {
         if ((!device.isScreenOn() && !host.worthWaking()) || !device.hasNetwork()) return
-        val wait = Math.min(backoff, backoffMax())
+        val was = backoff
+        val wait = Math.min(was, backoffMax())
         if (say) Logger.i(target + ": retry in " + wait / 1000 + "s (" + (if (host.onLan()) "lan" else "mobile") + ")")
         // A deadline and a loop, not a bare wait(ms): a single wait returns on ANY notify, and
         // on a spurious wake-up too. Waiting out the remainder each time is what makes the
@@ -397,11 +398,11 @@ internal class Dialer(
                 // Asked under the monitor that linkReleased() notifies on, so a link that closed
                 // between this dialler deferring to it and this wait is not slept through.
                 if (deferralLapsed()) { backoff = BACKOFF_MIN_MS; return }
+                // resetBackoff(): a genuinely new chance, also when it came before this wait began.
+                if (backoff != was) return
                 val left = until - Clock.sinceBoot()
                 if (left <= 0) break
-                val was = backoff
                 try { (retry as Object).wait(left) } catch (ignored: InterruptedException) { return }
-                if (backoff != was) return     // resetBackoff(): a genuinely new chance
             }
         }
         if (backoff == wait) backoff = Math.min(wait * 2, backoffMax())

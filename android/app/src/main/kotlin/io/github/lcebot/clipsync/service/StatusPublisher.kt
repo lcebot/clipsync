@@ -57,7 +57,7 @@ internal class StatusPublisher(
          * Not "forever", although nothing new is being said: the UI decides the service is alive from
          * the file's timestamp, with two minutes of slack. Staying under that is what makes skipping
          * writes safe, because the alternative is a chip that reads *Stopped* beside a service that is
-         * running perfectly and a Start button that cold-starts a second copy.
+         * running perfectly, and a switch that reads off and cold-starts a second copy.
          */
         private const val STATUS_MAX_QUIET_MS = 60_000L
     }

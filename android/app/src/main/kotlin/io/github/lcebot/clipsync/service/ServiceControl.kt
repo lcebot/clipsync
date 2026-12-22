@@ -19,7 +19,8 @@ class ServiceControl(context: Context) {
 
     /**
      * "Auto-start" is the BootReceiver component being enabled. Disabled, neither BOOT_COMPLETED nor
-     * the system_server watchdog brings the service back; that is what makes Stop stick.
+     * the system_server watchdog brings the service back; that is what keeps sync off once the user has
+     * turned it off.
      */
     fun isAutoStartEnabled(): Boolean =
         app.packageManager.getComponentEnabledSetting(receiver) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED

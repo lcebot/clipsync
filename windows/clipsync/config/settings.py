@@ -268,6 +268,15 @@ def stored_key() -> str:
     return psk if check_psk(psk) is None else ''
 
 
+def stored_discovery() -> bool:
+    """Whether the file on disk, and so the service, has local network discovery on. True for one that
+    cannot be read, which nothing here is to write over."""
+    try:
+        return as_bool(read_config().get('discovery', True))
+    except (ValueError, OSError):
+        return True
+
+
 def stored_port():
     """The port in the file on disk, or None if it cannot be read, which is not an error here:
     a first Apply has no old port, and nothing that follows from one applies."""

@@ -11,7 +11,7 @@ import io.github.lcebot.clipsync.config.ConfigProblem
 import kotlin.math.min
 
 /**
- * One editable address list: the rows, and whether the list is switched on.
+ * One editable address list.
  *
  * Rows carry a stable id so the UI can key them: a row removed from the middle animates out as
  * itself, and the rows below keep their text fields, focus and cursor. A row on its way out stays in
@@ -37,25 +37,7 @@ class AddressListState(initial: List<String>) {
 
     private fun entries(): List<Row> = rows.filterNot { it.leaving }
 
-    private var enabledState by mutableStateOf(true)
-
-    /**
-     * Whether the list is switched on. Switching it off drops its blank rows, down to one,
-     * because a blank row in a disabled list is neither an entry nor something the user can act on.
-     */
-    var enabled: Boolean
-        get() = enabledState
-        set(on) {
-            enabledState = on
-            if (!on) {
-                val entries = entries()
-                entries.asReversed().filter { it.field.text.isBlank() }
-                    .take((entries.size - 1).coerceAtLeast(0))
-                    .forEach { it.leaving = true }
-            }
-        }
-
-    val removable: Boolean get() = enabled && entries().size > 1
+    val removable: Boolean get() = entries().size > 1
 
     init {
         setValues(initial)
@@ -91,6 +73,17 @@ class AddressListState(initial: List<String>) {
     /** Sends [row] on its way out, unless the list has to keep it. */
     fun remove(row: Row) {
         if (removable) row.leaving = true
+    }
+
+    /**
+     * Drops the blank rows, down to one, as the list is switched off, because a blank row in a list that is
+     * off is neither an entry nor something the user can act on.
+     */
+    fun dropBlanks() {
+        val entries = entries()
+        entries.asReversed().filter { it.field.text.isBlank() }
+            .take((entries.size - 1).coerceAtLeast(0))
+            .forEach { it.leaving = true }
     }
 
     /** Takes away a row that has closed. */
@@ -132,13 +125,13 @@ class SettingsState {
     private var directOn by mutableStateOf(false)
 
     /**
-     * The address list follows this switch: its rows are only editable and checked while it is on.
+     * The address list follows this switch: its rows are only shown and checked while it is on.
      */
     var direct: Boolean
         get() = directOn
         set(on) {
             directOn = on
-            peers.enabled = on
+            if (!on) peers.dropBlanks()
         }
 
     var pskRotate by mutableStateOf(true)
@@ -186,7 +179,6 @@ class SettingsState {
         discovery = v.discovery
         directOn = v.direct
         peers.setValues(v.peers)
-        peers.enabled = v.direct
         port.setTextAndPlaceCursorAtEnd(v.port)
         psk.setTextAndPlaceCursorAtEnd(v.psk)
         pskRotate = v.pskRotate
@@ -240,17 +232,10 @@ class SettingsState {
     private fun comparable(v: SettingsValues): SettingsValues =
         v.copy(peers = AddressRules.values(v.peers))
 
-    /**
-     * Pairing is mDNS at both ends, so it turns discovery on in the form rather than refusing: the
-     * only reading of "Pair" with discovery off is that the user wants both. The file is not
-     * written; Apply writes, everywhere on this page.
-     *
-     * @return true when the switch had to change, so the caller can say so out loud
-     */
-    fun ensureDiscovery(): Boolean {
-        if (discovery) return false
+    /** Pairing has turned discovery on in the file. Every edit that has not been applied stays one. */
+    fun discoveryTurnedOn() {
         discovery = true
-        return true
+        saved = saved?.copy(discovery = true)
     }
 }
 
