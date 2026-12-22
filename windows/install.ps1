@@ -92,8 +92,7 @@ $state = @{ rules = @(); task = $null; for_user = $ForUser }
 # -Encoding UTF8 on every read below, config.json included. Windows PowerShell 5.1, the one a
 # double-clicked .ps1 runs under, "defaults to Windows-1252 encoding when there's no BOM", and
 # config.json is written by Python with no BOM and may hold a files_dir or a device name that is not
-# ASCII. Naming the encoding also makes the BOM this script's own Set-Content writes a non-issue on
-# the way back in.
+# ASCII.
 # (https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding)
 $old = if (Test-Path $stateFile) { Get-Content $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null }
 $firstInstall = ($null -eq $old)
@@ -253,7 +252,9 @@ Start-ScheduledTask -TaskName $taskName
 # Rules are NOT merged with an earlier record, and that is what makes the pruning above safe:
 # $state.rules is the set that exists right now, because anything recorded before and not in it has
 # just been removed. Merging would keep naming rules that are gone, and uninstall.ps1 trusts this list.
-$state | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8
+# WriteAllText rather than Set-Content -Encoding UTF8, which in Windows PowerShell 5.1 puts a byte order
+# mark in front, and ClipSync reads UTF-8 without one.
+[IO.File]::WriteAllText($stateFile, ($state | ConvertTo-Json))
 Write-Host ""
 Write-Host "ClipSync is installed and running. Changes are recorded in install-state.json."
 

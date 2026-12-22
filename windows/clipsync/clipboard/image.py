@@ -2,8 +2,9 @@
 ClipSync - image conversion through the Windows Imaging Component (WIC).
 
 The clipboard speaks two image formats that matter: "PNG", which browsers and screenshot tools put
-there, and CF_DIB, which every image-aware Windows program reads. A received picture is offered as
-both, and a picture copied as a bare DIB is sent on as PNG. WIC is part of Windows and decodes PNG,
+there, and CF_DIB, which every image-aware Windows program reads. A received picture is offered as a
+DIB, and as a PNG too when it is one or has transparency, which a program that reads a DIB may not look
+for. A picture copied as a bare DIB is sent on as PNG. WIC is part of Windows and decodes PNG,
 JPEG, GIF, BMP and (where the codec is installed, as on Windows 11) WebP, so it does both jobs with
 nothing to ship.
 
@@ -51,6 +52,10 @@ _IID_FACTORY = _guid('ec5ec8a9-c395-4314-9c77-54d7a935ff70')        # IID_IWICIm
 _CONTAINER_PNG = _guid('1b7cfaf4-713f-473c-bbcd-6137425faeaf')      # GUID_ContainerFormatPng
 _FORMAT_BGRA = _guid('6fddc324-4e03-4bfe-b185-3d77768dc90f')        # GUID_WICPixelFormat32bppBGRA
 _FORMAT_BGR = _guid('6fddc324-4e03-4bfe-b185-3d77768dc90c')         # GUID_WICPixelFormat24bppBGR
+
+# A larger picture is not decoded for the clipboard. At this size it takes about two seconds and half a
+# gigabyte, for a picture that most often is pasted as a file or not at all.
+_MOST_PIXELS = 40_000_000
 
 _COINIT_MULTITHREADED = 0
 _CLSCTX_INPROC_SERVER = 1
@@ -133,13 +138,14 @@ class _Session:
         create(ctypes.byref(obj))
         return obj
 
-    def decode(self, data: bytes):
+    def decode(self, data: bytes, most: int = None):
         """
-        The first frame of an encoded image, decoded once into memory.
+        The first frame of an encoded image, decoded once into memory. OSError when it has more than `most`
+        pixels.
 
         Every conversion reads from that copy rather than from the decoder, because a decoder is not
         obliged to give the same pixels twice: the WebP one returns the right pixels on the first
-        read of a frame and garbage on the next, and _render reads each image at least twice.
+        read of a frame and garbage on the next, and each conversion here reads the image twice.
         """
         buf = ctypes.create_string_buffer(data, len(data))
         self._buffers.append(buf)           # the stream reads from it until the session ends
@@ -149,6 +155,9 @@ class _Session:
         decoder = self.make(lambda out: create(
             stream, None, _DECODE_ON_DEMAND, out))
         frame = self.make(lambda out: _call(decoder, _DECODER_GET_FRAME, _U, _P)(0, out))
+        w, h = self.size(frame)
+        if most is not None and w * h > most:
+            raise OSError(f'{w} x {h} pixels, more than is decoded for the clipboard')
         return self.make(lambda out: _call(self.factory, _FACTORY_CREATE_BITMAP_FROM_SOURCE, _P, ctypes.c_int, _P)(
             frame, _CACHE_ON_LOAD, out))
 
@@ -170,10 +179,14 @@ class _Session:
         return w.value, h.value
 
     @staticmethod
-    def pixels(source, stride: int, height: int) -> bytes:
-        buf = ctypes.create_string_buffer(stride * height or 1)
-        _call(source, _SOURCE_COPY_PIXELS, _P, _U, _U, _P)(None, stride, stride * height, buf)
-        return buf.raw[:stride * height]
+    def pixels(source, stride: int, height: int, header: bytes = b'') -> bytes:
+        """The pixels of `source`, behind `header`, which is in the same buffer because a second copy of a
+        large picture is not cheap."""
+        buf = ctypes.create_string_buffer(len(header) + stride * height)
+        buf[:len(header)] = header
+        _call(source, _SOURCE_COPY_PIXELS, _P, _U, _U, _P)(
+            None, stride, stride * height, ctypes.byref(buf, len(header)))
+        return buf.raw
 
     def png(self, source) -> bytes:
         stream = self.make(lambda out: _ole32.CreateStreamOnHGlobal(None, True, out))
@@ -198,33 +211,40 @@ class _Session:
             _kernel32.GlobalUnlock(handle)
 
 
-def _render(s: _Session, frame, want_png: bool):
-    """(png or None, dib) for one decoded frame, following the opacity rule in the module notes."""
+def _is_opaque(s: _Session, frame) -> bool:
+    w, h = s.size(frame)
+    return s.pixels(s.convert(frame, _FORMAT_BGRA), w * 4, h)[3::4].count(255) == w * h
+
+
+def _png(s: _Session, frame, opaque: bool) -> bytes:
+    return s.png(s.convert(frame, _FORMAT_BGR if opaque else _FORMAT_BGRA))
+
+
+def _dib(s: _Session, frame, opaque: bool) -> bytes:
+    w, h = s.size(frame)
+    bits = 24 if opaque else 32
+    stride = (w * bits // 8 + 3) & ~3         # rows are padded to four bytes
+    header = struct.pack('<IiiHHIIiiII', 40, w, h, 1, bits, 0, stride * h, 0, 0, 0, 0)
     # A DIB with a positive height stores its rows bottom-up, hence the flip.
-    bgra = s.flipped(s.convert(frame, _FORMAT_BGRA))
-    w, h = s.size(bgra)
-    pixels = s.pixels(bgra, w * 4, h)
-    opaque = pixels[3::4].count(255) == w * h
-    if opaque:
-        stride = (w * 3 + 3) & ~3             # DIB rows are padded to four bytes
-        pixels = s.pixels(s.flipped(s.convert(frame, _FORMAT_BGR)), stride, h)
-    header = struct.pack('<IiiHHIIiiII', 40, w, h, 1, 24 if opaque else 32, 0, len(pixels), 0, 0, 0, 0)
-    png = s.png(s.convert(frame, _FORMAT_BGR if opaque else _FORMAT_BGRA)) if want_png else None
-    return png, header + pixels
+    return s.pixels(s.flipped(s.convert(frame, _FORMAT_BGR if opaque else _FORMAT_BGRA)), stride, h, header)
 
 
 def bmp_to_png(bmp: bytes) -> bytes:
     """A BMP file, such as a clipboard DIB with its file header restored, encoded as PNG."""
     with _Session() as s:
-        png, _ = _render(s, s.decode(bmp), True)
-        return png
+        frame = s.decode(bmp)
+        return _png(s, frame, _is_opaque(s, frame))
 
 
 def png_and_dib(data: bytes, is_png: bool):
     """
-    (PNG, CF_DIB contents) for an encoded image of any format WIC reads. The PNG is `data` itself
-    when it already is one, so a received PNG reaches the clipboard byte for byte.
+    (PNG or None, CF_DIB contents) for an encoded image of any format WIC reads. The PNG is `data` itself
+    when it already is one, so a received PNG reaches the clipboard byte for byte, and None for another
+    picture without transparency, of which the DIB says everything. OSError for one that WIC does not read
+    or that is too large to decode for this.
     """
     with _Session() as s:
-        png, dib = _render(s, s.decode(data), not is_png)
-        return (data if is_png else png), dib
+        frame = s.decode(data, _MOST_PIXELS)
+        opaque = _is_opaque(s, frame)
+        png = data if is_png else None if opaque else _png(s, frame, opaque)
+        return png, _dib(s, frame, opaque)

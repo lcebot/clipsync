@@ -4,7 +4,7 @@ ClipSync - the settings: defaults, reading and writing config.json, and the serv
 **JSON, and the settings window is the documentation.** The file underneath a settings window should be
 the one that is cheapest to read and write correctly, using native types instead of strings-that-mean-
 numbers, a real list instead of a comma-joined one, a parser from the standard library. A key written
-twice, a BOM, a value containing a comma, an in-place rewrite that has to preserve comments: none of
+twice, a value containing a comma, an in-place rewrite that has to preserve comments: none of
 it is a problem for a file that is not pretending to be prose.
 
 **Nothing here migrates anything**; see the note below read_config. Keys it does not know are not
@@ -22,7 +22,7 @@ import os
 from clipsync.config.checks import Amount, as_bool, as_list, check_all, check_psk
 from clipsync.config.paths import CONFIG_PATH, ROOT
 from clipsync.config.private_file import exclusive, retry_denied, write_private
-from clipsync.config.schedule import Schedule, schedule_from_raw, schedule_to_raw
+from clipsync.config.schedule import Schedule, now_ms, schedule_from_raw, schedule_to_raw
 
 
 # Chunk size for file transfer. It lives here because Cfg.max_frame is derived from it.
@@ -78,14 +78,12 @@ def read_config(path: str = CONFIG_PATH) -> dict:
     A missing file is not an error: it means every default, which is what a first run should see. A
     file that is not valid JSON *is* an error and is raised, because the alternative, starting on
     defaults, would quietly ignore a PSK the user believes is set and then fail to connect, which is
-    a far worse hour to spend than reading one parse error.
-
-    utf-8-sig, because Notepad and PowerShell's Set-Content both write a BOM and json.loads chokes
-    on one.
+    a far worse hour to spend than reading one parse error. So is one in another encoding than UTF-8, or
+    with a byte order mark, which nothing here writes.
     """
     raw = dict(DEFAULTS)
     try:
-        with retry_denied(open, path, encoding='utf-8-sig') as f:
+        with retry_denied(open, path, encoding='utf-8') as f:
             stored = json.load(f)
     except FileNotFoundError:
         stored = {}
@@ -153,6 +151,11 @@ def write_config(values: dict, path: str = CONFIG_PATH, check=None) -> str:
         return write_private(path, json.dumps(ordered, indent=2, ensure_ascii=False) + '\n')
 
 
+def key_text(psk) -> str:
+    """A key as it is compared and stored: hex is case-blind, and the field strips its edges."""
+    return str(psk or '').strip().lower()
+
+
 def save_schedule(sched: Schedule, computed_from: str, path: str = CONFIG_PATH) -> str:
     """Write a new key schedule, leaving every other setting alone.
 
@@ -168,7 +171,7 @@ def save_schedule(sched: Schedule, computed_from: str, path: str = CONFIG_PATH) 
     """
 
     def check(stored: dict):
-        if schedule_from_raw(stored).psk != computed_from:
+        if key_text(stored.get('psk')) != computed_from:
             raise KeyReplaced('the stored key was changed by another program')
 
     return write_config(schedule_to_raw(sched), path, check)
@@ -192,6 +195,14 @@ def frame_limit(max_text: int) -> int:
     Config.frameLimit on Android computes the same.
     """
     return max(CHUNK, max_text * 2) + 64 * 1024
+
+
+def _written_at(path: str) -> int:
+    """When a file was last written, in ms, or now when there is none."""
+    try:
+        return int(os.path.getmtime(path) * 1000)
+    except OSError:
+        return now_ms()
 
 
 class Cfg:
@@ -218,7 +229,7 @@ class Cfg:
             raise ConfigError('{}: {}: {}'.format(os.path.basename(path), first, problems[first]))
 
         self.rotate = as_bool(raw.get('psk_rotate', True))
-        self.keys = schedule_from_raw(raw)
+        self.keys = schedule_from_raw(raw, _written_at(path))
         self.port = int(raw['port'])
         self.max_bytes = int(raw['max_bytes'])
         self.max_file_bytes = int(raw['max_file_bytes'])
@@ -246,11 +257,6 @@ class Cfg:
         """What this node takes and sends at once over a link of either kind. The one for the LAN is the
         larger, as check_all makes sure, so a clip over it goes nowhere."""
         return Amount(self.max_file_bytes_local if lan else self.max_file_bytes, self.max_files)
-
-
-def key_text(psk) -> str:
-    """A key as it is compared and stored: hex is case-blind, and the field strips its edges."""
-    return str(psk or '').strip().lower()
 
 
 def stored_key() -> str:

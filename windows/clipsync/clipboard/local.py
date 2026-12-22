@@ -44,7 +44,7 @@ class LocalClipboard:
         self.own_seq = 0
         self.unread = False            # the clipboard changed and has not been looked at
         self.reading = False           # it is being looked at, or found taken and to be tried again
-        self.unwritten = None          # the Item of a write that found the clipboard taken
+        self.unwritten = None          # the (Item, pictures) of a write that found the clipboard taken
         self.work = threading.Event()
 
     def changed(self):
@@ -54,29 +54,36 @@ class LocalClipboard:
         self.work.set()
 
     def put(self, item: Item):
-        """Write one clip's content, provided that clip is still the current one: of two that arrive
-        together over two links, the older must not be written last."""
+        """Write one clip's content, provided that clip is still the current one."""
+        if not self.host.is_current(item):
+            return
+        try:
+            # Before the lock, because it can take seconds, and a copy made here meanwhile is not to wait.
+            pictures = win32.pictures(item)
+        except OSError as e:
+            log.warning('cannot read the files for the clipboard: %s', e)
+            return
+        self._write(item, pictures)
+
+    def _write(self, item: Item, pictures: list):
         with self.lock:
-            if self.unwritten is item:
+            if self.unwritten is not None and self.unwritten[0] is item:
                 self.unwritten = None
+            # Of two clips that arrive together over two links, the older must not be written last.
             if not self.host.is_current(item):
                 return
             if self.unread or self.reading:
-                self.unwritten = item
+                self.unwritten = item, pictures
                 self.work.set()
                 return
             try:
                 if item.kind == 'text':
                     written = win32.set_text(item.text, item.sensitive)
                 else:
-                    files = item.files()
-                    written = win32.set_files([m.path for m in files], files[0].mime)
+                    written = win32.set_files([m.path for m in item.files()], pictures)
             except win32.ClipboardBusy:
-                self.unwritten = item
+                self.unwritten = item, pictures
                 self.work.set()
-                return
-            except OSError as e:
-                log.warning('cannot read the files for the clipboard: %s', e)
                 return
             if written:
                 self.own_seq = written
@@ -127,7 +134,7 @@ class LocalClipboard:
                     log.warning('clipboard read failed: %s', e)
             waiting = self.unwritten
             if waiting is not None:
-                self.put(waiting)
+                self._write(*waiting)
                 waiting = self.unwritten
             if not self.reading and waiting is None:
                 taken_since = None
@@ -135,7 +142,7 @@ class LocalClipboard:
                 taken_since = time.monotonic()
             elif time.monotonic() - taken_since > _CLIPBOARD_GIVE_UP_S:
                 log.warning('another program has held the clipboard open for %d s; gave up %s',
-                            _CLIPBOARD_GIVE_UP_S, 'reading a copy' if self.reading else f'writing {waiting}')
+                            _CLIPBOARD_GIVE_UP_S, 'reading a copy' if self.reading else f'writing {waiting[0]}')
                 if self.reading and waiting is not None:
                     # The clip that waited for the read has not been tried yet.
                     self.reading, taken_since = False, time.monotonic()

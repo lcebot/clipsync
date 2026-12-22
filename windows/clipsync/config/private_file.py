@@ -5,10 +5,10 @@ so that nobody else on the PC can read it.
 import contextlib
 import msvcrt
 import os
-import subprocess
 import time
 
 from clipsync.config.paths import install_state
+from clipsync.system import complaint, run_tool
 
 
 # How long a writer waits for the other process to finish its own write, which takes a fraction of a
@@ -124,15 +124,10 @@ def _lock_down(path: str, accounts) -> str:
     for account in accounts:
         args += ['/grant:r', account + ':(F)']
     try:
-        result = subprocess.run(args, capture_output=True, text=True,
-                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        result = run_tool(args)
     except OSError as e:
         return str(e)
-    if result.returncode == 0:
-        return ''
-    # icacls writes its failures to stderr and still prints a summary on stdout, so both are worth
-    # looking at before giving up on a message.
-    return (result.stderr or result.stdout).strip() or 'icacls failed'
+    return '' if result.returncode == 0 else complaint(result, 'icacls failed')
 
 
 def _protect(path: str) -> str:

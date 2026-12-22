@@ -63,8 +63,7 @@ if (-not (Test-Path $stateFile)) {
     $state = @{ rules = $names; task = 'ClipSync' }
 } else {
     # -Encoding UTF8 for the reason install.ps1 spells out: Windows PowerShell 5.1 falls back to
-    # Windows-1252 for a file with no BOM, and this one may have been rewritten by the settings window,
-    # which writes plain UTF-8.
+    # Windows-1252 for a file with no BOM.
     $state = Get-Content $stateFile -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 

@@ -42,19 +42,10 @@ def install_state() -> dict:
     """
     install-state.json as install.ps1 and the settings window keep it.
 
-    utf-8-sig, not utf-8, and this is a necessity rather than a precaution. install.ps1 writes this
-    file with `Set-Content -Encoding UTF8`, and in Windows PowerShell 5.1, the PowerShell that ships
-    with Windows and the one a double-clicked .ps1 gets, "any Unicode encoding, except UTF7, always
-    creates a BOM"; `utf8NoBOM` does not exist before PowerShell 6
-    (https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_character_encoding).
-    So the first character is U+FEFF, which plain utf-8 would hand to json.load as a syntax error.
-    utf-8-sig reads the file with or without the mark; the settings window writes plain utf-8, which
-    both PowerShell scripts read back happily.
-
     :raises OSError: when the file is missing or unreadable
     :raises ValueError: when it does not hold a JSON object
     """
-    with open(STATE_PATH, encoding='utf-8-sig') as f:
+    with open(STATE_PATH, encoding='utf-8') as f:
         state = json.load(f)
     if not isinstance(state, dict):
         raise ValueError('install-state.json does not hold an object')

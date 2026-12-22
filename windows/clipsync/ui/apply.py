@@ -13,30 +13,7 @@ import time
 
 from clipsync.config.paths import PACKAGED, PROGRAM_DIR, SERVICE_FLAG, STATE_PATH, install_state
 from clipsync.service.stop_event import signal_stop, wait_handle
-
-
-# Keeps a console window from flashing up when the caller runs without a console.
-_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-
-
-def _run_quietly(args):
-    """A short-lived console command, with no window and no exception on a non-zero exit."""
-    return subprocess.run(args, capture_output=True, text=True, creationflags=_NO_WINDOW)
-
-
-def _run_powershell(script: str, variables=None):
-    """
-    Run a PowerShell snippet, passing values into it through the environment.
-
-    Nothing here interpolates a path or a number into the script text, and that is the whole reason
-    this function exists. ClipSync lives wherever the user unpacked it, and a folder called `it's
-    here`, or one holding a `$`, a backtick or a `"`, is pasted straight into a shell that reads all
-    four of those. `$env:NAME` is the one form PowerShell does not re-parse.
-    """
-    env = dict(os.environ)
-    env.update(variables or {})
-    return subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
-                          capture_output=True, text=True, creationflags=_NO_WINDOW, env=env)
+from clipsync.system import complaint, run_powershell, run_tool
 
 
 # The rule names carry the port, exactly as install.ps1 writes them, so this renames as well as
@@ -130,13 +107,13 @@ def move_firewall(old_port: int, new_port: int) -> str:
         from clipsync.network.pairing import PAIR_PORT_SPAN
     except (ImportError, OSError):
         return 'the pairing module could not be loaded, so the rules were left alone'
-    result = _run_powershell(_FIREWALL_SCRIPT, {
+    result = run_powershell(_FIREWALL_SCRIPT, {
         'CLIPSYNC_OLD_PORT': str(old_port), 'CLIPSYNC_NEW_PORT': str(new_port),
         'CLIPSYNC_PAIR_SPAN': str(PAIR_PORT_SPAN)})
     if result.returncode == 2:
         return 'no ClipSync firewall rules were found for port %d' % old_port
     if result.returncode != 0:
-        return (result.stderr or result.stdout).strip() or 'Set-NetFirewallRule failed'
+        return complaint(result, 'Set-NetFirewallRule failed')
     _rename_recorded_rules(old_port, new_port, PAIR_PORT_SPAN)
     return ''
 
@@ -169,7 +146,7 @@ def _own_executable() -> str:
 
 
 def _task_exists() -> bool:
-    return _run_quietly(['schtasks', '/Query', '/TN', _TASK_NAME]).returncode == 0
+    return run_tool(['schtasks', '/Query', '/TN', _TASK_NAME]).returncode == 0
 
 
 def _pythonw() -> str:
@@ -219,9 +196,9 @@ def _service_pids() -> list:
                   '$_.CommandLine.ToLower().Contains($flag) } | '
                   'ForEach-Object { $_.ProcessId }')
         variables = {'CLIPSYNC_SCRIPT': _LAUNCHER, 'CLIPSYNC_FLAG': SERVICE_FLAG}
-    result = _run_powershell(script, variables)
+    result = run_powershell(script, variables)
     pids = []
-    for line in (result.stdout or '').splitlines():
+    for line in result.stdout.splitlines():
         line = line.strip()
         if line.isdigit() and int(line) != os.getpid():
             pids.append(int(line))
@@ -282,11 +259,11 @@ def _stop_service(has_task: bool):
         if has_task:
             # Also after the service has left on its own. Task Scheduler may still count that instance
             # as running, and it ignores a /Run that comes while it does.
-            _run_quietly(['schtasks', '/End', '/TN', _TASK_NAME])
+            run_tool(['schtasks', '/End', '/TN', _TASK_NAME])
             gone = gone or _wait_gone(running, _STOP_FORCED_S)
         if not gone:
             for pid in running:
-                _run_quietly(['taskkill', '/F', '/PID', str(pid)])
+                run_tool(['taskkill', '/F', '/PID', str(pid)])
             _wait_gone(running, _STOP_FORCED_S)
     finally:
         for handle in running.values():
@@ -308,9 +285,9 @@ def restart_service() -> bool:
     has_task = _task_exists()
     _stop_service(has_task)
     if has_task:
-        result = _run_quietly(['schtasks', '/Run', '/TN', _TASK_NAME])
+        result = run_tool(['schtasks', '/Run', '/TN', _TASK_NAME])
         if result.returncode != 0:
-            raise RuntimeError((result.stderr or result.stdout).strip() or 'schtasks /Run failed')
+            raise RuntimeError(complaint(result, 'schtasks /Run failed'))
     else:
         subprocess.Popen(_service_command(), cwd=PROGRAM_DIR, creationflags=_DETACHED, close_fds=True)
     return has_task

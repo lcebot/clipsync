@@ -156,12 +156,13 @@ class Schedule:
                 and self.is_agreed == other.is_agreed)
 
 
-def schedule_from_raw(raw: dict) -> Schedule:
+def schedule_from_raw(raw: dict, written_at: int) -> Schedule:
     """Build a Schedule from config.json fields.
 
-    A missing activation time is treated as **now**, matching Keys.Schedule.from() on Android.
-    Otherwise an existing key looks 55 years old and triggers immediate pre-retirement the
-    moment rotation is enabled.
+    A key with no activation time started at `written_at`, when the file was last written, as in
+    Keys.Schedule.from() on Android. Without one it would look 55 years old and be pre-retired the
+    moment rotation is enabled. The clock would make it new at every start of a device that cannot
+    write the time down, and so never old enough to rotate, while the key is no newer than its file.
 
     **Malformed key material is dropped here rather than carried.** `psk` itself is validated by
     check_all before this is ever reached, but `psk_next` and `psk_old` are not, and a single
@@ -178,7 +179,7 @@ def schedule_from_raw(raw: dict) -> Schedule:
         psk=str(raw.get('psk', '')).strip().lower(),
         nxt=nxt,
         old=[k for k in as_hex_list(raw.get('psk_old', [])) if check_psk(k) is None],
-        since=since if since else now_ms(),
+        since=since or written_at,
         retire_at=int(raw.get('psk_retire', 0) or 0),
         agreed_at=int(raw.get('psk_agreed', 0) or 0),
     )

@@ -10,11 +10,12 @@ import re
 import struct
 import time
 
-from clipsync.clipboard.clip import Item, whole_characters
+from clipsync.clipboard.clip import Item
 from clipsync.clipboard.image import bmp_to_png, png_and_dib
 from clipsync.config.settings import Cfg
 from clipsync.files.cache import FileCache
 from clipsync.files.offer import unique_path
+from clipsync.system import whole_characters, wide
 
 log = logging.getLogger('clipsync')
 
@@ -320,30 +321,36 @@ def set_text(text: str, sensitive: bool = False) -> int:
     # user wants. ExcludeClipboardContentFromMonitorProcessing and CanIncludeInClipboardHistory are not
     # set, because either would take it out of that list.
     marks = [(_CF_IN_CLOUD, _NO)] if sensitive else []
-    return _write((_CF_UNICODETEXT, (data + '\0').encode('utf-16-le')), *marks)
+    return _write((_CF_UNICODETEXT, wide(data)), *marks)
 
 
-def set_files(paths: list, mime: str) -> int:
+def pictures(item: Item) -> list:
     """
-    Put saved files on the clipboard.  Always CF_HDROP with every path (pastes as files in
-    Explorer and in apps that accept dropped files).  For a single image also "PNG" and CF_DIB so
-    image-aware apps paste the picture itself; a group has no one picture to paste, and an app that
-    takes only one file takes the first from CF_HDROP.  `mime` is the first file's.  Returns the
-    write's sequence number, or 0 (see _write).
+    What the clipboard gets for a received image beside the file itself, each (format, bytes), so that
+    image-aware apps paste the picture: a DIB, and a PNG where png_and_dib has one. Empty for everything
+    that is no single image; a group has no one picture to paste. Takes a second or two for a large photo.
+
+    :raises OSError: when the file cannot be read
     """
-    # DROPFILES { pFiles=20, pt=(0,0), fNC=0, fWide=1 } + UTF-16 paths, each ending in \0, + \0
-    drop = struct.pack('<IiiII', 20, 0, 0, 0, 1) + (''.join(p + '\0' for p in paths) + '\0').encode('utf-16-le')
-    images = []
-    path = paths[0]
-    if len(paths) == 1 and mime.startswith('image/'):
-        with open(path, 'rb') as f:
-            data = f.read()
-        png = data if mime == 'image/png' else None
-        try:
-            png, dib = png_and_dib(data, mime == 'image/png')
-            images.append((CF_DIB, dib))
-        except OSError as e:
-            log.info('image conversion skipped: %s', e)
-        if png:
-            images.append((_CF_PNG, png))
-    return _write((CF_HDROP, drop), *images)
+    if item.kind != 'file' or not item.mime.startswith('image/'):
+        return []
+    with open(item.path, 'rb') as f:
+        data = f.read()
+    is_png = item.mime == 'image/png'
+    try:
+        png, dib = png_and_dib(data, is_png)
+    except (OSError, MemoryError) as e:
+        log.info('image conversion skipped: %s', e or 'out of memory')
+        png, dib = data if is_png else None, None
+    return [(fmt, rendition) for fmt, rendition in ((CF_DIB, dib), (_CF_PNG, png)) if rendition]
+
+
+def set_files(paths: list, renditions=()) -> int:
+    """
+    Put saved files on the clipboard: CF_HDROP with every path, which pastes as files in Explorer and in
+    apps that accept dropped files, and the `renditions` that `pictures` has made of a single image. An app
+    that takes only one file takes the first.  Returns the write's sequence number, or 0 (see _write).
+    """
+    # DROPFILES { pFiles=20, pt=(0,0), fNC=0, fWide=1 } + the paths, each terminated, + one more terminator
+    drop = struct.pack('<IiiII', 20, 0, 0, 0, 1) + b''.join(map(wide, paths)) + wide('')
+    return _write((CF_HDROP, drop), *renditions)

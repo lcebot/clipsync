@@ -291,13 +291,13 @@ def main():
     log.info('ClipSync %s, device %s (protocol %d)', node_name(), device(), PROTOCOL_VERSION)
 
     # A key with no recorded start date is 55 years old by arithmetic and zero seconds old by
-    # intent, and schedule_from_raw resolves that to "now" in memory only, so every restart would
-    # reset the clock and a rotation window that needs 12 hours would never be reached. Write it
-    # down once.
+    # intent, and schedule_from_raw takes the time the file was last written, in memory only, so every
+    # change of a setting would reset the clock and a rotation window that needs 12 hours might never be
+    # reached. Write it down once.
     # Here and not in clipsync.config.settings, which must stay free of side effects.
     if cfg.keys.psk and int(read_config().get('psk_since', 0) or 0) == 0 \
-            and state.keys.persist(cfg.keys):      # cfg.keys.since is already now
-        log.info('key age was unknown; recorded as starting now')
+            and state.keys.persist(cfg.keys):      # cfg.keys.since is resolved already
+        log.info('key age was unknown; recorded as starting when the settings were last written')
     _startup_report(cfg, state)
 
     # The rotation thread runs unconditionally; the check inside is what skips when rotate is off.

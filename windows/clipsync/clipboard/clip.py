@@ -7,6 +7,7 @@ import os
 
 from clipsync.config.checks import Amount
 from clipsync.files.offer import guess_mime, sha256_file
+from clipsync.system import whole_characters
 
 
 def _group_id(shas) -> str:
@@ -17,12 +18,6 @@ def _group_id(shas) -> str:
     it reads its own clipboard back. Android's FileGroup.idOf computes exactly the same.
     """
     return hashlib.sha256('\n'.join(shas).encode('ascii')).hexdigest()
-
-
-def whole_characters(text: str) -> str:
-    """`text` with half a surrogate pair replaced. A program that cuts by UTF-16 unit leaves one behind, a
-    file name may hold one as well, and UTF-8 has no bytes for it, so nothing around it could travel."""
-    return text.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace')
 
 
 class Item:
