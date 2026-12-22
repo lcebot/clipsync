@@ -16,11 +16,8 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -57,10 +54,9 @@ import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
 import io.github.lcebot.clipsync.ui.common.LINE_PADDING
 import io.github.lcebot.clipsync.ui.common.LIST_TEXT_INSET
 import io.github.lcebot.clipsync.ui.common.ModalSheet
-import io.github.lcebot.clipsync.ui.common.PAGE_BOTTOM
-import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
 import io.github.lcebot.clipsync.ui.common.Reveal
 import io.github.lcebot.clipsync.ui.common.SECTION_GAP
+import io.github.lcebot.clipsync.ui.common.SheetPage
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.rememberSheetCloser
 import io.github.lcebot.clipsync.ui.common.segmentColors
@@ -112,35 +108,22 @@ internal fun ShareSheet(onAnswer: (Choice) -> Unit, onCancel: () -> Unit, onBack
             }
             Act.SKIP_OVER -> onAnswer(Choice.SKIP_OVER)
             Act.ANYWAY, Act.ALL -> onAnswer(Choice.ALL)
-            Act.BACKGROUND -> onBackground()
+            Act.BACKGROUND -> {
+                // In effect at the press too, so that nothing is asked while the sheet slides away.
+                onBackground()
+                closer.close()
+            }
             Act.CLOSE -> closer.close()
         }
     }
 
     ModalSheet(closer) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(start = PAGE_SIDE, end = PAGE_SIDE, bottom = PAGE_BOTTOM),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, bottom = SECTION_GAP)
-                    .heightIn(min = LOADING_SIZE),
-            ) {
-                CrossfadeLabel(
-                    targetState = title(ui),
-                    alignment = Alignment.CenterStart,
-                    label = "share-title",
-                    modifier = Modifier.weight(1f),
-                ) { text ->
-                    Text(text, style = MaterialTheme.typography.titleLarge)
-                }
-                // Beside the title for as long as something is moving, and gone once it has arrived. The
-                // row keeps its height, and the title takes over the width as the indicator gives it up.
+        SheetPage(
+            title = title(ui),
+            body = body(ui),
+            titleHeight = LOADING_SIZE,
+            trailing = {
+                // Beside the title for as long as something is moving, and gone once it has arrived.
                 val motion = MaterialTheme.motionScheme
                 AnimatedVisibility(
                     visible = ui is Ui.Reading || ui is Ui.Copying,
@@ -151,22 +134,8 @@ internal fun ShareSheet(onAnswer: (Choice) -> Unit, onCancel: () -> Unit, onBack
                 ) {
                     LoadingIndicator(Modifier.padding(start = CONTROL_GAP).size(LOADING_SIZE))
                 }
-            }
-
-            CrossfadeLabel(
-                targetState = body(ui),
-                alignment = Alignment.TopStart,
-                label = "share-body",
-                modifier = Modifier.fillMaxWidth().padding(horizontal = LIST_TEXT_INSET),
-            ) { text ->
-                Text(
-                    text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
+            },
+        ) {
             Reveal(value = ui as? Ui.Copying) { copying ->
                 // A copy that arrived has no last step of its own, so the bar fills as it leaves.
                 Progress(if (ui is Ui.Copied) copying.copy(done = copying.total) else copying)

@@ -83,8 +83,6 @@ fun LogPage(
 
     LaunchedEffect(state, listState, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            // Arriving at the page means arriving at the newest line.
-            var follow = true
             val wake = Channel<Unit>(Channel.CONFLATED)
             val listener = Logger.Listener { val _ = wake.trySend(Unit) }
             Logger.addListener(listener)
@@ -99,16 +97,16 @@ fun LogPage(
                     // Every line reaches the buffer through the files, this process's own included.
                     withContext(Dispatchers.IO) { Logger.refresh() }
                     // Sampled before the append: a reader at the bottom keeps following, a reader
-                    // who scrolled up to read something is left where they are.
-                    // An empty log is at its end by definition: a cleared log must follow the
-                    // first line that arrives.
+                    // who scrolled up to read something is left where they are, also when they went to
+                    // another page or app in between.
+                    // An empty log is at its end by definition: a page opened for the first time
+                    // starts at the newest line, and a cleared log follows the first that arrives.
                     val atEnd = state.lines.isEmpty() || !listState.canScrollForward
-                    if (state.pull() && (follow || atEnd) && state.lines.isNotEmpty()) {
+                    if (state.pull() && atEnd && state.lines.isNotEmpty()) {
                         // To the end of the last entry, which with a stack trace can be taller than the
                         // page: at its top the list could still scroll on, and would stop following.
                         listState.scrollToItem(state.lines.lastIndex, PAST_THE_END)
                     }
-                    follow = false
                 }
             } finally {
                 Logger.removeListener(listener)

@@ -35,6 +35,9 @@ import kotlinx.coroutines.launch
 class ShareActivity : ComponentActivity() {
     private var mine = 0L
 
+    /** The sheet is sliding away into the background, and [leave] follows once it has. */
+    private var sliding = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         drawEdgeToEdge()
@@ -57,10 +60,11 @@ class ShareActivity : ComponentActivity() {
         }
 
         // Watched from creation to destruction, not only while in front: a copy finishing in the
-        // background ends this activity as much as one finishing in view.
+        // background ends this activity as much as one finishing in view. One that finishes as the sheet
+        // slides away is left to [leave], so that the slide is not cut short.
         lifecycleScope.launch {
             ShareJob.state.collect { ui ->
-                if (ShareJob.id != mine || (ShareJob.background && ui.done())) finish()
+                if (ShareJob.id != mine || (ShareJob.background && ui.done() && !sliding)) finish()
             }
         }
 
@@ -69,7 +73,10 @@ class ShareActivity : ComponentActivity() {
                 ShareSheet(
                     onAnswer = ShareJob::answer,
                     onCancel = ShareJob::cancel,
-                    onBackground = ::leave,
+                    onBackground = {
+                        sliding = true
+                        ShareJob.toBackground()
+                    },
                     onClosed = {
                         // A copy under way carries on behind; closing anything before it is a no.
                         val ui = ShareJob.state.value
@@ -94,6 +101,7 @@ class ShareActivity : ComponentActivity() {
      * share can start while this sheet slides away, and that one is not this activity's to touch.
      */
     private fun leave() {
+        sliding = false
         if (ShareJob.id != mine || ShareJob.state.value.done()) {
             finish()
             return

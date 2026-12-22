@@ -12,9 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.OutputTransformation
@@ -25,7 +23,6 @@ import androidx.compose.foundation.text.input.insert
 import androidx.compose.foundation.text.input.maxLengthTrim
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.then
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,6 +46,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,10 +77,9 @@ import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
 import io.github.lcebot.clipsync.ui.common.LINE_PADDING
 import io.github.lcebot.clipsync.ui.common.LIST_TEXT_INSET
 import io.github.lcebot.clipsync.ui.common.ModalSheet
-import io.github.lcebot.clipsync.ui.common.PAGE_BOTTOM
-import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
 import io.github.lcebot.clipsync.ui.common.Reveal
 import io.github.lcebot.clipsync.ui.common.SECTION_GAP
+import io.github.lcebot.clipsync.ui.common.SheetPage
 import io.github.lcebot.clipsync.ui.common.TonedAlertDialog
 import io.github.lcebot.clipsync.ui.common.animateSize
 import io.github.lcebot.clipsync.ui.common.lastNonNull
@@ -236,28 +233,15 @@ private fun PairContent(
     }
     val action = action(ui)
 
-    Column(
-        modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(start = PAGE_SIDE, end = PAGE_SIDE, bottom = PAGE_BOTTOM),
-    ) {
+    SheetPage(
+        title = stringResource(if (ui.offering) R.string.pair_offer_title else R.string.pair_join_title),
+        body = body(ui),
+        titleHeight = ButtonDefaults.MinHeight,
+        bodyLines = 2,
+        modifier = modifier,
         // Ending the session is about the whole sheet, so its button sits beside the sheet's title,
-        // inside the same insets, while the actions that move the conversation on follow the content
-        // they act on. The row keeps a button's height with or without one, so the title does not
-        // shift when the button comes or goes.
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, bottom = SECTION_GAP)
-                .heightIn(min = ButtonDefaults.MinHeight),
-        ) {
-            Text(
-                text = stringResource(if (ui.offering) R.string.pair_offer_title else R.string.pair_join_title),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.weight(1f),
-            )
+        // while the actions that move the conversation on follow the content they act on.
+        trailing = {
             // One button changing its label and weight, Cancel becoming Done once a device has the
             // key, rather than one button leaving and another arriving in its place.
             CrossfadeLabel(
@@ -268,26 +252,8 @@ private fun PairContent(
             ) { a ->
                 if (a != null) ActionButton(a, act)
             }
-        }
-        // Two lines reserved: this line carries several strings over the sheet's life, of different
-        // lengths, and without the reservation the sheet would grow and shrink by a line each time
-        // one replaces another. A reservation, not a cap: anything longer still wraps.
-        CrossfadeLabel(
-            targetState = body(ui),
-            alignment = Alignment.TopStart,
-            label = "pair-body",
-            modifier = Modifier.fillMaxWidth().padding(horizontal = LIST_TEXT_INSET),
-        ) { text ->
-            // SectionNote's look, with the two lines reserved.
-            Text(
-                text = text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                minLines = 2,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-
+        },
+    ) {
         // Kept once the window has closed, for the code and the countdown to show on their way out:
         // the code would otherwise turn back into the placeholder.
         val offered = lastNonNull(ui as? PairUi.Offering)
@@ -380,6 +346,10 @@ private fun PairContent(
                 keyboardAway.putAway { codeShown = false }
             }
         }
+        // Not read-only while the code is checked, which would put the keyboard away: it stays where it is,
+        // and after a wrong code the next digit can be typed at once. Edits are turned away instead.
+        val locked by rememberUpdatedState(checking != null)
+        val codeInput = remember { InputTransformation { if (locked) revertAllChanges() }.then(CodeInput) }
         Reveal(visible = codeShown) {
             val focus = remember { FocusRequester() }
             val keyboard = LocalSoftwareKeyboardController.current
@@ -394,7 +364,6 @@ private fun PairContent(
                 shape = TextFieldDefaults.roundedShape,
                 colors = TextFieldDefaults.tonalColors(),
                 label = { Text(stringResource(R.string.pair_code_hint)) },
-                readOnly = checking != null,
                 isError = entering?.error != null,
                 // Always present, so the line is reserved once: a wrong code then adds a message
                 // instead of a message and a row of height, while the user is watching for a verdict.
@@ -412,7 +381,7 @@ private fun PairContent(
                         Text(message, color = MaterialTheme.colorScheme.error)
                     }
                 },
-                inputTransformation = CodeInput,
+                inputTransformation = codeInput,
                 outputTransformation = CodeGrouping,
                 // A digits keyboard: the code is not a secret from the person holding the phone.
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),

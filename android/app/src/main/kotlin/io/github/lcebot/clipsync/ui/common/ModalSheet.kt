@@ -5,18 +5,26 @@ package io.github.lcebot.clipsync.ui.common
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -25,9 +33,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.CoroutineScope
@@ -133,5 +143,68 @@ internal fun ModalSheet(closer: SheetCloser, content: @Composable ColumnScope.()
             modifier = Modifier.fillMaxWidth().graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen),
             content = content,
         )
+    }
+}
+
+/**
+ * The page of a sheet that stays open while what it says changes: a title with what concerns the whole
+ * sheet beside it, a line under it, and the content those two are about.
+ *
+ * Every part changes in place. The title and the line cross-fade, and the title takes over the width of
+ * a [trailing] that leaves.
+ *
+ * @param titleHeight the height of the tallest [trailing], kept with or without one, so that the title
+ *   does not shift when it comes or goes
+ * @param bodyLines the lines reserved for [body], for a sheet whose texts differ in length and would
+ *   otherwise make it grow and shrink. A reservation, not a cap: anything longer still wraps.
+ */
+@Composable
+internal fun SheetPage(
+    title: String,
+    body: String,
+    titleHeight: Dp,
+    trailing: @Composable RowScope.() -> Unit,
+    modifier: Modifier = Modifier,
+    bodyLines: Int = 1,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(start = PAGE_SIDE, end = PAGE_SIDE, bottom = PAGE_BOTTOM),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, bottom = SECTION_GAP)
+                .heightIn(min = titleHeight),
+        ) {
+            CrossfadeLabel(
+                targetState = title,
+                alignment = Alignment.CenterStart,
+                label = "sheet-title",
+                modifier = Modifier.weight(1f),
+            ) { text ->
+                Text(text, style = MaterialTheme.typography.titleLarge)
+            }
+            trailing()
+        }
+        CrossfadeLabel(
+            targetState = body,
+            alignment = Alignment.TopStart,
+            label = "sheet-body",
+            modifier = Modifier.fillMaxWidth().padding(horizontal = LIST_TEXT_INSET),
+        ) { text ->
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                minLines = bodyLines,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        content()
     }
 }
