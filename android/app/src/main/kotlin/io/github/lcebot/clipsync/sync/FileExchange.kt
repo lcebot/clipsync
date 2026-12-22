@@ -105,6 +105,8 @@ internal class FileExchange internal constructor(
         override fun skipOverLimit(l: Link, o: Offer) = this@FileExchange.skipOverLimit(l, o)
 
         override fun sourceAborted(sha: String) = fetches.sourceAborted(sha)
+
+        override fun fetchedOver(sha: String): Link? = fetches.fetchedOver(sha)
     })
 
     /** The files this device fetches for its peers. */
@@ -284,7 +286,7 @@ internal class FileExchange internal constructor(
         if (original != null) {
             // The relay we asked: WANT it from there. Its size was checked against our link to it
             // when it was chosen.
-            if (!relayWaits.answered(l, sha, fetches.downloading(sha))) {
+            if (!relayWaits.answered(l, sha, fetches.offeredAgain(sha))) {
                 Logger.i("offer: " + o.name + " from relay " + Node.shortId(l.peerDevice()) + ", already on its way")
                 return
             }

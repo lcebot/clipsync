@@ -36,8 +36,8 @@ object Wire {
     // Key rotation: the PSK is replaced on a schedule, and both ends accept the outgoing key for a
     // while so the changeover is invisible. Keys holds the arithmetic.
     /**
-     * Sent after HELLO on a control connection, carrying this device's key schedule: `{psk,
-     * since, next}`. Both ends send one if rotation is enabled; the receiver reconciles with
+     * Sent after HELLO on a control connection, carrying this device's key and its successor: `{psk,
+     * next}`. Both ends send one, whether or not rotation is on; the receiver reconciles with
      * `Keys.betterNext` and persists the result.
      */
     const val T_KEYS = 5

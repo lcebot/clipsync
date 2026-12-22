@@ -94,7 +94,7 @@ _TEXT = {
     'pair_join_title': ('Pair with a device', '与已有设备配对'),
     'pair_other_version': ('Incompatible with the ClipSync version on the other device', '不兼容另一设备上的 ClipSync 版本'),
     'pair_searching': ('Looking for pairing services', '正在查找配对服务'),
-    'pair_none_found': ('No pairing service found. Check that pairing has started on the other device, and that both devices are on the same Wi-Fi.', '未发现配对服务。请检查另一设备是否成功发起了配对，并确保两个设备连接到同一 Wi-Fi。'),
+    'pair_none_found': ('No pairing service found. Start pairing on the other device, with both on the same Wi-Fi.', '未发现配对服务。请检查另一设备是否成功发起了配对，并确保两个设备连接到同一 Wi-Fi。'),
     'pair_search_again': ('Look again', '重新查找'),
     'pair_pick': ('Choose the target device', '选择目标设备'),
     'pair_enter_code': ('Enter the code shown on {0}', '输入 {0} 上显示的配对码'),

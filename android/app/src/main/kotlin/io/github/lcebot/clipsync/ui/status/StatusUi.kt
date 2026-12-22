@@ -17,7 +17,7 @@ import io.github.lcebot.clipsync.service.Status
 data class StatusUi(
     val link: Link,
     val chip: Chip,
-    /** The service process exists and has not reported itself stopped. Drives the Start or Stop pair. */
+    /** The service process exists and has not reported itself stopped. Where the service's switch stands. */
     val running: Boolean,
     val battery: Battery,
     /** The system blocks this app's LAN traffic until local network access is granted. */

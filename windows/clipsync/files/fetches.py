@@ -122,6 +122,17 @@ class Fetches:
             f = self.table.get(sha)
             return f if f is not None and f.over is None else None
 
+    def offered_again(self, sha: str) -> bool:
+        """The source of this file offers it once more. Whether it is arriving, and then the offer counts for
+        what comes after: a pull that ends short of chunks goes again, because the source has just said that
+        it has the file, whatever its connections said of it before or say while the offer is on its way."""
+        with self.lock:
+            f = self.table.get(sha)
+            if f is None or f.over is not None or not f.streams:
+                return False
+            f.tries = 0
+            return True
+
     def live(self) -> list:
         """Every live fetch, including one that has been asked for and has not started."""
         with self.lock:
@@ -484,6 +495,12 @@ class Fetches:
                 elif typ == T_ABORT:
                     reason = json.loads(payload.decode('utf-8')).get('reason', '')
                     log.info('%s aborted the transfer: %s', control.name, reason)
+                    with self.lock:
+                        # An answer and not a fault: asked again, the peer would only give it again, a relay
+                        # after another wait for the chunk. No tries yet means that it has offered the file
+                        # anew, see offered_again.
+                        if f.tries:
+                            f.tries = _WANT_RETRIES + 1
                     return
                 elif typ == T_PING:
                     ch.send(T_PONG)

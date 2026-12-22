@@ -247,7 +247,7 @@
          (ui/pair/PairSheet.kt says why), so anything that fits in two leaves the sheet exactly where it was, and this is a
          dead end with a button under it, which is the last moment to be moving the surface the user
          is reading. Both checks survive because both are things the user can act on. -->
-    <string name="pair_none_found">No pairing service found. Check that pairing has started on the other device, and that both devices are on the same Wi-Fi.</string>
+    <string name="pair_none_found">No pairing service found. Start pairing on the other device, with both on the same Wi-Fi.</string>
     <string name="pair_search_again">Look again</string>
     <string name="pair_pick">Choose the target device</string>
     <string name="pair_enter_code">Enter the code shown on %1$s</string>

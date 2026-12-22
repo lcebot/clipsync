@@ -269,8 +269,7 @@ class FileExchange:
             if again is None:
                 log.info('offer from relay %s: %s, no longer waited for', short_id(origin.device), name)
                 return
-            f = self.fetches.fetching(sha)
-            if again and f is not None and f.streams:
+            if again and self.fetches.offered_again(sha):
                 log.info('offer from relay %s: %s, already on its way', short_id(origin.device), name)
                 return
             # Offered again with nothing arriving: a relay that drives the link puts off a WANT

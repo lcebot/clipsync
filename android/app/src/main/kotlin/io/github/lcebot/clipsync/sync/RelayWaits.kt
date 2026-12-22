@@ -63,6 +63,9 @@ internal class RelayWaits internal constructor(
 
         /** The file's source called it off, so this device's own fetch of it ends too. */
         fun sourceAborted(sha: String)
+
+        /** The link this device fetches the file over, while it does. */
+        fun fetchedOver(sha: String): Link?
     }
 
     /** What to do with an offered file, as [route] decides it. */
@@ -338,6 +341,7 @@ internal class RelayWaits internal constructor(
         }
         timer.schedule(ms + 500) {
             val timedOut = synchronized(rw) {
+                noteFetch(rw, cid)
                 waits[rw.sha256] === rw && rw.over == null && rw.askTime > 0 &&
                     Clock.sinceBoot() - rw.askTime >= rw.timeout && pass(rw, cid)
             }
@@ -347,6 +351,17 @@ internal class RelayWaits internal constructor(
             tellToStop(cid, rw.sha256, "it did not start in time")
             askRelay(rw)
         }
+    }
+
+    /**
+     * The file may be on its way from the relay [cid] although its clock runs: a fetch that failed says so in
+     * [legStopped], and the relay may have offered the file once more, and a new fetch begun, just before that.
+     * Asked as the clock runs out rather than there, where the new one may not be known yet. Under the wait's
+     * lock.
+     */
+    private fun noteFetch(rw: RelayWait, cid: String) {
+        if (rw.over != null || waits[rw.sha256] !== rw || cid != currentRelayFor(rw)) return
+        rw.over = host.fetchedOver(rw.sha256)?.takeIf { it.peerDevice() == cid }
     }
 
     /**

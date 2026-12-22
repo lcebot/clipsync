@@ -216,6 +216,7 @@ class RelayWaits:
 
         def _timeout():
             with self.lock:
+                self._note_fetch_locked(rw, cid)
                 # One step with the check, or an OFFER in between would be fetched from a relay passed over.
                 late = (self.waits.get(rw.sha) is rw and not rw.fetching and rw.ask_time > 0
                         and time.monotonic() - rw.ask_time >= rw.timeout and self._advance_locked(rw, cid))
@@ -230,6 +231,15 @@ class RelayWaits:
         t = threading.Timer(seconds + 0.5, _timeout)
         t.daemon = True
         t.start()
+
+    def _note_fetch_locked(self, rw: RelayWait, cid: str):
+        """The file may be on its way from the relay `cid` although its clock runs: a fetch that failed says
+        so in leg_stopped, and the relay may have offered the file once more, and a new fetch begun, just
+        before that. Asked as the clock runs out rather than there, where the new one may not have got as
+        far as the table yet. The caller holds the lock."""
+        f = self.files.fetches.fetching(rw.sha)
+        if self.waits.get(rw.sha) is rw and f is not None and f.origin.device == cid == self.current_for(rw):
+            rw.fetching = True
 
     def _put_question(self, rw: RelayWait, cid: str, relay: LinkConnection):
         """Send RELAY_ASK to the current candidate, whose clock runs already. A link that dies before the

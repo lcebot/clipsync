@@ -201,8 +201,6 @@ class FileCache:
                         os.remove(p)
                 elif e.is_file():
                     st = e.stat()
-                    if st.st_size > self.cfg.file_limit(lan=True).size:
-                        continue
                     known = self.index.get(_key(n))
                     if known:
                         # Also when the file looks changed: the digest to come tells whether it is, and so
@@ -213,7 +211,10 @@ class FileCache:
                     # survive our own writes, which always produce a new name
                     if known and known[1:3] == [st.st_size, st.st_mtime_ns]:
                         self.by_sha[known[0]] = (p, st.st_size, st.st_mtime_ns)
-                    else:
+                    elif known or st.st_size <= self.cfg.file_limit(lan=True).size:
+                        # A large file nobody knows is not worth reading, since no peer would offer it. One
+                        # that was received is known whatever its size, because its sender may have lifted
+                        # the limit, and forgetting it would keep prune from ever deleting it.
                         rest.append((p, st.st_size, st.st_mtime_ns))
             except OSError:
                 pass

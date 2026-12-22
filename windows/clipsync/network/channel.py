@@ -79,8 +79,7 @@ T_PING, T_PONG = 3, 4
 BYE_IDLE = 'idle'
 
 # Key rotation.  Sent after HELLO on every control connection, and again whenever the schedule
-# changes, carrying {psk, since, next}: the sender's current key, when it became active (epoch ms,
-# the *sender's* clock), and its successor if one exists yet.
+# changes, carrying {psk, next}: the sender's current key, and its successor if one exists yet.
 #
 # A device with rotation switched off still sends this when it has a non-empty schedule: a key set
 # on one device can rotate even when the other has the checkbox off, and the schedule survives in

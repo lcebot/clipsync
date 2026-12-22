@@ -2,7 +2,6 @@
 
 package io.github.lcebot.clipsync.ui.settings
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Column
@@ -32,7 +31,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -368,13 +366,15 @@ private fun <T : Any> Notice(value: T?, content: @Composable (T) -> Unit) {
 @Composable
 private fun ServiceSwitch(on: Boolean, busy: Boolean, onChange: (Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val spec = MaterialTheme.motionScheme.defaultEffectsSpec<Color>()
-    val container by animateColorAsState(if (on) colors.primaryContainer else colors.surfaceContainerHighest, spec, label = "service-container")
-    val content by animateColorAsState(if (on) colors.onPrimaryContainer else colors.onSurface, spec, label = "service-content")
     SegmentedListItem(
         onClick = { if (!busy) onChange(!on) },
         shapes = ListItemDefaults.shapes(shape = segmentShape(0, 1)),
-        colors = ListItemDefaults.segmentedColors(containerColor = container),
+        // Only where the colours are going: an item that takes clicks moves its own, container and text
+        // on one spring, and would trail a colour that is already moving.
+        colors = ListItemDefaults.segmentedColors(
+            containerColor = if (on) colors.primaryContainer else colors.surfaceContainerHighest,
+            contentColor = if (on) colors.onPrimaryContainer else colors.onSurface,
+        ),
         contentPadding = ROW_PADDING,
         verticalAlignment = Alignment.CenterVertically,
         trailingContent = { Switch(checked = on, onCheckedChange = null) },
@@ -384,6 +384,6 @@ private fun ServiceSwitch(on: Boolean, busy: Boolean, onChange: (Boolean) -> Uni
             if (busy) disabled()
         },
     ) {
-        Text(stringResource(R.string.switch_service), style = MaterialTheme.typography.titleMedium, color = content)
+        Text(stringResource(R.string.switch_service), style = MaterialTheme.typography.titleMedium)
     }
 }

@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.merge
  *   rendering each would start an animation and cancel it with the next.
  * - The poll is the backstop, and it stays however good the watch is, because two things the screen
  *   decides are timeouts: liveness ([Status.Snapshot.alive]), which is how a killed service is
- *   noticed, and the action wait in the view model, which hands the buttons back when a start never
+ *   noticed, and the action wait in the view model, which hands the switch back when a start never
  *   arrives. A timeout has no event, so something has to look. Every 5 s is fine against a 120 s
  *   liveness window and a 12 s wait.
  *

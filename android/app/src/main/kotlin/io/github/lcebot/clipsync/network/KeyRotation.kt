@@ -95,11 +95,11 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
     /**
      * Write down when the key started, if the file does not say.
      *
-     * "I do not know when this key started" is read as NOW (see Keys.Schedule.from), which is the
-     * safe reading but is not a durable one: it is re-decided at every launch, so a key whose
-     * psk_since was never written, whether typed in by hand or edited into the file, is zero days
-     * old at every launch and never reaches the rotation deadline at all. Recording the answer
-     * once turns the guess into a fact, and the check costs one property read.
+     * Until then the time the settings file was last written stands in for it (see
+     * Keys.Schedule.from), and every change of a setting moves that. A key whose psk_since was never
+     * written, whether typed in by hand or edited into the file, would start over with each of them and
+     * might never reach the rotation deadline. Recording the answer once turns the guess into a fact, and
+     * the check costs one property read.
      */
     fun recordKeyAge() {
         synchronized(scheduleLock) {

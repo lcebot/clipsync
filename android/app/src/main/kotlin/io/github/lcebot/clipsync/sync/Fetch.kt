@@ -99,6 +99,12 @@ internal class Fetch(val partial: Partial, offer: Offer, origin: Link, private v
     /** A pull is about to start, so having nothing in [transfers] does not mean there is nothing. */
     var opening = false
 
+    /**
+     * Its source has offered it once more while a pull was moving it, so it has the file, whatever its
+     * connections say meanwhile, and a pull that ends short of chunks goes again.
+     */
+    var offeredAgain = false
+
     /** Every chunk is in and the file is being verified and filed; nothing can call it off now. */
     var finishing = false
 
@@ -132,6 +138,7 @@ internal class Fetch(val partial: Partial, offer: Offer, origin: Link, private v
     fun wantedAgain(offer: Offer, origin: Link) {
         renew(offer)
         this.origin = origin
+        offeredAgain = false
         reasks = 0
         asked++
     }
@@ -224,9 +231,16 @@ internal class Fetches internal constructor(
         }
     }
 
-    /** Is this device pulling `sha` right now? */
-    internal fun downloading(sha: String): Boolean {
-        synchronized(this) { return fetches[sha]?.downloading() == true }
+    /** The link `sha` is fetched over, while a live fetch does. Takes no lock, because its caller holds one. */
+    internal fun fetchedOver(sha: String): Link? = fetches[sha]?.takeIf { it.calledOff == null }?.origin
+
+    /** The source of `sha` offers it once more. Is this device pulling it right now? See [Fetch.offeredAgain]. */
+    internal fun offeredAgain(sha: String): Boolean {
+        synchronized(this) {
+            val f = fetches[sha]?.takeIf { it.downloading() } ?: return false
+            f.offeredAgain = true
+            return true
+        }
     }
 
     /**
@@ -370,19 +384,28 @@ internal class Fetches internal constructor(
 
     /** The last connection of the pull `t` is closed. */
     private fun pulled(f: Fetch, l: Link, t: Transfer, complete: Boolean, attempt: Int) {
-        val again = synchronized(this) {
+        // The number of the next try, or null when there is none.
+        val next: Int? = synchronized(this) {
             f.transfers.remove(t)
-            val retry = !complete && !t.isAborted() && l.isOpen() && attempt < DOWNLOAD_RETRIES &&
-                    f.calledOff == null && f.transfers.isEmpty() && fetches[f.sha] === f
-            if (retry) f.opening = true
-            retry
+            val goes = !complete && l.isOpen() && f.calledOff == null && f.transfers.isEmpty() && fetches[f.sha] === f
+            val n = when {
+                !goes -> null
+                f.offeredAgain -> 0
+                !t.isAborted() && attempt < DOWNLOAD_RETRIES -> attempt + 1
+                else -> null
+            }
+            if (n != null) {
+                f.offeredAgain = false
+                f.opening = true
+            }
+            n
         }
-        if (!again) {
+        if (next == null) {
             wound(f)
             return
         }
-        Logger.i("retrying " + f.partial + " (" + (attempt + 1) + "/" + DOWNLOAD_RETRIES + ")")
-        pull(f, l, attempt + 1)
+        Logger.i("retrying " + f.partial + " (" + next + "/" + DOWNLOAD_RETRIES + ")")
+        pull(f, l, next)
     }
 
     // ---------------------------------------------- inbound data connections: a peer pushes to us
