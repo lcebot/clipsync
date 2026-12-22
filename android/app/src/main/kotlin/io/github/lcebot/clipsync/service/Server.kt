@@ -50,7 +50,7 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
     internal interface Handler {
         /**
          * A control connection whose HELLO has been read and answered for. Runs the whole session;
-         * returning ends it.
+         * returning ends it. Closing the connection is up to this, also when it throws.
          *
          * @param who   what the peer declared. Passed on rather than dropped because the accepting
          *              end needs `clipTs` / `clipSha` for the same reason the dialling
@@ -171,6 +171,9 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
         val remote: java.net.SocketAddress? = s.remoteSocketAddress
         val from = remote.toString()
         var c: SecureChannel? = null
+        // The link closes its connection itself, once its goodbye is out. Closed here as well, that would
+        // be cut off, and the peer would take a link ended on purpose for one that failed.
+        var handedOver = false
         try {
             val era = handler.era()        // before the configuration and the network are read
             val cm = ctx.getSystemService(ConnectivityManager::class.java)
@@ -188,6 +191,7 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
                 // Pairing has its own ephemeral listener (PairProvider); it never belongs on this port.
                 throw IOException("role '" + hello.role + "' is not served on this port")
             } else {
+                handedOver = true
                 handler.onControl(c, who, era)
             }
         } catch (e: Introduction.SelfConnection) {
@@ -217,8 +221,8 @@ internal class Server private constructor(ctx: Context, h: Handler, port: Int) :
         } catch (e: Exception) {
             Logger.i("inbound $from: $e")
         } finally {
-            if (c != null) c.close()
-            else shut(s)
+            if (c == null) shut(s)
+            else if (!handedOver) c.close()
         }
     }
 

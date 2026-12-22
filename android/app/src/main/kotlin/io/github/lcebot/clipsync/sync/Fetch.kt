@@ -279,8 +279,10 @@ internal class Fetches internal constructor(
             timer.verify {
                 val here = finish(f)
                 synchronized(this) { f.opening = false }
-                if (here == true) c.sendJson(Wire.T_HAVE, Frames.shaMsg(sha))
-                else if (here == false) c.sendJson(Wire.T_SKIP, Frames.shaMsg(sha).put("reason", "cannot store it"))
+                // Over the link it is wanted from by now, because the peer may have connected again meanwhile.
+                val asked = f.origin.connection()
+                if (here == true) asked.sendJson(Wire.T_HAVE, Frames.shaMsg(sha))
+                else if (here == false) asked.sendJson(Wire.T_SKIP, Frames.shaMsg(sha).put("reason", "cannot store it"))
             }
             return
         }

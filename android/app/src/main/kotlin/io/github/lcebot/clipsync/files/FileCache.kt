@@ -46,7 +46,7 @@ class FileCache(ctx: Context) {
     private val file: File = File(this.ctx.filesDir, FILE)
     private val entries: MutableMap<String, Entry> = LinkedHashMap()
 
-    /** Files that turned out to be gone or changed, as (digest, URI), see [outdated]. */
+    /** Files that turned out to be gone or changed, or were pruned, as (digest, URI), see [outdated]. */
     private val dropped = HashSet<Pair<String, String>>()
     private var lastStore = 0L
 
@@ -284,6 +284,7 @@ class FileCache(ctx: Context) {
             val tooBig = keepMaxBytes > 0 && total > keepMaxBytes
             if (!(tooOld || tooBig)) continue
             entries.remove(sha)
+            dropped.add(Pair(sha, e.uri))
             total -= e.size
             out.add(e)
         }

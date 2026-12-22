@@ -105,8 +105,9 @@ internal class FileExchange internal constructor(
 
         override fun cached(sha: String): Boolean = cache.intact(sha) != null
 
-        override fun whenKnown(l: Link, sha: String, then: () -> Unit) =
-            this@FileExchange.whenKnown(l.connection(), listOf(sha), then)
+        override fun whenKnown(l: Link, sha: String, then: () -> Unit) {
+            this@FileExchange.whenKnown(l.connection(), { setOf(sha) }, then = then)
+        }
 
         override fun arriving(sha: String): Partial? = fetches.arriving(sha)
 
@@ -207,19 +208,25 @@ internal class FileExchange internal constructor(
     // ------------------------------------------------------------------ receiving a file
 
     /**
-     * Run `then`, which a frame from `c` asks for and which depends on whether `shas` are here: at once, or
-     * on the thread for that when a file has to be read to tell, because the user may have edited it. What
-     * is asked of the cache then finds the answer noted there.
+     * Run `then`, which a frame from `c` asks for and which depends on whether the files `about` names are
+     * here: at once, or on the thread for that when one has to be read to tell, because the user may have
+     * edited it. What is asked of the cache then finds the answer noted there.
+     *
+     * @param about asked again on that thread, because what ran there before may have settled most of it
+     * @param read  whether it is known already that a file has to be read
+     * @return whether it was left to that thread
      */
-    private fun whenKnown(c: LinkConnection, shas: Collection<String>, then: () -> Unit) {
-        if (shas.all { cache.settled(it) }) {
+    private fun whenKnown(c: LinkConnection, about: () -> Collection<String>, read: Boolean = false,
+                          then: () -> Unit): Boolean {
+        if (!read && about().all { cache.settled(it) }) {
             then()
-            return
+            return false
         }
         timer.verify {
-            for (sha in shas) cache.intact(sha)
+            for (sha in about()) cache.intact(sha)
             if (!c.isClosed()) then()
         }
+        return true
     }
 
     /** Whether the files of the current clip were all still here when it was offered again, by that announcement. */
@@ -227,6 +234,13 @@ internal class FileExchange internal constructor(
 
     /** The last one, because each file of a group has an OFFER of its own, and one look answers them all. */
     @Volatile private var agreement: Agreement? = null
+
+    /**
+     * The announcement of the current group, as (group, seq, author), whose [agreement] is being worked out
+     * on the thread that reads files. The OFFERs of a group come in one burst, and each would ask the
+     * provider about every file of it again.
+     */
+    @Volatile private var agreeing: Triple<String, Long, String>? = null
 
     private fun agreementOn(id: String, o: Offer): Agreement? =
         agreement?.takeIf { it.clip == id && it.seq == o.seq && it.from == o.from }
@@ -238,7 +252,7 @@ internal class FileExchange internal constructor(
     private fun agrees(id: String, o: Offer): Boolean {
         val held = clip.current()?.takeIf { it.sha == id } ?: return false
         val known = agreementOn(id, o)
-            ?: Agreement(id, o.seq, o.from, held.content.files.all { refFor(it.sha256) != null }).also { agreement = it }
+            ?: Agreement(id, o.seq, o.from, held.content.files.all { asItWas(it) }).also { agreement = it }
         return known.here && clip.agrees(id, o.ts, o.from)
     }
 
@@ -249,9 +263,15 @@ internal class FileExchange internal constructor(
     internal fun onOffer(l: Link, msg: JSONObject) {
         val sent = Offer.parse(msg, l)
         val group = sent.place?.group
-        val about = if (group != null && clip.current()?.sha == group && agreementOn(group, sent) == null)
-            clip.currentShas() + sent.sha else setOf(sent.sha)
-        whenKnown(l.connection(), about) { judge(l, sent) }
+        if (group == null) {
+            whenKnown(l.connection(), { setOf(sent.sha) }) { judge(l, sent) }
+            return
+        }
+        val open = { clip.current()?.sha == group && agreementOn(group, sent) == null }
+        val announcement = Triple(group, sent.seq, sent.from)
+        val about = { if (open()) clip.currentShas() + sent.sha else setOf(sent.sha) }
+        val left = whenKnown(l.connection(), about, read = open() && agreeing == announcement) { judge(l, sent) }
+        if (left && open()) agreeing = announcement
     }
 
     /** [onOffer], once it is known which files are here. */
@@ -535,7 +555,7 @@ internal class FileExchange internal constructor(
     /** The peer wants (part of) a file we offered, or one we still have: push the requested chunks. */
     internal fun onWant(c: LinkConnection, msg: JSONObject) {
         val sha = msg.optString("sha256")
-        whenKnown(c, listOf(sha)) { serveWant(c, sha, msg) }
+        whenKnown(c, { setOf(sha) }) { serveWant(c, sha, msg) }
     }
 
     /** [onWant], once it is known whether the file is here. */
@@ -604,8 +624,11 @@ internal class FileExchange internal constructor(
     private fun ownFile(sha: String): FileRef? {
         val f = synchronized(offered) { offered[sha] ?: sent[sha] }
             ?: clip.heldFiles().firstOrNull { it.sha256 == sha }
-        return f?.takeIf { !SharedFiles.isGone(ctx, it.uri) && !cache.outdated(it) }
+        return f?.takeIf { asItWas(it) }
     }
+
+    /** Is this very file still what it was, whatever other copy of its content the cache may have? */
+    private fun asItWas(f: FileRef): Boolean = !SharedFiles.isGone(ctx, f.uri) && !cache.outdated(f)
 
     /**
      * A file we can serve, wherever it is: one of our own, or in the cache.
@@ -715,13 +738,14 @@ internal class FileExchange internal constructor(
         /**
          * A file asked for that others have to get ready first. A relay may have to fetch all of it before
          * it passes on any, and a peer sends what it was asked for one file after another, so silence is
-         * normal here for longer than it is in a transfer under way.
+         * normal here for longer than it is in a transfer under way. So it is while this device reads a
+         * file through, to tell whether it is what a peer offers.
          */
         PREPARING,
     }
 
     internal fun outstanding(): Outstanding = when {
-        relayWaits.waiting() || fetches.awaited() -> Outstanding.PREPARING
+        relayWaits.waiting() || fetches.awaited() || timer.verifying() -> Outstanding.PREPARING
         fetches.busy() || pushes.busy() || relayServing.busy() || serving.busy() ||
                 synchronized(offered) { offered.isNotEmpty() } -> Outstanding.TRANSFER
         else -> Outstanding.NOTHING

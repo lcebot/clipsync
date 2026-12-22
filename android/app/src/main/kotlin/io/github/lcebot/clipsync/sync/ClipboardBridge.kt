@@ -289,10 +289,11 @@ internal class ClipboardBridge internal constructor(
             if (isShare) CopyProgress.deliver(content.sha, content.files, recipients(content))
             synchronized(lock) {
                 lastClipStamp = stamp
-                // The same content delivered again, under another stamp or set back by another app. A
+                // The same content delivered again, under another stamp or set back by another app. From
+                // files of its own it does count, because those of the current clip may be gone by now. A
                 // share is asked for in so many words, so it goes out even then: a peer that still
                 // holds it answers HAVE.
-                if (!isShare && content.sha == current?.sha && !marksCurrentLocked(content)) return
+                if (!isShare && content.sha == current?.sha && !addsToCurrentLocked(content)) return
                 val now = System.currentTimeMillis()
                 val c = Clip(content, now, Node.session())
                 current = c
@@ -490,9 +491,9 @@ internal class ClipboardBridge internal constructor(
 
     /**
      * Has `content`, when it is the current clip's, something that the clipboard lacks? It then counts as
-     * a new clip. A text may be marked sensitive now, which the other devices have to hear of as well. And
-     * files that had to be fetched are here under other URIs, because those the clipboard names have been
-     * changed or deleted since.
+     * a new clip. A text may be marked sensitive while the one held is not, which the other devices have to
+     * hear of as well. And files that had to be fetched are here under other URIs, because those the
+     * clipboard names have been changed or deleted since.
      */
     private fun addsToCurrentLocked(content: Content): Boolean {
         val held = current?.content ?: return false

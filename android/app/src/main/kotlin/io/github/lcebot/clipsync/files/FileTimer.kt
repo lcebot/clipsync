@@ -7,6 +7,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Where the work of file transfers runs that no connection's own thread may be held up by, delayed work
@@ -42,6 +43,12 @@ internal class FileTimer {
         }
     }
 
+    /** What [verify] was given and has not finished. */
+    private val unverified = AtomicInteger()
+
+    /** Is a file being read, or waiting to be, with something that depends on it? */
+    internal fun verifying(): Boolean = unverified.get() > 0
+
     private val verifier: ExecutorService = Executors.newSingleThreadExecutor { r ->
         val t = Thread(r, "clipsync-verify")
         t.isDaemon = true
@@ -54,16 +61,19 @@ internal class FileTimer {
      * that tells a second link to the same peer that this one is alive.
      */
     internal fun verify(work: () -> Unit) {
+        unverified.incrementAndGet()
         try {
             verifier.execute {
                 try {
                     work()
                 } catch (e: Exception) {
                     Logger.i("after checking a file: $e")       // mostly a link that closed meanwhile
+                } finally {
+                    unverified.decrementAndGet()
                 }
             }
         } catch (ignored: RejectedExecutionException) {
-            // shutdown() ran, so there is no one left to do it for
+            unverified.decrementAndGet()        // shutdown() ran, so there is no one left to do it for
         }
     }
 
