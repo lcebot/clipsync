@@ -139,6 +139,12 @@ class FileExchange:
             return
         self.abort(sha, f'{ch.name}: {reason}', how=ABORTED)
 
+    def _asked(self, rw: RelayWait) -> list:
+        """The relay asked for the file of a wait that is about to end, for it to be told: it would offer
+        the file here all the same."""
+        relay = self.links.by_peer.get(self.relay_waits.current_for(rw))
+        return [relay] if relay else []
+
     def supersede(self, previous: Clip | None, item: Item, targets: list):
         """`item` was copied here, so whatever is still in flight for an older clip stops, in either
         direction. `previous` is the clip it replaced, and `targets` the peers.
@@ -154,12 +160,10 @@ class FileExchange:
             if f.sha not in mine:
                 self._stop(f.sha, why, [f.origin], FAILED)
                 stopped.add(f.sha)
-        # Nor is a file worth having that a relay was only asked for so far. The relay is told, or it
-        # would offer the file here all the same.
+        # Nor is a file worth having that a relay was only asked for so far.
         for rw in self.relay_waits.live():
             if rw.sha not in mine:
-                relay = self.links.by_peer.get(self.relay_waits.current_for(rw))
-                self._stop(rw.sha, why, [relay] if relay else (), FAILED)
+                self._stop(rw.sha, why, self._asked(rw), FAILED)
                 stopped.add(rw.sha)
         waiting = {c: c.unanswered - mine for c in targets}
         old = {m.sha256 for m in previous.content.files()} - mine if previous is not None else set()
@@ -302,10 +306,14 @@ class FileExchange:
         # Nobody will need an older clip once this one is here, whoever it comes from. A newer one goes on
         # beside it, because an older one can be offered late, by a peer catching this PC up. An older clip
         # is stopped even when a peer waits for it through this PC: the peer is told, and walks on to its
-        # next source.
+        # next source. The same goes for a file that a relay was only asked for so far.
+        why = f'{origin.name} offered something newer'
         for f in self.fetches.live():
             if f.sha != offer.sha and not offer.older_than(f.offer):
-                self.abort(f.sha, f'{origin.name} offered something newer', notify=[f.origin])
+                self.abort(f.sha, why, notify=[f.origin])
+        for rw in self.relay_waits.live():
+            if rw.sha != offer.sha and not offer.older_than(rw.offer):
+                self.abort(rw.sha, why, notify=self._asked(rw))
         self.groups.drop_outdated(offer)
         self.fetches.want(offer, origin)
 

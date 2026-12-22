@@ -26,7 +26,7 @@ class LinkConnection internal constructor(
     private val channel: SecureChannel,
     /** What the peer declared about itself. */
     val peerInfo: PeerInfo,
-) : AutoCloseable {
+) : PeerRoute, AutoCloseable {
     private companion object {
         /** How long the frames still queued may take to go out before [finish] closes without them. */
         private const val LINGER_MS = 2_000L
@@ -53,7 +53,7 @@ class LinkConnection internal constructor(
     val inbound: Boolean get() = channel.inbound
     val remote: InetSocketAddress get() = channel.remote
     val network: Network? get() = channel.network
-    val peerDevice: String get() = channel.peerDevice
+    override val peerDevice: String get() = channel.peerDevice
     val matchedSecret: ByteArray get() = channel.matchedSecret
     internal val me: Node.Identity get() = channel.me
     internal val activity: ActivityClock? get() = channel.activity
@@ -83,6 +83,8 @@ class LinkConnection internal constructor(
     fun drivesTransfer(): Boolean {
         return !peerInfo.dataOut || !inbound
     }
+
+    override fun data(cfg: Config, sha256: String, name: String): SecureChannel = Connections.data(cfg, this, sha256, name)
 
     /**
      * Queue one frame. The only thing that fails here is a connection that has closed; an error in the

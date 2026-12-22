@@ -208,13 +208,14 @@ internal class RelayWaits internal constructor(
     }
 
     /**
-     * A newer clip was copied here, or the settings are reloaded: no file but [except] is worth
-     * waiting for. [Fetches] ends the waits of what is already on its way; these are the ones a relay
-     * has only been asked for. The relay is told, or it would offer the file here all the same.
+     * A newer clip is here or on its way, or the settings are reloaded: the files that `over` picks by
+     * their offers are not worth waiting for. [Fetches] ends the waits of what is already on its way;
+     * these are the ones a relay has only been asked for. The relay is told, or it would offer the file
+     * here all the same.
      */
-    internal fun abortWaits(reason: String, except: Set<String>) {
+    internal fun abortWaits(reason: String, over: (Offer) -> Boolean) {
         for (rw in ArrayList(waits.values)) {
-            if (rw.sha256 in except) continue
+            if (!over(rw.offer)) continue
             val pid = synchronized(rw) {
                 if (waits.remove(rw.sha256, rw)) currentRelayFor(rw) else null
             } ?: continue

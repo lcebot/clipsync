@@ -159,15 +159,15 @@ internal class Groups internal constructor(private val held: HeldFiles, private 
             Logger.i("group: " + lost.size + " file(s) changed or gone since they arrived, fetching them again")
     }
 
-    /** A file finished arriving. When it is a member of a group, the newest one it is in, that moves on. */
+    /** A file finished arriving. Every group it is a member of moves on. */
     internal fun arrived(sha: String, uri: Uri) {
-        val g = synchronized(this) {
-            val x = groups.values.lastOrNull { g -> g.members.values.any { it.sha == sha } } ?: return
-            for ((i, m) in x.members) if (m.sha == sha) x.uris[i] = uri
-            if (x.active == sha) x.active = null
-            x
+        val waiting = synchronized(this) {
+            groups.values.filter { g -> g.members.values.any { it.sha == sha } }.onEach { g ->
+                for ((i, m) in g.members) if (m.sha == sha) g.uris[i] = uri
+                if (g.active == sha) g.active = null
+            }
         }
-        advance(g, false)
+        for (g in waiting) advance(g, false)
     }
 
     /** Drop the groups [l] was still giving us, but for any that is a newer clip than [o]. */

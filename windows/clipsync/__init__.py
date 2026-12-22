@@ -4,8 +4,9 @@ ClipSync - the Windows side.
 Listens on [::]:PORT (dual-stack), accepts clients, dials the peers it is configured with, and
 mirrors the Windows clipboard both ways.
 
-The subpackages, each of which imports only from those above it:
+The parts, each of which imports only from those above it:
 
+  system     a module: running the tools of Windows, and its encodings, which stay out of the rest
   config     what the files on disk hold, and what is valid in them
   security   the cipher, the handshake, this PC's identity and the trust list
   network    the channel to a peer, the registry of links, key rotation and pairing
@@ -26,8 +27,8 @@ Protocol (must match the Android side, see Wire.kt / SecureChannel.kt):
   keys      : Split(): the initiator sends with the first key and the responder with the second
   nonce     : 12B = 4 zero bytes || u64 big-endian counter, per direction, starts at 0
   frame     : u32 BE len || ChaCha20-Poly1305(type(1B) || payload)
-  types     : 1 HELLO   2 BYE {reason}   3 PING {t1}   4 PONG {t1,t2,t3}   5 KEYS {psk,since,next}
-              6 CLIP {ts,from,to,forwarded,mime,sha256,data}
+  types     : 1 HELLO   2 BYE {reason}   3 PING {t1}   4 PONG {t1,t2,t3}   5 KEYS {psk,next}
+              6 CLIP {ts,from,to,forwarded,mime,sha256,data,[sensitive]}
               7 OFFER {seq,ts,name,mime,size,sha256,from,to,forwarded,
                        [bundle,index,count,total], [limit_waived], [relayed]}  8 WANT {sha256,ranges}
               9 HAVE {sha256}  10 SKIP {sha256,reason}

@@ -4,7 +4,6 @@ import android.content.Context
 import io.github.lcebot.clipsync.base.FileRef
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
-import io.github.lcebot.clipsync.files.PeerRoute
 import io.github.lcebot.clipsync.files.Transfer
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Frames
@@ -188,7 +187,7 @@ internal class Pushes internal constructor(
             next(p)
             return
         }
-        p.run(Transfer.upload(ctx, device.config(), PeerRoute.of(p.c), p.ref, p.ranges, Transfer.Done { _, complete ->
+        p.run(Transfer.upload(ctx, device.config(), p.c, p.ref, p.ranges, Transfer.Done { _, complete ->
             next(p)
             if (complete) host.delivered(p.ref, p.c)
         }))

@@ -322,12 +322,14 @@ internal class FileExchange internal constructor(
     }
 
     /**
-     * Fetch a file from the peer at `l`, which stops the fetches of older clips. A group among those would
-     * only sit there, and hold its files against the retention settings.
+     * Fetch a file from the peer at `l`, which stops the fetches of older clips and the waits for a relay
+     * to bring one. A group among those would only sit there, and hold its files against the retention
+     * settings.
      */
     private fun want(l: Link, o: Offer) {
         groups.dropOlder(o)
         fetches.want(l, o)
+        relayWaits.abortWaits("something newer was offered") { it.sha != o.sha && !o.olderThan(it) }
     }
 
     /** A whole file is here: file it, and tell the originator and the peers this device relays it to. */
@@ -511,10 +513,17 @@ internal class FileExchange internal constructor(
 
     /** [onWant], once it is known whether the file is here. */
     private fun serveWant(look: HeldFiles.Look, c: LinkConnection, sha: String, msg: JSONObject) {
+        val f = look.any(sha)
+        if (f == null && (fetches[sha] == null || !relayServing.relaying(sha))) {
+            // Said also to a peer that opens the streams itself: it would open them, have each refused, and
+            // go through its retries first.
+            Logger.w("want: " + Frames.shortSha(sha) + " not available any more")
+            c.sendJson(Wire.T_ABORT, Frames.shaMsg(sha).put("reason", "not available any more"))
+            return
+        }
         if (!c.drivesTransfer()) {
             // The other end opens the streams on this link (LinkConnection.drivesTransfer), so there is
-            // nothing to start: it will PULL, and Serving answers. Exactly what the PC does in
-            // this position, and for the same reason.
+            // nothing to start: it will PULL, and Serving answers.
             Logger.i("want: " + Frames.shortSha(sha) + ", waiting for " + c.peerInfo.label + "'s data connections")
             return
         }
@@ -522,17 +531,11 @@ internal class FileExchange internal constructor(
             Logger.i("want: " + Frames.shortSha(sha) + " already uploading, ignored")
             return
         }
-        val f = look.any(sha)
         if (f == null) {
-            if (fetches[sha] != null && relayServing.relaying(sha)) {
-                // A waiter's WANT for a file this device is still receiving as its relay. There is
-                // nothing to push yet, and an ABORT would end the waiter's fetch; the offer that goes
-                // out once the file is complete (RelayServing.offerToWaiters) brings its WANT again.
-                Logger.i(c.peerInfo.label + " wants " + Frames.shortSha(sha) + ": still receiving it ourselves")
-                return
-            }
-            Logger.w("want: " + Frames.shortSha(sha) + " not available any more")
-            c.sendJson(Wire.T_ABORT, Frames.shaMsg(sha).put("reason", "not available any more"))
+            // A waiter's WANT for a file this device is still receiving as its relay. There is
+            // nothing to push yet, and an ABORT would end the waiter's fetch; the offer that goes
+            // out once the file is complete (RelayServing.offerToWaiters) brings its WANT again.
+            Logger.i(c.peerInfo.label + " wants " + Frames.shortSha(sha) + ": still receiving it ourselves")
             return
         }
         pushes.want(Push(f, Ranges.of(msg.optJSONArray("ranges"), Wire.chunks(f.size)), c))
@@ -631,7 +634,7 @@ internal class FileExchange internal constructor(
     internal fun abortAll(reason: String, except: Set<String> = emptySet()) {
         pushes.abort(reason, except)
         fetches.abort(reason, except)
-        relayWaits.abortWaits(reason, except)
+        relayWaits.abortWaits(reason) { it.sha !in except }
     }
 
     /**

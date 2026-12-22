@@ -7,6 +7,7 @@ import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
 import io.github.lcebot.clipsync.network.Frames
+import io.github.lcebot.clipsync.network.PeerRoute
 import io.github.lcebot.clipsync.network.SecureChannel
 import io.github.lcebot.clipsync.security.Node
 import org.json.JSONArray
@@ -22,10 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * sends PULL for its stripe and writes the CHUNKs it gets into the shared [Partial]. [abort] stops
  * every worker at the next chunk; whatever was written stays on disk for a later resume.
  *
- * @param route where this transfer's bytes are going, and how to reach that peer again.
- *              [PeerRoute] exposes only the three things a transfer needs: open a data connection,
- *              name the peer, and answer "is this the transfer that link was carrying?", and nothing
- *              else, so a transfer cannot reach past its own job into a peer session.
+ * @param route the link this transfer was asked for over, as far as a transfer may use it
  */
 class Transfer private constructor(
     private val ctx: Context,
@@ -52,7 +50,7 @@ class Transfer private constructor(
     @Volatile
     private var failure: String? = null
 
-    /** Which peer this transfer is with: the caller's handle for matching it and for aborting it. */
+    /** The link that carries it, by which the caller recognises what a closing link has to stop. */
     internal fun route(): PeerRoute {
         return route
     }
@@ -128,7 +126,7 @@ class Transfer private constructor(
                 if (aborted.get()) return
                 val len = src.read(idx, buf)
                 c.sendChunk(idx, buf, len)
-                CopyProgress.sent(route.peerDevice(), ref.sha256, len.toLong())
+                CopyProgress.sent(route.peerDevice, ref.sha256, len.toLong())
             }
         }
         c.sendJson(Wire.T_END, JSONObject().put("sha256", ref.sha256))

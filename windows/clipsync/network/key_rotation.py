@@ -48,7 +48,7 @@ class KeyRotation:
         # outside the links' lock, and released before the announcement goes out.
         self.lock = threading.Lock()
         self.last_announce = 0.0     # monotonic time of the last T_KEYS broadcast (rate limit)
-        self.last_announced = None   # (psk, since, next) of it; only exact repeats are damped
+        self.last_announced = None   # (psk, next) of it; only exact repeats are damped
 
     def persist(self, sched: Schedule) -> bool:
         """Persist a new key schedule to config.json and put it in force. The caller holds `lock` since
@@ -90,7 +90,7 @@ class KeyRotation:
         s = self.schedule
         if not s.psk:
             return
-        ch.send_json(T_KEYS, {'psk': s.psk, 'since': s.since, 'next': s.next})
+        ch.send_json(T_KEYS, {'psk': s.psk, 'next': s.next})
 
     def announce(self):
         """Send T_KEYS to every connected peer, suppressing only *repeats* inside the window.
@@ -102,12 +102,7 @@ class KeyRotation:
         """
         now = time.monotonic()
         with self.links.lock:
-            # The three fields the frame actually carries, not just (psk, next): the damping is meant
-            # to suppress a *repeat*, and a repeat is a frame identical to the last one. `since`
-            # moves on its own when a schedule is adopted from a peer that started the key earlier
-            # than we thought, and a peer that never hears the corrected value keeps a key age that
-            # is wrong in the direction that delays rotation.
-            what = (self.schedule.psk, self.schedule.since, self.schedule.next)
+            what = (self.schedule.psk, self.schedule.next)
             if what == self.last_announced and now - self.last_announce < _ANNOUNCE_MIN_INTERVAL:
                 return
             self.last_announce = now

@@ -90,7 +90,7 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
 
     /** What the last announcement said, as [sendKeys] puts it, so a repeat of it can be recognised. */
     @Volatile
-    private var lastAnnounced: Triple<String, Long, String>? = null
+    private var lastAnnounced: Pair<String, String>? = null
 
     /**
      * Write down when the key started, if the file does not say.
@@ -149,7 +149,6 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
         try {
             val msg = JSONObject()
             msg.put("psk", s.psk)
-            msg.put("since", s.since)
             msg.put("next", s.next)
             c.sendJson(Wire.T_KEYS, msg)
         } catch (e: Exception) {
@@ -167,7 +166,7 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
      */
     private fun announceKeys() {
         val s = device.config().keys
-        val said = Triple(s.psk, s.since, s.next)
+        val said = Pair(s.psk, s.next)
         val now = Clock.sinceBoot()
         if (said == lastAnnounced && now - lastAnnounceMs < ANNOUNCE_MIN_GAP_MS) return
         lastAnnounced = said

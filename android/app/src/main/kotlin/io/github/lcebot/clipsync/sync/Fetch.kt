@@ -7,7 +7,6 @@ import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.files.FileTimer
 import io.github.lcebot.clipsync.files.Offer
 import io.github.lcebot.clipsync.files.Partial
-import io.github.lcebot.clipsync.files.PeerRoute
 import io.github.lcebot.clipsync.files.Ranges
 import io.github.lcebot.clipsync.files.Transfer
 import io.github.lcebot.clipsync.network.DeviceState
@@ -250,9 +249,9 @@ internal class Fetches internal constructor(
      * The common WANT path: prepare the partial file, send WANT for what is missing, and start the
      * data connections if this end drives.
      *
-     * It stops the pulls of older clips, which nobody will need once this one is here. A peer that waits
-     * for one of them through this device is told, and walks on to its next source. A newer clip
-     * that is being pulled goes on beside it, since an older one can be offered late by a peer that
+     * It stops the fetches of older clips, which nobody will need once this one is here, whichever end moves
+     * them. A peer that waits for one of them through this device is told, and walks on to its next
+     * source. A newer clip that is being fetched goes on beside it, since an older one can be offered late by a peer that
      * is catching this device up; which of them ends up on the clipboard is for their versions to say
      * when they are here.
      */
@@ -260,23 +259,19 @@ internal class Fetches internal constructor(
         val c = l.connection()
         val sha = offer.sha
         val drives = c.drivesTransfer()
-        val superseded = ArrayList<Fetch>()
-        val old = ArrayList<Transfer>()
+        val superseded = ArrayList<CalledOff>()
         val f: Fetch? = synchronized(this) {
             for (g in fetches.values) {
-                if (g.sha == sha || g.finishing || !g.downloading() || offer.olderThan(g.offer)) continue
-                g.callOff(Fetch.End.SUPERSEDED)      // before the abort, so that it ends as superseded
-                superseded.add(g)
-                old.addAll(g.transfers)
+                if (g.sha == sha || g.calledOff != null || offer.olderThan(g.offer)) continue
+                val gone = markLocked(g, Fetch.End.SUPERSEDED)
+                if (gone != null) superseded.add(gone)
             }
             fetchFor(l, offer)?.also { if (drives && !it.finishing) it.opening = true }
         }
         for (gone in superseded) {
-            relayWaits.stopWaiting(gone.sha)
-            sayStopped(gone, "something newer was offered")
+            stop(gone)
+            sayStopped(gone.f, "something newer was offered")
         }
-        for (t in old) t.abort()
-        for (gone in superseded) gone.partial.keep()
         if (f == null) {
             c.sendJson(Wire.T_SKIP, Frames.shaMsg(sha).put("reason", "cannot open a file for it"))
             refused(sha)
@@ -351,7 +346,7 @@ internal class Fetches internal constructor(
      * running that nobody tracks.
      */
     private fun pull(f: Fetch, l: Link, attempt: Int) {
-        val t = Transfer.download(ctx, device.config(), PeerRoute.of(l.connection()), f.partial,
+        val t = Transfer.download(ctx, device.config(), l.connection(), f.partial,
                 onFirstChunk = { offerEarly(f) },
                 done = { over, complete -> pulled(f, l, over, complete, attempt) })
         val old = ArrayList<Transfer>()
@@ -667,7 +662,7 @@ internal class Fetches internal constructor(
      */
     internal fun stopOver(sha: String, c: LinkConnection) {
         val f = fetches[sha] ?: return
-        val cut = synchronized(this) { f.transfers.filter { !it.isAborted() && it.route().carriedBy(c) } }
+        val cut = synchronized(this) { f.transfers.filter { !it.isAborted() && it.route() === c } }
         for (t in cut) {
             t.abort()
             Logger.i("peer aborted download of " + f.partial.name)
@@ -684,20 +679,27 @@ internal class Fetches internal constructor(
      * @return false when it cannot be: every chunk is in, or it is over
      */
     private fun callOff(f: Fetch, how: Fetch.End): Boolean {
-        val pulls = ArrayList<Transfer>()
-        val pushes = ArrayList<SecureChannel>()
-        val asked = synchronized(this) {
-            if (f.finishing || fetches[f.sha] !== f) return false
-            f.callOff(how)
-            pulls.addAll(f.transfers)
-            pushes.addAll(f.streams)
-            f.asked
-        }
-        relayWaits.stopWaiting(f.sha)
-        for (t in pulls) t.abort()
-        for (s in pushes) s.close()
-        end(f, how, asked)
+        stop(synchronized(this) { markLocked(f, how) } ?: return false)
         return true
+    }
+
+    /** A fetch marked as called off, with what carried it at that moment. */
+    private class CalledOff(val f: Fetch, val how: Fetch.End, val asked: Int, val pulls: List<Transfer>,
+                            val streams: List<SecureChannel>)
+
+    /** The half of [callOff] that needs the monitor, which the caller holds. Null when it cannot be called off. */
+    private fun markLocked(f: Fetch, how: Fetch.End): CalledOff? {
+        if (f.finishing || fetches[f.sha] !== f) return null
+        f.callOff(how)
+        return CalledOff(f, how, f.asked, ArrayList(f.transfers), ArrayList(f.streams))
+    }
+
+    /** The other half, without the monitor. */
+    private fun stop(gone: CalledOff) {
+        relayWaits.stopWaiting(gone.f.sha)
+        for (t in gone.pulls) t.abort()
+        for (s in gone.streams) s.close()
+        end(gone.f, gone.how, gone.asked)
     }
 
     /**
@@ -735,7 +737,7 @@ internal class Fetches internal constructor(
         val idle = ArrayList<Fetch>()
         synchronized(this) {
             for (f in fetches.values) {
-                for (t in f.transfers) if (t.route().carriedBy(c)) cut.add(Pair(t, f.partial))
+                for (t in f.transfers) if (t.route() === c) cut.add(Pair(t, f.partial))
                 if (f.origin === l && !f.running() && !f.finishing) idle.add(f)
             }
         }
