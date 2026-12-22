@@ -5,8 +5,8 @@ Everything config.json holds, editable without a text editor, with the same sect
 rules as the Android Settings page. This window is why config.json needs no comments in it.
 
 tkinter, so there is nothing to install: it ships with Python on Windows. Built from ttk's themed
-widgets, on the 'vista' theme where it exists, so it follows the PC's own visual style. This is a
-settings dialog someone comes back to, so a consistent, native look earns its keep here.
+widgets in the Sun Valley theme (clipsync.ui.theme), so it looks like the settings of Windows itself
+and follows the PC's light or dark mode.
 
 **No rule is written here.** Defaults, parsing and every check_* come from clipsync.config.settings
 and clipsync.config.checks, which the service imports too. A settings window that disagreed with the

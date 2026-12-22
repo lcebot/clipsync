@@ -26,8 +26,9 @@ import socket
 import threading
 import time
 
-from clipsync.network.addresses import exclusive_bind, local_addresses
-from clipsync.network.channel import PROTOCOL_VERSION, T_HELLO, T_PAIR_ASK, T_PAIR_KEY, AuthError, SecureChannel
+from clipsync.network.addresses import exclusive_bind, local_addresses, open_zeroconf
+from clipsync.network.channel import (PROTOCOL_VERSION, T_HELLO, T_PAIR_ASK, T_PAIR_KEY, AuthError, SecureChannel,
+                                      VersionMismatch)
 from clipsync.security.identity import identity
 
 
@@ -94,6 +95,9 @@ _CODE_SPACE = 10 ** CODE_DIGITS
 # unauthenticated peer can make this end allocate.
 _MAX_FRAME = 4096
 _CONNECT_TIMEOUT = 5
+# ... and for each address after one that did not answer. On a LAN a device answers in milliseconds,
+# and a person is waiting.
+_NEXT_CONNECT_TIMEOUT = 2
 
 # --- provider only ---------------------------------------------------------------------------
 # How long a window stays open, and how many wrong codes end it early.  What each means is in the
@@ -124,6 +128,15 @@ _ATTEMPT_VERSION = 'version'      # the handshake held, so the code was right; t
 _ATTEMPT_NETWORK = 'network'      # nothing was ever proved either way: the caller went away
 _ATTEMPT_PROTOCOL = 'protocol'    # right code, wrong conversation
 _ATTEMPT_DECLINED = 'declined'    # the person at this PC said no
+
+
+class Unreachable(ConnectionError):
+    """No address of the provider answered, so it has not been asked anything."""
+
+
+class WrongCode(ConnectionError):
+    """The provider closed before it sent the key. A wrong code, a refusal and a closed window all look
+    like this from the joining end."""
 
 
 def _channel_key(code: str, salt: bytes, ephemeral: bytes) -> bytes:
@@ -199,7 +212,7 @@ def find(timeout: float = 4.0) -> list:
     :raises RuntimeError: if zeroconf is not installed, the same dependency the advertiser needs
     """
     try:
-        from zeroconf import ServiceBrowser, ServiceListener, Zeroconf
+        from zeroconf import IPVersion, ServiceBrowser, ServiceListener
     except ImportError:
         raise RuntimeError('mDNS needs the \'zeroconf\' package (pip install zeroconf)')
 
@@ -232,8 +245,13 @@ def find(timeout: float = 4.0) -> list:
                 salt = bytes.fromhex(raw.decode('ascii'))
             except (UnicodeDecodeError, ValueError):
                 return                       # malformed: refusing beats guessing a salt
-            addrs = [(socket.inet_ntop(socket.AF_INET6 if len(a) == 16 else socket.AF_INET, a), info.port)
-                     for a in info.addresses]
+            # An IPv6 link-local address carries its scope id in text when the answer was heard over
+            # IPv6, and without one it cannot be dialled. The link-local ones go last, because they are
+            # the least likely to answer and `join` waits for each.
+            ips = [ip for ip in info.ip_addresses_by_version(IPVersion.All)
+                   if ip.version == 4 or not ip.is_link_local or ip.scope_id]
+            ips.sort(key=lambda ip: ip.is_link_local)
+            addrs = [(str(ip), info.port) for ip in ips]
             if addrs:
                 found[name] = (info.name.split('.')[0], addrs, salt)
 
@@ -246,7 +264,7 @@ def find(timeout: float = 4.0) -> list:
         def remove_service(self, zc, type_, name):
             found.pop(name, None)
 
-    zc = Zeroconf()
+    zc = open_zeroconf()
     try:
         ServiceBrowser(zc, _SERVICE_TYPE, Listener())
         time.sleep(timeout)                  # the whole window: several devices do not answer together
@@ -269,6 +287,9 @@ def join(addrs, salt: bytes, code: str, name: str) -> dict:
     :param addrs: every address of ONE device, tried in turn.  Not raced: an attempt that reaches
                   the far end with the wrong code costs one of its five.
     :return: the PAIR_KEY payload, with keys {"psk", "port", "name", "type"}
+    :raises Unreachable: when no address answers
+    :raises WrongCode: when the provider closes without sending the key
+    :raises ValueError: when `code` is not CODE_DIGITS digits
     """
     # Checked here as well as in the window that collected it: a code of the wrong length cannot be
     # right, and finding that out from the provider would spend one of its five attempts on a typo.
@@ -283,6 +304,7 @@ def join(addrs, salt: bytes, code: str, name: str) -> dict:
     if len(code) != CODE_DIGITS or not (code.isascii() and code.isdigit()):
         raise ValueError('the code is %d digits' % CODE_DIGITS)
     last = None
+    timeout = _CONNECT_TIMEOUT
     for host, port in addrs:
         # The connect is separated from everything after it, and the split is exactly where the
         # meaning changes.  Only reaching the address can fail in a way another address might fix;
@@ -295,9 +317,10 @@ def join(addrs, salt: bytes, code: str, name: str) -> dict:
         # ConnectionError, and treating that the same as a genuinely unreachable address would
         # misreport a wrong code as "no address answered".
         try:
-            sock = socket.create_connection((host, port), timeout=_CONNECT_TIMEOUT)
+            sock = socket.create_connection((host, port), timeout=timeout)
         except OSError as e:
             last = e
+            timeout = _NEXT_CONNECT_TIMEOUT
             continue
         ch = None
         try:
@@ -324,8 +347,7 @@ def join(addrs, salt: bytes, code: str, name: str) -> dict:
             # code, a window that has closed, and, since the provider started asking its user
             # before handing the key over, a person who pressed Cancel.  All three are a socket
             # that closes before PAIR_KEY arrives.
-            raise ConnectionError(
-                'wrong code, or the other device refused, or the pairing window has closed') from e
+            raise WrongCode('wrong code, or the other device refused, or the pairing window has closed') from e
         finally:
             if ch is not None:
                 try:
@@ -334,7 +356,7 @@ def join(addrs, salt: bytes, code: str, name: str) -> dict:
                     pass
             else:
                 sock.close()
-    raise ConnectionError('could not reach it: %s' % last)
+    raise Unreachable('could not reach it: %s' % last)
 
 
 # ------------------------------------------------------------------------------- provider
@@ -369,7 +391,7 @@ class Provider:
                            that keeps a log or checks the outcomes.
         """
         try:
-            from zeroconf import IPVersion, ServiceInfo, Zeroconf
+            from zeroconf import ServiceInfo
         except ImportError:
             raise RuntimeError('mDNS needs the \'zeroconf\' package (pip install zeroconf)')
 
@@ -400,23 +422,29 @@ class Provider:
         self._salt = salt
         self._static = identity()
 
+        self._zc = None
         self._sock, self.port = self._bind(base_port)
-        self._sock.settimeout(1.0)          # so the accept loop can notice close() promptly
+        try:
+            self._sock.settimeout(1.0)      # so the accept loop can notice close() promptly
+            self._zc = open_zeroconf()
+            info = ServiceInfo(
+                _SERVICE_TYPE, '%s.%s' % (name, _SERVICE_TYPE),
+                addresses=local_addresses(), port=self.port,
+                properties={TXT_VERSION: str(PROTOCOL_VERSION).encode(), _TXT_SALT: salt.hex().encode()},
+                server='%s.local.' % name)
+            self._zc.register_service(info, allow_name_change=True)
 
-        self._zc = Zeroconf(ip_version=IPVersion.All)
-        self._info = ServiceInfo(
-            _SERVICE_TYPE, '%s.%s' % (name, _SERVICE_TYPE),
-            addresses=local_addresses(), port=self.port,
-            properties={b'v': str(PROTOCOL_VERSION).encode(), _TXT_SALT: salt.hex().encode()},
-            server='%s.local.' % name)
-        self._zc.register_service(self._info, allow_name_change=True)
-
-        # Stamped here, immediately before the loop starts counting: everything above has already
-        # spent some of the window, and a countdown started from "now" by the UI would run late and
-        # still be showing seconds after this had closed.
-        self.closes_at = time.monotonic() + WINDOW_S
-        self._thread = threading.Thread(target=self._run, name='clipsync-pair-provider', daemon=True)
-        self._thread.start()
+            # Stamped here, immediately before the loop starts counting: everything above has already
+            # spent some of the window, and a countdown started from "now" by the UI would run late and
+            # still be showing seconds after this had closed.
+            self.closes_at = time.monotonic() + WINDOW_S
+            self._thread = threading.Thread(target=self._run, name='clipsync-pair-provider', daemon=True)
+            self._thread.start()
+        except BaseException:
+            # Nobody gets a window to close, and the port, one of a few, would stay taken for as long
+            # as the exception keeps this object alive.
+            self._shut()
+            raise
 
     @staticmethod
     def _bind(base_port: int):
@@ -511,14 +539,13 @@ class Provider:
                 return _ATTEMPT_NETWORK, str(e)
             try:
                 hello = ch.read_hello()
+            except VersionMismatch as e:
+                return _ATTEMPT_VERSION, str(e)
             except ConnectionError as e:
-                # The handshake held, so the caller knows the code, and rx_ctr tells the rest apart
-                # without parsing the message: it only advances once a frame has decrypted, so a
-                # non-zero counter means a version or protocol disagreement, while zero means the
-                # socket died before HELLO.
-                if not ch.rx_ctr:
-                    return _ATTEMPT_NETWORK, str(e)
-                return (_ATTEMPT_VERSION if 'version' in str(e) else _ATTEMPT_PROTOCOL), str(e)
+                # The handshake held, so the caller knows the code, and rx_ctr tells the rest apart: it
+                # only advances once a frame has decrypted, so a non-zero counter means a protocol
+                # disagreement, while zero means the socket died before HELLO.
+                return (_ATTEMPT_PROTOCOL if ch.rx_ctr else _ATTEMPT_NETWORK), str(e)
             except OSError as e:
                 return _ATTEMPT_NETWORK, str(e)
             except Exception as e:       # noqa: BLE001 - malformed JSON and the like

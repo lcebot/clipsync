@@ -1,48 +1,50 @@
 """
 ClipSync - what went wrong, in the words the Android app uses for the same thing.
 """
-import re
-
+from clipsync.config.checks import Problem, ProblemKind
 from clipsync.ui.text import t
 
 
 def failure_text(error) -> str:
     """clipsync.network.pairing's failures in the words the Android app uses for the same outcomes."""
-    text = str(error)
-    if text.startswith('wrong code'):
+    # Not at the top: that module loads OpenSSL, and the window must open on a PC where that fails. By
+    # the time pairing has failed it is loaded.
+    from clipsync.network.pairing import Unreachable, WrongCode
+    if isinstance(error, WrongCode):
         return t('pair_wrong_code')
-    if text.startswith('could not reach'):
+    if isinstance(error, Unreachable):
         return t('pair_unreachable')
-    return t('pair_cannot_open', text)
+    return t('pair_cannot_open', error)
 
 
-# The checks in clipsync.config.checks speak the service's log language. These turn each into the
-# sentence the Android app shows for the same problem; anything not listed passes through unchanged.
-_PROBLEMS = [
-    (r'required', lambda m, u: t('problem_required')),
-    (r'must be a whole number', lambda m, u: t('problem_whole_number')),
-    (r'must be between (\d+) and (\d+)\b.*',
-     lambda m, u: t('problem_range', int(m.group(1)) // u, int(m.group(2)) // u)),
-    (r'must be 64 hex characters \((\d+) given\)',
-     lambda m, u: t('problem_psk_length', m.group(1)) if m.group(1) != '64' else t('problem_psk_hex')),
-    (r'just the host or address, without http://', lambda m, u: t('problem_scheme')),
-    (r'an interface name means nothing on another device', lambda m, u: t('problem_interface')),
-    (r'the port has its own field', lambda m, u: t('problem_port_in_address')),
-    (r'too long for a host name', lambda m, u: t('problem_host_too_long')),
-    (r'not a valid host name', lambda m, u: t('problem_bad_host')),
-    (r'cannot contain (.+)', lambda m, u: t('problem_path_chars', m.group(1))),
-    (r'not a valid path', lambda m, u: t('problem_path_invalid')),
-]
+# The sentence for each kind of problem a single field can have. The other kinds are about the
+# address lists as a whole or the two switches, and AddressList and SettingsForm word those.
+_TEXT_KEYS = {
+    ProblemKind.REQUIRED: 'problem_required',
+    ProblemKind.NOT_WHOLE_NUMBER: 'problem_whole_number',
+    ProblemKind.OUT_OF_RANGE: 'problem_range',
+    ProblemKind.BAD_PSK: 'problem_psk_length',
+    ProblemKind.WITH_SCHEME: 'problem_scheme',
+    ProblemKind.INTERFACE_NAME: 'problem_interface',
+    ProblemKind.PORT_IN_ADDRESS: 'problem_port_in_address',
+    ProblemKind.HOST_TOO_LONG: 'problem_host_too_long',
+    ProblemKind.BAD_HOST_NAME: 'problem_bad_host',
+    ProblemKind.BAD_CHARACTERS: 'problem_path_chars',
+    ProblemKind.BAD_FOLDER: 'problem_path_invalid',
+}
 
 
-def problem_text(problem, unit: int = 1):
+def problem_text(problem: Problem | None, unit: int = 1):
     """`problem` from clipsync.config.checks in the window's words, with a byte range re-expressed in
     the unit its field is typed in, since a byte count under a box labelled MB names numbers the
     user cannot see."""
     if problem is None:
         return None
-    for pattern, render in _PROBLEMS:
-        match = re.fullmatch(pattern, problem)
-        if match:
-            return render(match, unit)
-    return problem
+    key, values = _TEXT_KEYS.get(problem.kind), problem.values
+    if key is None:
+        return str(problem)
+    if problem.kind is ProblemKind.OUT_OF_RANGE:
+        values = [bound // unit for bound in values[:2]]
+    elif problem.kind is ProblemKind.BAD_PSK and values == (64,):
+        key = 'problem_psk_hex'             # the length is right, so a character is wrong
+    return t(key, *values)

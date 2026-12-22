@@ -17,6 +17,11 @@ from clipsync.files.partial import Partial
 log = logging.getLogger('clipsync')
 
 
+def _key(path: str) -> str:
+    """A file's name as the index knows it: in one case, since a program may hand over another."""
+    return os.path.normcase(os.path.basename(path))
+
+
 class FileCache:
     """
     sha256 -> local path of every file we have (received into files_dir, or copied locally).
@@ -37,10 +42,10 @@ class FileCache:
         # maps a sha to (path, size, mtime_ns). The last two are how `get` knows that the file still
         # holds what was digested: a file the user copied is theirs, and they may have edited it since.
         self.by_sha = {}
-        self.dir = pathlib.Path(cfg.files_dir)
-        self.dir.mkdir(parents=True, exist_ok=True)
-        # One spelling for every path built here, because prune compares paths as strings.
-        self.folder = str(self.dir)
+        os.makedirs(cfg.files_dir, exist_ok=True)
+        # The real path of files_dir, and the one spelling of every path built here. The setting may
+        # name the folder in another case, or by way of a junction or a subst drive.
+        self.folder = os.path.realpath(cfg.files_dir)
         # maps a sha to the .part file of an interrupted transfer that nothing is feeding. Only the
         # path, so that the one Partial of a file is the one its Fetch holds.
         self.parked = {}
@@ -48,7 +53,7 @@ class FileCache:
         # apart from an older file, and a relay offers it on under the original.
         self.names = {}
         self.index_path = self._index_path()
-        # maps a name to [sha, size, mtime_ns, origin]. `origin` is "remote" for a file this service
+        # maps a name, as _key spells it, to [sha, size, mtime_ns, origin]. `origin` is "remote" for a file this service
         # received and "local" for anything else, such as a screenshot we wrote or a file the user
         # dropped in the folder. Only prune reads it, and only to decide what it may delete.
         self.index = self._load_index()
@@ -57,14 +62,14 @@ class FileCache:
     def _index_path(self) -> pathlib.Path:
         # one index per files_dir: the same %TMP% may serve several folders over time, and an
         # index describing a different folder is worse than none
-        key = hashlib.sha256(str(self.dir.resolve()).lower().encode('utf-8')).hexdigest()[:16]
+        key = hashlib.sha256(self.folder.lower().encode('utf-8')).hexdigest()[:16]
         return pathlib.Path(tempfile.gettempdir()) / f'clipsync-index-{key}.json'
 
     def _load_index(self) -> dict:
         try:
             doc = json.loads(self.index_path.read_text(encoding='utf-8'))
-            if doc.get('v') == self.INDEX_VERSION and doc.get('dir') == str(self.dir.resolve()):
-                return {k: list(v) for k, v in doc.get('files', {}).items()}
+            if doc.get('v') == self.INDEX_VERSION and doc.get('dir') == self.folder:
+                return {os.path.normcase(k): list(v) for k, v in doc.get('files', {}).items()}
         except (OSError, ValueError, TypeError):
             pass
         return {}
@@ -72,8 +77,8 @@ class FileCache:
     def _save_index(self):
         try:
             tmp = self.index_path.with_suffix('.tmp')
-            tmp.write_text(json.dumps({'v': self.INDEX_VERSION, 'dir': str(self.dir.resolve()),
-                                       'files': self.index}), encoding='utf-8')
+            tmp.write_text(json.dumps({'v': self.INDEX_VERSION, 'dir': self.folder, 'files': self.index}),
+                           encoding='utf-8')
             os.replace(tmp, self.index_path)
         except OSError as e:
             log.info('cannot write the digest index (%s); it will be rebuilt next time', e)
@@ -83,9 +88,9 @@ class FileCache:
         changed."""
         fresh, hashed = {}, 0
         try:
-            entries = list(os.scandir(self.dir))
+            entries = list(os.scandir(self.folder))
         except OSError as e:
-            log.warning('cannot read %s: %s', self.dir, e)
+            log.warning('cannot read %s: %s', self.folder, e)
             return
         for e in entries:
             try:
@@ -99,7 +104,7 @@ class FileCache:
                             # The last run ended between the last chunk and the check.
                             p = pt.finalize()
                             st = os.stat(p)
-                            fresh[os.path.basename(p)] = [pt.sha, st.st_size, st.st_mtime_ns, 'remote']
+                            fresh[_key(p)] = [pt.sha, st.st_size, st.st_mtime_ns, 'remote']
                             self.by_sha[pt.sha] = (p, st.st_size, st.st_mtime_ns)
                         else:
                             self.parked[pt.sha] = p
@@ -113,7 +118,7 @@ class FileCache:
                     st = e.stat()
                     if st.st_size > self.cfg.max_file_any:
                         continue
-                    known = self.index.get(n)
+                    known = self.index.get(_key(n))
                     # size and mtime together: a file whose content changed but kept both is a
                     # file someone built to be mistaken for another one, and it would have to
                     # survive our own writes, which always produce a new name
@@ -125,7 +130,7 @@ class FileCache:
                     # A file we cannot place, because the index is gone or someone put it here, counts
                     # as local, so prune leaves it alone. Keeping a file too long costs disk;
                     # deleting one of the user's costs the file.
-                    fresh[n] = [sha, st.st_size, st.st_mtime_ns, known[3] if known else 'local']
+                    fresh[_key(n)] = [sha, st.st_size, st.st_mtime_ns, known[3] if known else 'local']
                     self.by_sha[sha] = (p, st.st_size, st.st_mtime_ns)
             except OSError:
                 pass
@@ -133,10 +138,25 @@ class FileCache:
         self._save_index()
         if self.by_sha:
             log.info('file cache: %d file(s) in %s (%d digested, %d from the index)',
-                     len(self.by_sha), self.dir, hashed, len(self.by_sha) - hashed)
+                     len(self.by_sha), self.folder, hashed, len(self.by_sha) - hashed)
 
     def _inside(self, path: str) -> bool:
-        return os.path.dirname(os.path.abspath(path)) == str(self.dir.resolve())
+        """Is this file in files_dir? Its folder is resolved as files_dir was, because a file copied in
+        Explorer carries whatever spelling of the folder the user went there by."""
+        folder = os.path.dirname(path)
+        if os.path.normcase(os.path.realpath(folder)) == os.path.normcase(self.folder):
+            return True
+        try:
+            # A share of this PC leads to the same folder under a path that resolves to itself.
+            return os.path.samefile(folder, self.folder)
+        except OSError:
+            return False
+
+    def _among(self, name: str, paths) -> bool:
+        """Is the file `name` of files_dir one of `paths`? The names are compared first, because
+        resolving a folder can mean asking a network drive."""
+        name = os.path.normcase(name)
+        return any(os.path.normcase(os.path.basename(p)) == name and self._inside(p) for p in paths)
 
     def put(self, sha: str, path: str, origin: str = 'local'):
         """Record content we hold. `origin` says whether we received it, which is what prune asks."""
@@ -144,11 +164,12 @@ class FileCache:
             st = os.stat(path)
         except OSError:
             return
+        inside = self._inside(path)
         with self.lock:
             self.by_sha[sha] = (path, st.st_size, st.st_mtime_ns)
-            if self._inside(path):
+            if inside:
                 # The digest is known already, so the next start does not recompute it.
-                self.index[os.path.basename(path)] = [sha, st.st_size, st.st_mtime_ns, origin]
+                self.index[_key(path)] = [sha, st.st_size, st.st_mtime_ns, origin]
                 self._save_index()
 
     def get(self, sha: str):
@@ -185,7 +206,7 @@ class FileCache:
             # This is exactly the case where mtime moves without the content changing, so both
             # records have to be told, or the file would count as changed, here and at the next start.
             self.by_sha[sha] = (path, st.st_size, st.st_mtime_ns)
-            known = self.index.get(os.path.basename(path))
+            known = self.index.get(_key(path))
             if known:
                 known[1:3] = [st.st_size, st.st_mtime_ns]
                 self._save_index()
@@ -232,7 +253,7 @@ class FileCache:
             # Windows, so this is one syscall for the whole folder instead of one per file.
             entries = []
             counted = 0
-            for e in os.scandir(self.dir):
+            for e in os.scandir(self.folder):
                 n, p = e.name, e.path
                 if n.endswith('.part.json') or n.endswith('.json.tmp'):
                     continue                                # handled with their .part
@@ -240,11 +261,9 @@ class FileCache:
                     continue
                 st = e.stat()
                 counted += st.st_size                       # the budget sees the whole folder
-                if p in keep:
-                    continue
-                known = self.index.get(n)
+                known = self.index.get(_key(n))
                 removable = n.endswith('.part') or (known is not None and known[3] == 'remote')
-                if removable:
+                if removable and not self._among(n, keep):
                     entries.append((st.st_mtime, st.st_size, p))
             entries.sort()                                  # oldest first
             now = time.time()
@@ -268,7 +287,7 @@ class FileCache:
                     total -= size
                     removed += 1
                     with self.lock:
-                        self.index.pop(os.path.basename(p), None)
+                        self.index.pop(_key(p), None)
                         for k, v in list(self.by_sha.items()):
                             if v[0] == p:
                                 del self.by_sha[k]
@@ -277,6 +296,6 @@ class FileCache:
             if removed:
                 with self.lock:
                     self._save_index()
-                log.info('prune: removed %d old file(s) from %s', removed, cfg.files_dir)
+                log.info('prune: removed %d old file(s) from %s', removed, self.folder)
         except Exception as e:
             log.info('prune failed: %s', e)

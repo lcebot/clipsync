@@ -141,73 +141,99 @@ def _save_capture(cache: FileCache, data: bytes, ext: str, mime: str) -> Item:
     return Item.from_path(path, mime, sha)
 
 
+def _format_handle(fmt: int):
+    """The handle of one format on the open clipboard, or None. A program that renders a format only
+    when it is asked for does so in here."""
+    return user32.GetClipboardData(fmt) if user32.IsClipboardFormatAvailable(fmt) else None
+
+
+def _grab(passed_over):
+    """
+    The highest-value content as the clipboard holds it: (CF_HDROP, paths), (_CF_PNG, bytes),
+    (CF_DIB, bytes), (_CF_UNICODETEXT, text) or (None, None). `passed_over` is a list of paths of no
+    use to the caller, which has the next best content instead.
+
+    The clipboard is open only while memory is copied out of it, because every other program waits
+    for as long as it is. Everything that reads a disk or converts anything is `read`'s.
+    """
+    if not _open_clipboard():
+        raise ClipboardBusy
+    try:
+        h = _format_handle(CF_HDROP)
+        if h:
+            paths = []
+            for i in range(_shell32.DragQueryFileW(h, 0xFFFFFFFF, None, 0)):
+                buf = ctypes.create_unicode_buffer(32768)
+                _shell32.DragQueryFileW(h, i, buf, 32768)
+                paths.append(buf.value)
+            if paths and paths != passed_over:
+                return CF_HDROP, paths
+        h = _format_handle(_CF_PNG)
+        if h:
+            data = _global_bytes(h)
+            if data[:8] == b'\x89PNG\r\n\x1a\n':
+                return _CF_PNG, data
+        h = _format_handle(CF_DIB)
+        if h:
+            return CF_DIB, _global_bytes(h)
+        h = _format_handle(_CF_UNICODETEXT)
+        if h:
+            p = kernel32.GlobalLock(h)
+            if p:
+                try:
+                    return _CF_UNICODETEXT, ctypes.wstring_at(p)
+                finally:
+                    kernel32.GlobalUnlock(h)
+        return None, None
+    finally:
+        user32.CloseClipboard()
+
+
 def read(cfg: Cfg, cache: FileCache):
     """
     Highest-value content on the clipboard: file > image > text. None if nothing usable.
     Images that only exist in memory are written to files_dir so they can be served later.
     Raises ClipboardBusy when another program does not let go of the clipboard.
     """
-    if not _open_clipboard():
-        raise ClipboardBusy
-    try:
-        # 1. files copied in Explorer (or any app that offers CF_HDROP). Every file of the copy
-        # goes, as one clip. A folder is skipped with everything in it: walking a tree, whatever
-        # its depth and however many entries it holds, is not something a clipboard copy should
-        # set off.
-        if user32.IsClipboardFormatAvailable(CF_HDROP):
-            h = user32.GetClipboardData(CF_HDROP)
-            if h:
-                n = _shell32.DragQueryFileW(h, 0xFFFFFFFF, None, 0)
-                files = []
-                for i in range(n):
-                    buf = ctypes.create_unicode_buffer(32768)
-                    _shell32.DragQueryFileW(h, i, buf, 32768)
-                    path = buf.value
-                    if os.path.isfile(path):
-                        files.append(Item.from_path(path))
-                    else:
-                        log.info('skip %s: not a file', path)
-                if files:
-                    # All or nothing: over the larger limit, no peer could take the whole copy, and
-                    # a part of it is not what the user copied.
-                    total = sum(f.size for f in files)
-                    if total > cfg.max_file_any:
-                        log.info('skip a copy of %d file(s): %d bytes > every limit', len(files), total)
-                        return None
-                    return files[0] if len(files) == 1 else Item.group(files)
-        # 2. an image (screenshot tool, browser "copy image", ...)
-        png = None
-        if user32.IsClipboardFormatAvailable(_CF_PNG):
-            h = user32.GetClipboardData(_CF_PNG)
-            if h:
-                data = _global_bytes(h)
-                if data[:8] == b'\x89PNG\r\n\x1a\n':
-                    png = data
-        if png is None and user32.IsClipboardFormatAvailable(CF_DIB):
-            h = user32.GetClipboardData(CF_DIB)
-            if h:
-                bmp = _dib_to_bmp(_global_bytes(h))
-                try:
-                    png = bmp_to_png(bmp)
-                except OSError as e:
-                    # A DIB layout WIC does not read still travels, as the BMP it already is.
-                    log.info('DIB to PNG conversion failed, sending the BMP: %s', e)
-                    return _save_capture(cache, bmp, '.bmp', 'image/bmp')
-        if png is not None:
-            return _save_capture(cache, png, '.png', 'image/png')
-        # 3. text
-        if user32.IsClipboardFormatAvailable(_CF_UNICODETEXT):
-            h = user32.GetClipboardData(_CF_UNICODETEXT)
-            if h:
-                p = kernel32.GlobalLock(h)
-                if p:
-                    try:
-                        return Item('text', text=ctypes.wstring_at(p).replace('\r\n', '\n'))
-                    finally:
-                        kernel32.GlobalUnlock(h)
-        return None
-    finally:
-        user32.CloseClipboard()
+    fmt, data = _grab(None)
+    # 1. files copied in Explorer (or any app that offers CF_HDROP). Every file of the copy goes, as
+    # one clip. A folder is skipped with everything in it: walking a tree, whatever its depth and
+    # however many entries it holds, is not something a clipboard copy should set off.
+    while fmt == CF_HDROP:
+        files = []
+        for path in data:
+            if os.path.isfile(path):
+                files.append(Item.from_path(path))
+            else:
+                log.info('skip %s: not a file', path)
+        if files:
+            # All or nothing: over the larger limit, no peer could take the whole copy, and a part of
+            # it is not what the user copied.
+            total = sum(f.size for f in files)
+            if total > cfg.max_file_any:
+                log.info('skip a copy of %d file(s): %d bytes > every limit', len(files), total)
+                return None
+            return files[0] if len(files) == 1 else Item.group(files)
+        # Not one file among them. Asked again rather than grabbed along with the paths, because the
+        # image or text beside them is rarely wanted and can be costly to render. A copy made in the
+        # meantime has other paths, which are then looked at in the same way.
+        fmt, data = _grab(data)
+    # 2. an image (screenshot tool, browser "copy image", ...)
+    if fmt == _CF_PNG:
+        return _save_capture(cache, data, '.png', 'image/png')
+    if fmt == CF_DIB:
+        bmp = _dib_to_bmp(data)
+        try:
+            png = bmp_to_png(bmp)
+        except OSError as e:
+            # A DIB layout WIC does not read still travels, as the BMP it already is.
+            log.info('DIB to PNG conversion failed, sending the BMP: %s', e)
+            return _save_capture(cache, bmp, '.bmp', 'image/bmp')
+        return _save_capture(cache, png, '.png', 'image/png')
+    # 3. text
+    if fmt == _CF_UNICODETEXT:
+        return Item('text', text=data.replace('\r\n', '\n'))
+    return None
 
 
 def _set_clipboard_data(fmt: int, data: bytes) -> bool:

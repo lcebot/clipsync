@@ -55,7 +55,7 @@ __all__ = [
     'T_RELAY_ASK', 'T_RELAY_OK', 'T_RELAY_NO',
     'T_PEERS',
     'BYE_IDLE', 'PROTOCOL_VERSION', 'READ_TIMEOUT', 'HANDSHAKE_TIMEOUT', 'HANDSHAKE_READ_TIMEOUT',
-    'AuthError', 'SecureChannel', 'audit_hello_sent',
+    'AuthError', 'SecureChannel', 'VersionMismatch', 'audit_hello_sent',
 ]
 
 
@@ -372,6 +372,11 @@ class AuthError(ConnectionError):
     """
 
 
+class VersionMismatch(ConnectionError):
+    """The peer's HELLO names another protocol version. The handshake held, so its key is right, which
+    is why a pairing provider tells this apart from every other ending."""
+
+
 class SecureChannel:
     """
     One TCP connection, opened with the Noise handshake and then carrying AEAD frames.
@@ -504,7 +509,7 @@ class SecureChannel:
             raise ConnectionError('expected HELLO')
         hello = json.loads(payload.decode('utf-8'))
         if hello.get('v') != PROTOCOL_VERSION:
-            raise ConnectionError('protocol version mismatch (peer speaks %s, we speak %d)'
+            raise VersionMismatch('protocol version mismatch (peer speaks %s, we speak %d)'
                                   % (hello.get('v'), PROTOCOL_VERSION))
         claimed = hello.get('device')
         if (claimed is not None or not self.pairing) and claimed != self.device:

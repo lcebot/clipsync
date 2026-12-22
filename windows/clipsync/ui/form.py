@@ -323,17 +323,18 @@ class SettingsForm:
         for key, high in _BLANK_IS_ZERO.items():
             text = self.fields[key].get()
             problems[key] = None if not text else check_range(text, 1, high)
+        texts = {key: problem_text(problems.get(key), _UNITS.get(key, 1)) for key in self.fields}
         # The LAN limit is at least the internet one, as on Android: a device on the LAN is never the
         # one a copy is too large for while one on the internet can take it.
         internet, lan = raw.get('max_file_bytes'), raw.get('max_file_bytes_local')
-        if (not problems.get('max_file_bytes') and not problems.get('max_file_bytes_local')
+        if (not texts['max_file_bytes'] and not texts['max_file_bytes_local']
                 and isinstance(internet, int) and isinstance(lan, int) and lan < internet):
-            problems['max_file_bytes_local'] = t('problem_lan_below_internet',
-                                                 '%d MB' % (internet // (1024 * 1024)))
+            texts['max_file_bytes_local'] = t('problem_lan_below_internet',
+                                              '%d MB' % (internet // (1024 * 1024)))
 
         ok = True
         for key, field in self.fields.items():
-            ok &= field.show(problem_text(problems.get(key), _UNITS.get(key, 1)))
+            ok &= field.show(texts[key])
 
         # The own list first: the peer list is checked against it, so it has to be current.
         own = {normalise_peer(v) for v in self.own_list.values()}

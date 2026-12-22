@@ -52,7 +52,8 @@ def retry_denied(action, *args, **kwargs):
     """
     Call a file operation, trying again for a moment while Windows denies it. A file that is open
     cannot be replaced, and one that is being replaced cannot be opened, so the settings window and
-    the service each get in the way of the other for an instant.
+    the service each get in the way of the other for an instant, as does whoever reads a file that has
+    just arrived in the way of its renaming.
     """
     deadline = time.monotonic() + 1.0
     while True:

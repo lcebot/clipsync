@@ -1,11 +1,12 @@
 """
 ClipSync - an incoming file on disk while it is incomplete, and the chunks it is counted in.
 """
+import contextlib
 import json
 import os
 import threading
-import time
 
+from clipsync.config.private_file import retry_denied
 from clipsync.config.settings import CHUNK
 from clipsync.files.offer import Offer, sha256_file, unique_path
 
@@ -62,6 +63,10 @@ class Partial:
         self.have = set(have)
         self.finalized = False
         self.discarded = False
+        # finalize() is hashing the file outside the lock. Every chunk is in by then, so nothing a
+        # reader looks at changes; the flag only keeps a second finalizer and keep() from acting on a
+        # file whose verdict is still out.
+        self.finalizing = False
         self.first_chunk_claimed = False      # see claim_first_chunk()
         self.unsaved = 0
 
@@ -171,36 +176,53 @@ class Partial:
                 self.save_map()
 
     def finalize(self) -> str:
-        """Verify the whole file, drop the .part suffix.  Raises ValueError on a hash mismatch, with
-        the file discarded, and OSError when it cannot be read or renamed."""
+        """
+        Verify the whole file, drop the .part suffix.  Raises ValueError on a hash mismatch, with the
+        file discarded, and OSError when it cannot be read or renamed.
+
+        The hash runs outside the lock, because it reads the whole file and the relay's serve threads
+        take that lock for every chunk of this very file; they only need `have`, which is full and
+        stays so. The decision to hash and the rename are each taken under the lock, with `finalizing`
+        marking the window between.
+        """
         with self.lock:
-            self.save_map()
-            if sha256_file(self.part) != self.sha:
-                self.discarded = True
-                Partial.remove(self.part)
+            while self.finalizing:
+                self.cond.wait()
+            if self.finalized:
+                return self.final
+            if self.discarded:
                 raise ValueError('hash mismatch after reassembly')
-            final = unique_path(os.path.dirname(self.part), os.path.basename(self.final),
-                                ignore_part=self.part)
-            # Windows does not rename a file somebody has open, and a relay waiter reading a chunk
-            # or a virus scanner looking at the new file has it open for a moment.
-            deadline = time.monotonic() + 1.0
-            while True:
-                try:
-                    os.replace(self.part, final)
-                    break
-                except PermissionError:
-                    if time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.02)
-            Partial.remove(self.part)             # what is left of it, which is the map
-            self.finalized = True
-            self.part = final + '.part'
-            return final
+            self.save_map()
+            self.finalizing = True
+        try:
+            intact = sha256_file(self.part) == self.sha
+            # Windows does not rename or delete a file somebody has open, and a relay waiter reading a
+            # chunk or a virus scanner looking at the new file has it open for a moment. The lock stays
+            # held over the retries, so that no reader opens it anew and the ones at work run out.
+            with self.lock:
+                if not intact:
+                    self.discarded = True
+                    with contextlib.suppress(OSError):
+                        retry_denied(os.remove, self.part)
+                    Partial.remove(self.part)         # what is left of it, which is the map
+                    raise ValueError('hash mismatch after reassembly')
+                final = unique_path(os.path.dirname(self.part), os.path.basename(self.final),
+                                    ignore_part=self.part)
+                retry_denied(os.replace, self.part, final)
+                Partial.remove(self.part)             # the map, here too
+                self.finalized = True
+                self.part = final + '.part'
+                return final
+        finally:
+            with self.lock:
+                self.finalizing = False
+                self.cond.notify_all()                # a second finalizer, which then finds the verdict
 
     def keep(self):
         """Stop for now but leave .part + map on disk so the transfer can resume later."""
         with self.lock:
-            if self.resumable:
+            # Not while finalizing: the map is about to be dropped, or deleted with the file.
+            if self.resumable and not self.finalizing:
                 self.save_map()
             # a resumed transfer may announce its first chunk again (see claim_first_chunk)
             self.first_chunk_claimed = False
@@ -218,15 +240,15 @@ class Partial:
 
         A chunk in `self.have` has been fully written; chunks occupy disjoint ranges, so reading
         from a separate file handle while another connection is writing a *different* chunk is safe.
-        After finalize() the file has been renamed; use `self.final` in that case.
+        The file is opened under the lock, because finalize() renames it there, and read outside.
         """
         with self.lock:
             if idx not in self.have:
                 raise ValueError(f'chunk {idx} not received yet')
-            path = self.final if self.finalized else self.part
+            f = open(self.final if self.finalized else self.part, 'rb')
         pos = idx * CHUNK
         want = min(CHUNK, self.size - pos)
-        with open(path, 'rb') as f:
+        with f:
             f.seek(pos)
             data = f.read(want)
         if len(data) != want:

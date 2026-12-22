@@ -69,7 +69,7 @@ class Pairing:
 
         bad = check_psk(answer.get('psk', ''))
         if bad is not None:
-            messagebox.showerror(t('pair_join_title'), problem_text(bad) or bad, parent=self.root)
+            messagebox.showerror(t('pair_join_title'), problem_text(bad), parent=self.root)
             return
         # Saved straight away, like Android.
         patch = {'psk': answer['psk'].strip().lower()}

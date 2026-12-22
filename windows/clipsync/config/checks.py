@@ -2,13 +2,44 @@
 ClipSync - what a setting may hold: reading the loose forms a hand-edited file can carry, and one
 check per field.
 
-The check_* functions mirror Config.kt's on the Android side one for one, including the wording of
-the messages: the same rule explained two different ways is the same bug reported twice. They return
-None when the value is good and a short lower-case phrase when it is not, so a caller can write
-"port: " + problem.
+The check_* functions mirror Config.kt's on the Android side one for one. They return None when the
+value is good and a Problem when it is not, which the log prints as it is and the settings window words
+for itself (clipsync.ui.problems).
 """
+import dataclasses
+import enum
 import ipaddress
 import re
+
+
+class ProblemKind(enum.Enum):
+    """What can be wrong with a setting. The value is the sentence the log prints, a lower-case phrase
+    that can follow "port: ", with a place for each of the problem's values."""
+    REQUIRED = 'required'
+    NOT_WHOLE_NUMBER = 'must be a whole number'
+    OUT_OF_RANGE = 'must be between {} and {}{}'                  # low, high, the unit with a space before it
+    BAD_PSK = 'must be 64 hex characters ({} given)'
+    WITH_SCHEME = 'just the host or address, without http://'
+    INTERFACE_NAME = 'an interface name means nothing on another device'
+    PORT_IN_ADDRESS = 'the port has its own field'
+    HOST_TOO_LONG = 'too long for a host name'
+    BAD_HOST_NAME = 'not a valid host name'
+    LISTED_TWICE = 'listed twice: {}'
+    OWN_ADDRESS = 'that is this device: {}'
+    NO_ADDRESS = 'add an address, or turn direct connections off'
+    NO_PATH = 'add an address, or turn local network discovery on'
+    BAD_CHARACTERS = 'cannot contain {}'
+    BAD_FOLDER = 'not a valid path'
+
+
+@dataclasses.dataclass(frozen=True)
+class Problem:
+    """Why a value is refused: the kind, and what its sentence names."""
+    kind: ProblemKind
+    values: tuple = ()
+
+    def __str__(self):
+        return self.kind.value.format(*self.values)
 
 
 _TRUE_WORDS = ('1', 'true', 'yes', 'on')
@@ -60,26 +91,22 @@ def check_peer(s: str):
     equally valid, and the service resolves them all the same way."""
     t = normalise_peer(s)
     if not t:
-        return 'required'
+        return Problem(ProblemKind.REQUIRED)
     if '://' in t:
-        return 'just the host or address, without http://'
+        return Problem(ProblemKind.WITH_SCHEME)
     if '%' in t:
-        return 'an interface name means nothing on another device'
+        return Problem(ProblemKind.INTERFACE_NAME)
     if _is_ip_literal(t):
         return None                                   # covers IPv4 and every IPv6 form
     # only now can a colon mean a port: an IPv6 literal is nothing but colons
     if re.fullmatch(r'.+:\d+', t):
-        return 'the port has its own field'
+        return Problem(ProblemKind.PORT_IN_ADDRESS)
     h = t[:-1] if t.endswith('.') else t              # a trailing dot is legal
     if len(h) > 253:
-        return 'too long for a host name'
+        return Problem(ProblemKind.HOST_TOO_LONG)
     for label in h.split('.'):
-        if not label or len(label) > 63:
-            return 'not a valid host name'
-        if label.startswith('-') or label.endswith('-'):
-            return 'not a valid host name'
-        if not re.fullmatch(r'[a-z0-9-]+', label):
-            return 'not a valid host name'
+        if not re.fullmatch(r'[a-z0-9-]{1,63}', label) or label.startswith('-') or label.endswith('-'):
+            return Problem(ProblemKind.BAD_HOST_NAME)
     return None
 
 
@@ -106,27 +133,26 @@ def _check_addresses(stored, *, allow_empty: bool, own=None):
             return problem
         t = normalise_peer(s)
         if t in seen:
-            return 'listed twice: ' + t
+            return Problem(ProblemKind.LISTED_TWICE, (t,))
         if t in own:
-            return 'that is this device: ' + t
+            return Problem(ProblemKind.OWN_ADDRESS, (t,))
         seen.append(t)
     if not any_entry and not allow_empty:
-        return 'add an address, or turn direct connections off'
+        return Problem(ProblemKind.NO_ADDRESS)
     return None
 
 
 def check_range(s: str, low, high, unit: str = ''):
-    """Integer in [low, high]; unit only decorates the message."""
+    """Integer in [low, high]; unit only decorates the log's sentence."""
     s = str(s).strip()
     if not s:
-        return 'required'
+        return Problem(ProblemKind.REQUIRED)
     try:
         v = int(s)
     except ValueError:
-        return 'must be a whole number'
-    u = (' ' + unit) if unit else ''
+        return Problem(ProblemKind.NOT_WHOLE_NUMBER)
     if v < low or v > high:
-        return 'must be between {} and {}{}'.format(low, high, u)
+        return Problem(ProblemKind.OUT_OF_RANGE, (low, high, ' ' + unit if unit else ''))
     return None
 
 
@@ -137,9 +163,9 @@ def check_port(s: str):
 def check_psk(s: str):
     s = str(s).strip()
     if not s:
-        return 'required'
+        return Problem(ProblemKind.REQUIRED)
     if not re.fullmatch(r'[0-9a-fA-F]{64}', s):
-        return 'must be 64 hex characters ({} given)'.format(len(s))
+        return Problem(ProblemKind.BAD_PSK, (len(s),))
     return None
 
 
@@ -149,7 +175,7 @@ def _check_files_dir(s: str):
     """
     s = str(s).strip()
     if not s:
-        return 'required'
+        return Problem(ProblemKind.REQUIRED)
     # Only the characters Windows refuses outright, and only after a drive letter's colon has been
     # accounted for. Whether the folder exists is not checked on purpose: it is created at start-up,
     # and refusing to save a path on a drive that happens not to be mounted right now would be worse
@@ -159,9 +185,9 @@ def _check_files_dir(s: str):
     if ':' in tail:
         bad.add(':')
     if bad:
-        return 'cannot contain ' + ' '.join(sorted(bad))
+        return Problem(ProblemKind.BAD_CHARACTERS, (' '.join(sorted(bad)),))
     if any(ord(c) < 32 for c in s):
-        return 'not a valid path'
+        return Problem(ProblemKind.BAD_FOLDER)
     return None
 
 
@@ -183,7 +209,7 @@ def is_self(address: str, own) -> bool:
 
 def check_all(raw: dict, *, discovery: bool = None, direct: bool = None) -> dict:
     """
-    Every field, as {key: problem} for the ones that fail. The two switches can be passed in by a UI
+    Every field, as {key: Problem} for the ones that fail. The two switches can be passed in by a UI
     that holds them as checkboxes; left out, they are read from the values.
 
     `direct` is a stored key here and not merely "the list is non-empty", matching Android. Without
@@ -217,5 +243,5 @@ def check_all(raw: dict, *, discovery: bool = None, direct: bool = None) -> dict
     if not discovery and not direct:
         # Same invariant as Config.from() on Android: with neither half enabled nothing can be
         # reached. Reported against peers because that is the half the user can act on here.
-        problems['peers'] = 'add an address, or turn local network discovery on'
+        problems['peers'] = Problem(ProblemKind.NO_PATH)
     return {k: v for k, v in problems.items() if v is not None}

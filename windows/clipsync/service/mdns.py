@@ -5,7 +5,7 @@ import logging
 import time
 
 from clipsync.config.settings import Cfg
-from clipsync.network.addresses import local_addresses
+from clipsync.network.addresses import local_addresses, open_zeroconf
 from clipsync.network.channel import PROTOCOL_VERSION
 from clipsync.security.identity import node_name
 
@@ -25,7 +25,7 @@ def mdns_thread(cfg: Cfg):
     arbitrate against and nothing here waits on a resolver.
     """
     try:
-        from zeroconf import IPVersion, ServiceInfo, Zeroconf
+        from zeroconf import ServiceInfo
     except ImportError:
         log.warning('mDNS disabled: \'zeroconf\' not installed (pip install zeroconf)')
         return
@@ -80,11 +80,7 @@ def mdns_thread(cfg: Cfg):
         # later is invisible to it, so re-registering on the old instance would keep announcing on
         # the old sockets only. Recreating it is what makes a new network actually see us.
         stop()
-        try:
-            zc = Zeroconf(ip_version=IPVersion.All)
-        except Exception as e:
-            log.warning('mDNS dual-stack init failed (%s), retrying IPv4 only', e)
-            zc = Zeroconf(ip_version=IPVersion.V4Only)
+        zc = open_zeroconf()
         info = ServiceInfo(_MDNS_TYPE, f'{name}.{_MDNS_TYPE}', addresses=addrs, port=cfg.port,
                            properties=props, server=f'{host}.local.')
         zc.register_service(info, allow_name_change=True)

@@ -1,12 +1,15 @@
 """
-ClipSync - the two things the service and the pairing window both need from the network of this PC:
-the addresses it can be reached at, and sole ownership of a listening port.
+ClipSync - the three things the service and the pairing window both need from the network of this PC:
+the addresses it can be reached at, mDNS on it, and sole ownership of a listening port.
 
 Free of side effects, because the settings window imports clipsync.network.pairing.
 """
 import ipaddress
+import logging
 import os
 import socket
+
+log = logging.getLogger('clipsync')
 
 
 def local_addresses() -> list:
@@ -40,6 +43,17 @@ def local_addresses() -> list:
 
     out.sort(key=rank)
     return out
+
+
+def open_zeroconf():
+    """A Zeroconf on both address families, or on IPv4 alone on a PC where that cannot be had, such as
+    one with IPv6 switched off. Raises ImportError without the 'zeroconf' package."""
+    from zeroconf import IPVersion, Zeroconf
+    try:
+        return Zeroconf(ip_version=IPVersion.All)
+    except Exception as e:
+        log.warning('mDNS dual-stack init failed (%s), retrying IPv4 only', e)
+        return Zeroconf(ip_version=IPVersion.V4Only)
 
 
 def exclusive_bind(sock: socket.socket):
