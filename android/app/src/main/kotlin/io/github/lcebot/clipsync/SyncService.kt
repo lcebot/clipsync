@@ -49,6 +49,7 @@ import io.github.lcebot.clipsync.service.StatusPublisher
 import io.github.lcebot.clipsync.sync.ClipboardBridge
 import io.github.lcebot.clipsync.sync.FileExchange
 import io.github.lcebot.clipsync.sync.FrameRouter
+import io.github.lcebot.clipsync.sync.HeldFiles
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -213,7 +214,7 @@ class SyncService : Service() {
         // Assembled before the clipboard listener is registered, because the listener's first fire
         // goes straight into ClipboardBridge.
         clip = ClipboardBridge(this, clipboard, lock, device, peers, clipHost)
-        files = FileExchange(this, cache, clip, device, peers, activity, fileTimer)
+        files = FileExchange(this, HeldFiles(this, cache, clip, fileTimer), clip, device, peers, activity, fileTimer)
         frames = FrameRouter(clip, files, peers, keys, status::refresh)
 
         clipboard.addPrimaryClipChangedListener(clipListener)

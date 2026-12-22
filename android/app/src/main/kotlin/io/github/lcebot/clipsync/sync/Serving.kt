@@ -2,7 +2,6 @@ package io.github.lcebot.clipsync.sync
 
 import android.content.Context
 import io.github.lcebot.clipsync.base.Clock
-import io.github.lcebot.clipsync.base.FileRef
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.files.ChunkSource
@@ -20,14 +19,12 @@ import java.io.IOException
  * The data connections peers open to this device: what they push goes to the [Fetch] it belongs to, and
  * what they pull is read from a file here, or from one that is still arriving when this device relays
  * it.
- *
- * @param refFor a file this device can serve, wherever it is, or null
  */
 internal class Serving internal constructor(
     private val ctx: Context,
     private val fetches: Fetches,
     private val relay: RelayServing,
-    private val refFor: (String) -> FileRef?,
+    private val held: HeldFiles,
 ) {
     /** Connections a peer opened to pull a file from this device, and has not got all of yet. */
     private val pulls = java.util.concurrent.atomic.AtomicInteger()
@@ -122,7 +119,7 @@ internal class Serving internal constructor(
             serveRelayPull(c, to, sha, msg, arriving)
             return
         }
-        val f = refFor(sha)
+        val f = held.find(sha)
         if (f == null) {
             Logger.w("pull: " + Frames.shortSha(sha) + " not available any more")
             c.sendJson(Wire.T_ABORT, Frames.shaMsg(sha).put("reason", "not available any more"))

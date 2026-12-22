@@ -2,7 +2,6 @@ package io.github.lcebot.clipsync.sync
 
 import android.content.Context
 import io.github.lcebot.clipsync.base.Amount
-import io.github.lcebot.clipsync.base.FileRef
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.files.Offer
@@ -36,23 +35,12 @@ internal class RelayServing internal constructor(
     private val device: DeviceState,
     private val peers: PeerRegistry,
     private val waits: RelayWaits,
+    private val held: HeldFiles,
     private val host: Host,
 ) {
 
     /** What passing files on needs from the file exchange it is part of. */
     internal interface Host {
-        /** A file we can serve, wherever it is: still offered, recently sent, or in the cache. */
-        fun refFor(sha: String): FileRef?
-
-        /** Remember this file as offered, so a WANT for it can be answered. */
-        fun rememberOffered(sha: String, f: FileRef)
-
-        /** Is the complete file already in the cache? Asked in [whenKnown] only. */
-        fun cached(sha: String): Boolean
-
-        /** Run `then` once [cached] and [refFor] can answer for `sha` without reading the file, unless `l` has closed. */
-        fun whenKnown(l: Link, sha: String, then: () -> Unit)
-
         /** This device's own download of the file once it has a first chunk, until it has the last. */
         fun arriving(sha: String): Partial?
 
@@ -110,10 +98,10 @@ internal class RelayServing internal constructor(
         accepted.compute(sha) { _, w -> (w ?: ConcurrentHashMap.newKeySet<Link>()).apply { add(l) } }
         if (lifted) waivedShas.add(sha)
         Logger.i("relay: accepted " + Frames.shortSha(sha) + " for " + Node.shortId(l.peerDevice()))
-        host.whenKnown(l, sha) {
+        held.ask(c, sha) { look ->
             // If we already have the file, offer immediately. Not for a file of our own, which may be one of
             // another app that lets us read it no more, and would end the wait with nothing to pull.
-            if (host.cached(sha)) {
+            if (look.received(sha) != null) {
                 offerToWaiters(sha)
             } else {
                 // Every chunk may be in with only the last step missing. Otherwise the offer comes with the
@@ -156,14 +144,14 @@ internal class RelayServing internal constructor(
         val waiters = accepted.remove(sha)
         val waived = waivedShas.remove(sha)
         if (waiters == null || waiters.isEmpty()) return
-        val f = host.refFor(sha)
+        val f = held.find(sha)
         if (f == null) {
             // Gone or changed since it was filed. Said at once, or the waiter would only move on when its
             // start timeout has passed.
             refuse(waiters, sha, Fetch.End.FAILED)
             return
         }
-        host.rememberOffered(sha, f)
+        held.offer(f)
         offerTo(waiters, f.name, f.mime, f.size, sha, waived, early = false)
     }
 

@@ -39,19 +39,13 @@ internal class GroupFetch(offer: Offer, place: Offer.Place, var origin: Link) {
  * across a call into [Host]. A group handed to [Host.complete] has left the map, so nothing changes it
  * any longer.
  */
-internal class Groups internal constructor(private val host: Host) {
+internal class Groups internal constructor(private val held: HeldFiles, private val host: Host) {
     internal interface Host {
         /** Get one member from the peer at `l`. */
         fun fetch(l: Link, o: Offer)
 
-        /** Where the file `o` offers is on this device, as it was offered, or null. May read the file. */
-        fun onHand(o: Offer): Uri?
-
-        /**
-         * Run `then`, which looks at the files `shas` name: at once, or on the thread that reads files when
-         * one of them has to be read for that.
-         */
-        fun onceRead(shas: List<String>, then: () -> Unit)
+        /** Where the file `o` offers is on this device, as it was offered, or null. */
+        fun onHand(look: HeldFiles.Look, o: Offer): Uri?
 
         /** Every member of `g` is here. */
         fun complete(g: GroupFetch)
@@ -104,8 +98,8 @@ internal class Groups internal constructor(private val host: Host) {
             step(g, again)
             return
         }
-        host.onceRead(shas) {
-            lookAgain(g)
+        held.ask(shas) { look ->
+            lookAgain(g, look)
             step(g, again)
         }
     }
@@ -145,9 +139,9 @@ internal class Groups internal constructor(private val host: Host) {
      * is fetched like any other, once: a file that something removes each time it arrives ends the group
      * instead of being fetched for ever.
      */
-    private fun lookAgain(g: GroupFetch) {
+    private fun lookAgain(g: GroupFetch, look: HeldFiles.Look) {
         val members = synchronized(this) { HashMap(g.members) }
-        val found = members.mapValues { (_, o) -> host.onHand(o) }
+        val found = members.mapValues { (_, o) -> host.onHand(look, o) }
         val lost = members.filterKeys { found[it] == null }.values.mapTo(HashSet()) { it.sha }
         synchronized(this) {
             // Over, or another thread has looked and fetches what is lost.
