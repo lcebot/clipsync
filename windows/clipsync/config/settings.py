@@ -145,8 +145,8 @@ def write_config(values: dict, path: str = CONFIG_PATH, check=None) -> str:
 def save_schedule(sched: Schedule, computed_from: str, path: str = CONFIG_PATH) -> str:
     """Write a new key schedule, leaving every other setting alone.
 
-    The equivalent of Config.save() on Android. The PSK field itself changes when a promotion swaps
-    the key, so it is included. Does NOT raise on a missing file; every field has a default.
+    The equivalent of ConfigFile.saveIf() on Android. The PSK field itself changes when a promotion
+    swaps the key, so it is included. Does NOT raise on a missing file; every field has a default.
 
     `computed_from` is the key the caller was on when it worked the schedule out. Between Apply in the
     settings window and the restart that follows, the service still holds the key that Apply has just

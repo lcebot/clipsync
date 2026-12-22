@@ -30,7 +30,7 @@ internal class Setting<T : Any> private constructor(
         private val HEX: (String) -> String? = { it.lowercase() }
         // Superseded keys are a comma list like the addresses, because Properties holds strings and this
         // is the shape the file already uses for one.
-        private val LIST: (String) -> List<String>? = { Config.peerList(it) }
+        private val LIST: (String) -> List<String>? = { ConfigChecks.peerList(it) }
 
         val PEERS = Setting("peers", "", LIST)
         val DIRECT = Setting("direct", "false", FLAG)                   // nothing to dial until the user adds an address
@@ -43,7 +43,7 @@ internal class Setting<T : Any> private constructor(
          */
         val PSK_ROTATE = Setting("psk_rotate", "true", FLAG)
         val RELAY_OPT_OUT = Setting("relay_opt_out", "false", FLAG)
-        /** When the current key became active; 0 is "unknown", which [Config.schedule] reads with care. */
+        /** When the current key became active; 0 is "unknown", which [Keys.Schedule.from] reads with care. */
         val PSK_SINCE = Setting("psk_since", "0", LONG)
         val PSK_NEXT = Setting("psk_next", "", HEX)
         val PSK_RETIRE = Setting("psk_retire", "0", LONG)

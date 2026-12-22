@@ -10,7 +10,7 @@ import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.SyncService
 import io.github.lcebot.clipsync.base.FileGroup
 import io.github.lcebot.clipsync.base.Logger
-import io.github.lcebot.clipsync.config.Config
+import io.github.lcebot.clipsync.config.ConfigFile
 import io.github.lcebot.clipsync.config.Setting
 import io.github.lcebot.clipsync.files.CopyProgress
 import io.github.lcebot.clipsync.files.ProviderFiles
@@ -119,15 +119,16 @@ internal object ShareJob {
             else setOfNotNull("lan".takeIf { total > lan }, "internet".takeIf { total > internet })
     }
 
+    /** `mayRead` tells whether the app that shared a URI may read it itself. Asked off the main thread. */
     @Synchronized
-    fun start(ctx: Context, uris: List<Uri>): Long {
+    fun start(ctx: Context, uris: List<Uri>, mayRead: (Uri) -> Boolean): Long {
         job?.cancel()
         asked = null
         background = false
         CopyProgress.clear()
         ui.value = Ui.Reading(uris.size)
         val mine = ++id
-        job = scope.launch { run(ctx.applicationContext, uris) }
+        job = scope.launch { run(ctx.applicationContext, uris, mayRead) }
         return mine
     }
 
@@ -181,7 +182,13 @@ internal object ShareJob {
     }
 
     /** Size the files, ask about the limits if need be, and copy. */
-    private suspend fun run(ctx: Context, uris: List<Uri>) {
+    private suspend fun run(ctx: Context, uris: List<Uri>, mayRead: (Uri) -> Boolean) {
+        val foreign = uris.firstOrNull { !mayRead(it) }
+        if (foreign != null) {
+            Logger.w("share: refused, the app that shared $foreign may not read it itself")
+            end(ctx, Ui.Unreadable(foreign.lastPathSegment?.substringAfterLast('/') ?: "?"))
+            return
+        }
         val described = uris.map { ProviderFiles.describe(ctx, it) }
         val p = planFor(ctx, described.sumOf { Math.max(0L, it.second) })
         val waived = question(p)?.let { ask(it) } == Choice.ALL
@@ -189,7 +196,7 @@ internal object ShareJob {
     }
 
     private fun planFor(ctx: Context, total: Long): Plan {
-        val p = Config.raw(ctx)
+        val p = ConfigFile.raw(ctx)
         val status = Status.read(ctx)
         val alive = status.alive()
         val peers = if (alive) status.peers else emptyList()

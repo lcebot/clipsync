@@ -48,13 +48,14 @@
 
         <!-- "Copy to ClipSync" in the share sheet and in open-with, for any file. Exported, as a share
              target has to be; what it does with an intent is put the shared files on this device's
-             clipboard, which is no more than the sharing app could do itself, and it asks before a
-             copy goes past the size limits. In the sync process, so that it and the service see the
-             same clip being handed over and the same count of its progress. Its own task, kept out
-             of recents, so it never brings the main window along and can stay behind the app it was
-             shared from while a copy finishes. documentLaunchMode gives it that task even when an app
-             starts it without asking for a new one, as some do for open-with; in the calling app's own
-             task, sending the sheet to the back would take that app with it. -->
+             clipboard, which is no more than the sharing app could do itself, because it takes only
+             files that app may read, and it asks before a copy goes past the size limits. In the sync
+             process, so that it and the service see the same clip being handed over and the same count
+             of its progress. Its own task, kept out of recents, so it never brings the main window
+             along and can stay behind the app it was shared from while a copy finishes.
+             documentLaunchMode gives it that task even when an app starts it without asking for a new
+             one, as some do for open-with; in the calling app's own task, sending the sheet to the back
+             would take that app with it. -->
         <activity
             android:name=".ui.share.ShareActivity"
             android:exported="true"

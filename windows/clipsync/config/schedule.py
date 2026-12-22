@@ -152,7 +152,7 @@ class Schedule:
 def schedule_from_raw(raw: dict) -> Schedule:
     """Build a Schedule from config.json fields.
 
-    A missing activation time is treated as **now**, matching Config.schedule() on Android.
+    A missing activation time is treated as **now**, matching Keys.Schedule.from() on Android.
     Otherwise an existing key looks 55 years old and triggers immediate pre-retirement the
     moment rotation is enabled.
 

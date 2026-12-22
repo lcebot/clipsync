@@ -2,9 +2,9 @@
 ClipSync - what a setting may hold: reading the loose forms a hand-edited file can carry, and one
 check per field.
 
-The check_* functions mirror Config.kt's on the Android side one for one. They return None when the
-value is good and a Problem when it is not, which the log prints as it is and the settings window words
-for itself (clipsync.ui.problems).
+The check_* functions mirror ConfigChecks.kt's on the Android side one for one. They return None when
+the value is good and a Problem when it is not, which the log prints as it is and the settings window
+words for itself (clipsync.ui.problems).
 """
 import dataclasses
 import enum
@@ -70,7 +70,7 @@ def as_list(v) -> list:
 
 def _normalise_peer(s: str) -> str:
     """Trim, strip the brackets an IPv6 literal is often pasted in, lower-case. Matches
-    Config.normalisePeer so that the two sides agree on what counts as the same entry."""
+    ConfigChecks.normalisePeer so that the two sides agree on what counts as the same entry."""
     t = s.strip().lower()
     if t.startswith('[') and t.endswith(']'):
         t = t[1:-1]

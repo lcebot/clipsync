@@ -2,6 +2,7 @@ package io.github.lcebot.clipsync.files
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import io.github.lcebot.clipsync.base.AtomicFile
 import io.github.lcebot.clipsync.base.FileRef
 import io.github.lcebot.clipsync.base.Logger
@@ -114,7 +115,7 @@ class FileCache(ctx: Context) {
                 )
             }
             AtomicFile.write(file) { out -> out.write(root.toString().toByteArray(StandardCharsets.UTF_8)) }
-            lastStore = System.currentTimeMillis()
+            lastStore = SystemClock.elapsedRealtime()
         } catch (e: Exception) {
             Logger.w("cache: cannot save index: $e")
         }
@@ -129,7 +130,7 @@ class FileCache(ctx: Context) {
      */
     @Synchronized
     private fun storeSoon() {
-        if (System.currentTimeMillis() - lastStore >= FLUSH_MS) store()
+        if (SystemClock.elapsedRealtime() - lastStore >= FLUSH_MS) store()
     }
 
     fun put(sha: String, uri: Uri, name: String, mime: String, size: Long) {

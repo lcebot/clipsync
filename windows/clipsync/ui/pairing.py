@@ -331,7 +331,7 @@ class Pairing:
             # Off tk's thread: the key derivation, the port search and the mDNS name probe take about
             # a second between them, which would hold the dialog frozen on its "opening" line.
             try:
-                p = pairing.Provider(psk, base, own_name, ask, paired, closed)
+                p = pairing.Provider(stored_key, base, own_name, ask, paired, closed)
             except Exception as e:                  # noqa: BLE001 - the message is the user's to read
                 _post(win, lambda err=e: failed(err))
                 return

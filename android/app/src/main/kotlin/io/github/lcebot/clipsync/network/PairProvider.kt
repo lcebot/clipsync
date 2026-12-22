@@ -1,6 +1,7 @@
 package io.github.lcebot.clipsync.network
 
 import android.content.Context
+import android.os.SystemClock
 import io.github.lcebot.clipsync.base.Hex
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
@@ -39,7 +40,7 @@ import java.net.SocketTimeoutException
  * wall a wrong PSK meets on the ordinary port. That is what keeps the surface here to two short
  * JSON frames.
  */
-class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) : Closeable {
+class PairProvider(ctx: Context, currentKey: () -> String, port: Int, listener: Listener) : Closeable {
     /** What the UI needs to show, and the only way out of this class. */
     interface Listener {
         /**
@@ -80,7 +81,13 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
     }
 
     private val ctx: Context = ctx
-    private val pskHex: String = pskHex
+
+    /**
+     * Reads the key to give away, as the configuration stores it. Asked when a device is let in and not
+     * when the window opens: the service can rotate the key in between, and the one it replaced lets in
+     * only devices that have connected with it before, which a new device has not.
+     */
+    private val currentKey: () -> String = currentKey
 
     /**
      * The port the *service* listens on, not the pairing port, which is ephemeral.
@@ -106,7 +113,8 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
     val code: String
 
     /**
-     * When the window will close, by the same clock a countdown would read.
+     * When the window will close, by [SystemClock.elapsedRealtime], which the countdown reads as well.
+     * That clock does not follow a change of the time of day, so the window lasts as long as it says.
      *
      * Published rather than recomputed by the UI, because the two would not agree: binding a socket
      * and registering an advertisement take time. A countdown started from "now" would run behind
@@ -130,8 +138,6 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
     /**
      * Opens the window. Blocking work, since binding and advertising are network calls, so construct
      * this off the main thread.
-     *
-     * `pskHex` is the key to give away, as the configuration stores it.
      */
     init {
         this.code = Pairing.newCode()
@@ -164,7 +170,7 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
 
         // Stamped here, immediately before the accept loop starts counting: everything above this
         // line has already spent some of the window.
-        closesAt = System.currentTimeMillis() + Pairing.WINDOW_MS
+        closesAt = SystemClock.elapsedRealtime() + Pairing.WINDOW_MS
         val t = Thread({ run() }, "clipsync-pair-provider")
         t.isDaemon = true
         t.start()
@@ -185,7 +191,7 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
                 // moment, so a probe just before the deadline would extend the window past what the
                 // countdown on screen shows. Recomputing here keeps the advertised lifetime the real
                 // one.
-                val left = closesAt - System.currentTimeMillis()
+                val left = closesAt - SystemClock.elapsedRealtime()
                 if (left <= 0) break
                 socket.soTimeout = Math.min(left, Int.MAX_VALUE.toLong()).toInt()
                 val s: Socket = try {
@@ -270,11 +276,13 @@ class PairProvider(ctx: Context, pskHex: String, port: Int, listener: Listener) 
             }
             // The Answer row: a yes counts only while the window is still open, so the window's
             // deadline and close() are checked again after the person answered.
-            if (closed || System.currentTimeMillis() >= closesAt) {
+            if (closed || SystemClock.elapsedRealtime() >= closesAt) {
                 Logger.i("pairing: the window closed before the answer for " + caller.label)
                 return Outcome.DECLINED
             }
 
+            val pskHex = currentKey()
+            check(pskHex.isNotEmpty()) { "no key to give" }
             c.sendJson(
                 Wire.T_PAIR_KEY,
                 JSONObject()

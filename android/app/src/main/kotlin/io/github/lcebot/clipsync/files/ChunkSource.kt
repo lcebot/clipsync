@@ -1,6 +1,5 @@
 package io.github.lcebot.clipsync.files
 
-import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -10,7 +9,6 @@ import android.system.OsConstants
 import io.github.lcebot.clipsync.base.FileRef
 import io.github.lcebot.clipsync.base.Wire
 
-import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -37,12 +35,7 @@ class ChunkSource(ctx: Context, ref: FileRef) : AutoCloseable {
         this.uri = ref.uri
         this.size = ref.size
         try {
-            val p = if (ContentResolver.SCHEME_FILE == uri.scheme)
-                ParcelFileDescriptor.open(
-                    File(checkNotNull(uri.path) { "no path in $uri" }),
-                    ParcelFileDescriptor.MODE_READ_ONLY,
-                )
-            else ctx.contentResolver.openFileDescriptor(uri, "r")
+            val p = ctx.contentResolver.openFileDescriptor(uri, "r")
             if (p != null && seekable(p)) {
                 pfd = p
                 ch = FileInputStream(p.fileDescriptor).channel

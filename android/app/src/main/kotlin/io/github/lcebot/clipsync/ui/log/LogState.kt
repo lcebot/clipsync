@@ -18,10 +18,10 @@ import kotlinx.coroutines.withContext
 @Stable
 class LogState {
     private val cursor = Logger.Cursor()
-    val lines = mutableStateListOf<String>()
+    val lines = mutableStateListOf<Logger.Line>()
 
     /** The lines the log held before it was last emptied, for the page to fade out; none while it has any. */
-    var emptied by mutableStateOf(emptyList<String>())
+    var emptied by mutableStateOf(emptyList<Logger.Line>())
         private set
 
     /** Whether the log has been read and holds nothing, as against not having been read yet. */
@@ -52,5 +52,5 @@ class LogState {
         pull()
     }
 
-    fun text(): String = lines.joinToString("\n")
+    fun text(): String = lines.joinToString("\n") { it.text }
 }

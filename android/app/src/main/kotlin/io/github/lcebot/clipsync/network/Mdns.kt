@@ -284,14 +284,16 @@ object Mdns {
                     override fun onServiceLost() {}
                     override fun onServiceInfoCallbackUnregistered() {}
                 }
+                // Registered under the lock, so close() cannot come between the check and the
+                // registration, and find nothing yet to unregister.
                 synchronized(callbacks) {
                     if (closed) return         // the browse is over; nothing would unregister this
-                    callbacks.add(cb)
-                }
-                try {
-                    nsd.registerServiceInfoCallback(si, executor, cb)
-                } catch (e: Exception) {
-                    Logger.i("mdns resolve " + si.serviceName + ": " + e)
+                    try {
+                        nsd.registerServiceInfoCallback(si, executor, cb)
+                        callbacks.add(cb)
+                    } catch (e: Exception) {
+                        Logger.i("mdns resolve " + si.serviceName + ": " + e)
+                    }
                 }
             }
         }

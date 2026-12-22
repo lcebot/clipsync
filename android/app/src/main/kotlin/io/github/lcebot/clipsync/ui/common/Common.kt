@@ -15,15 +15,16 @@ import androidx.compose.material3.MotionScheme
  * M3's shared X axis, for steps in a sequence such as the welcome pages. [forward] decides which way
  * the pages travel; layout direction is applied by the slide itself. The pages move a fifth of the
  * width and the fade does the rest, so the eye follows the direction without watching a whole page
- * slide past. As in [fadeThrough], the new page fades in on the slow effects spring, close in pace to
- * the slide, and the old one leaves on the fast one, so the two are never both seen half drawn.
+ * slide past. The slide is on the slow spatial spring, the scheme's tier for a full window. As in
+ * [fadeThrough], the new page fades in on the slow effects spring, close in pace to the slide, and the
+ * old one leaves on the fast one, so the two are never both seen half drawn.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 internal fun sharedAxisX(forward: Boolean, motion: MotionScheme): ContentTransform {
     val sign = if (forward) 1 else -1
-    val enter = slideInHorizontally(motion.defaultSpatialSpec()) { width -> sign * width / SHARED_AXIS_TRAVEL } +
+    val enter = slideInHorizontally(motion.slowSpatialSpec()) { width -> sign * width / SHARED_AXIS_TRAVEL } +
         fadeIn(motion.slowEffectsSpec())
-    val exit = slideOutHorizontally(motion.defaultSpatialSpec()) { width -> -sign * width / SHARED_AXIS_TRAVEL } +
+    val exit = slideOutHorizontally(motion.slowSpatialSpec()) { width -> -sign * width / SHARED_AXIS_TRAVEL } +
         fadeOut(motion.fastEffectsSpec())
     return enter togetherWith exit
 }

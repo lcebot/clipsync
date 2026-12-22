@@ -55,15 +55,36 @@ internal object CopyProgress {
     private val flow = MutableStateFlow<State?>(null)
     val state: StateFlow<State?> = flow
 
+    /**
+     * What one device has been sent: the bytes of each member, capped at the member's size, and their sum.
+     * Summed as it goes, because this is asked for with every chunk, and adding up every file for every
+     * device each time makes a share of many small files slower the more there are.
+     */
+    private class Received {
+        private val members = HashMap<String, Long>()
+        var sum = 0L
+            private set
+
+        fun of(sha: String): Long = members[sha] ?: 0L
+
+        /** Records that member `sha` stands at `bytes`, and returns how many of them are new. */
+        fun set(sha: String, bytes: Long): Long {
+            val more = bytes - (members.put(sha, bytes) ?: 0L)
+            sum += more
+            return more
+        }
+    }
+
     private class Watch(
         val sha: String,
         val members: Map<String, Pair<String, Long>>,   // member sha: (name, size)
         val files: Int,
         val total: Long,
-        val peers: MutableSet<String>,
+        /** The devices the clip is going to. */
+        val peers: MutableMap<String, Received>,
     ) {
-        /** Bytes each peer has been sent of each member, capped at the member's size. */
-        val got = HashMap<String, Long>()
+        /** The sums of all [peers] together. */
+        var sum = 0L
     }
 
     @Volatile private var watch: Watch? = null
@@ -81,7 +102,8 @@ internal object CopyProgress {
             flow.value = State(sha, Outcome.DONE, members.size, total, total, null, peers.size)
             return
         }
-        watch = Watch(sha, members.associate { it.sha256 to Pair(it.name, it.size) }, members.size, total, HashSet(peers))
+        watch = Watch(sha, members.associate { it.sha256 to Pair(it.name, it.size) }, members.size, total,
+                peers.associateWithTo(HashMap()) { Received() })
         flow.value = State(sha, Outcome.RUNNING, members.size, total, 0, members[0].name, peers.size)
     }
 
@@ -91,12 +113,12 @@ internal object CopyProgress {
     /** `n` more bytes of member `sha` went to `peer`. */
     fun sent(peer: String?, sha: String, n: Long) {
         val w = watch ?: return
-        if (peer == null || peer !in w.peers) return
+        if (peer == null) return
         val m = w.members[sha] ?: return
         synchronized(this) {
             if (watch !== w) return
-            val key = "$peer:$sha"
-            w.got[key] = Math.min(m.second, (w.got[key] ?: 0L) + n)
+            val p = w.peers[peer] ?: return
+            w.sum += p.set(sha, Math.min(m.second, p.of(sha) + n))
             publish(w, m.first)
         }
     }
@@ -104,11 +126,12 @@ internal object CopyProgress {
     /** `peer` will not need member `sha` sent: it had it already, turned it down, or has it all. */
     fun settled(peer: String?, sha: String) {
         val w = watch ?: return
-        if (peer == null || peer !in w.peers) return
+        if (peer == null) return
         val m = w.members[sha] ?: return
         synchronized(this) {
             if (watch !== w) return
-            w.got["$peer:$sha"] = m.second
+            val p = w.peers[peer] ?: return
+            w.sum += p.set(sha, m.second)
             publish(w, null)
         }
     }
@@ -126,8 +149,9 @@ internal object CopyProgress {
         val w = watch ?: return
         if (peer == null) return
         synchronized(this) {
-            if (watch !== w || !w.peers.remove(peer)) return
-            w.got.keys.removeIf { it.startsWith("$peer:") }
+            if (watch !== w) return
+            val gone = w.peers.remove(peer) ?: return
+            w.sum -= gone.sum
             if (w.peers.isEmpty()) {
                 watch = null
                 flow.value = flow.value?.copy(outcome = Outcome.DONE, done = w.total, devices = 0)
@@ -164,10 +188,9 @@ internal object CopyProgress {
     }
 
     private fun publish(w: Watch, current: String?) {
-        val sum = w.got.filterKeys { it.substringBefore(':') in w.peers }.values.sum()
-        val complete = sum >= w.total * w.peers.size
+        val complete = w.sum >= w.total * w.peers.size
         flow.value = State(
-            w.sha, if (complete) Outcome.DONE else Outcome.RUNNING, w.files, w.total, Math.min(sum / w.peers.size, w.total),
+            w.sha, if (complete) Outcome.DONE else Outcome.RUNNING, w.files, w.total, Math.min(w.sum / w.peers.size, w.total),
             current ?: flow.value?.current, w.peers.size,
         )
         if (complete) watch = null

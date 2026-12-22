@@ -11,7 +11,6 @@ import io.github.lcebot.clipsync.base.Hex
 import io.github.lcebot.clipsync.base.Logger
 
 import java.io.File
-import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
@@ -22,9 +21,13 @@ import java.util.Locale
  * Nothing here holds a whole file in memory.
  *
  * A clip item may carry a `content://` URI (image copied from the gallery, a browser, a file manager, a
- * screenshot's "copy"), rarely a `file://` one. The provider is asked for name, size and MIME type through
- * the [OpenableColumns] contract, anything over the limit is refused before reading it, and the rest is
- * hashed in one streaming pass. [ChunkSource] reads it again to send it.
+ * screenshot's "copy"). The provider is asked for name, size and MIME type through the [OpenableColumns]
+ * contract, anything over the limit is refused before reading it, and the rest is hashed in one
+ * streaming pass. [ChunkSource] reads it again to send it.
+ *
+ * Only `content://` URIs are read. Whether the app that supplied one has access to it is checked before
+ * it gets here, by the system for the clipboard and by the share sheet for a share. Nothing can check a
+ * `file://` one, which could name a file that only this app can read, such as the one with the key.
  */
 object ProviderFiles {
     /**
@@ -64,25 +67,15 @@ object ProviderFiles {
      * @throws TooLarge if it is over `maxBytes`, found from what its provider says or else while reading
      */
     fun stat(ctx: Context, uri: Uri, maxBytes: Long): FileRef? {
-        val scheme = uri.scheme ?: ""
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) {
+            Logger.i("uri: unsupported scheme ${uri.scheme}")
+            return null
+        }
         try {
-            var name: String
-            val size: Long
-            var mime: String? = null
-            if (ContentResolver.SCHEME_FILE == scheme) {
-                val f = File(uri.path ?: "")
-                if (!f.isFile) { Logger.i("uri: not a file: $uri"); return null }
-                name = f.name
-                size = f.length()
-            } else if (ContentResolver.SCHEME_CONTENT == scheme) {
-                val (n, s) = describe(ctx, uri)
-                name = n
-                size = s
-                mime = ctx.contentResolver.getType(uri)
-            } else {
-                Logger.i("uri: unsupported scheme $scheme")
-                return null
-            }
+            val described = describe(ctx, uri)
+            var name = described.first
+            val size = described.second
+            val mime = ctx.contentResolver.getType(uri)
             if (size > maxBytes) throw TooLarge(name, maxBytes)
             if (!name.contains(".") && mime != null) {
                 val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
@@ -130,9 +123,8 @@ object ProviderFiles {
 
     @Throws(IOException::class)
     fun open(ctx: Context, uri: Uri): InputStream {
-        if (ContentResolver.SCHEME_FILE == uri.scheme) {
-            return FileInputStream(checkNotNull(uri.path) { "no path in $uri" })
-        }
+        // The resolver would open a file:// one too.
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) throw IOException("unsupported scheme ${uri.scheme}")
         val inp = ctx.contentResolver.openInputStream(uri)
         if (inp == null) throw IOException("provider returned no stream for $uri")
         return inp

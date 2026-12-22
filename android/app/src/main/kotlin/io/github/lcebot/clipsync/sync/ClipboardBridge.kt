@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.os.PersistableBundle
+import android.os.SystemClock
 import io.github.lcebot.clipsync.base.Clip
 import io.github.lcebot.clipsync.base.Content
 import io.github.lcebot.clipsync.base.FileGroup
@@ -188,7 +189,7 @@ internal class ClipboardBridge internal constructor(
     /** Is there a clip recent enough to justify waking the radio for it? See [PENDING_WAKE_MS]. */
     internal fun worthWaking(): Boolean {
         val p = pending ?: return false
-        return System.currentTimeMillis() - p.since < PENDING_WAKE_MS
+        return SystemClock.elapsedRealtime() - p.since < PENDING_WAKE_MS
     }
 
     /**
@@ -297,7 +298,7 @@ internal class ClipboardBridge internal constructor(
                 val now = System.currentTimeMillis()
                 val c = Clip(content, now, Node.device())
                 current = c
-                pending = Pending(c, now)
+                pending = Pending(c, SystemClock.elapsedRealtime())
                 if (isShare) sh.adopted = true
             }
             Logger.i("clip ($source): $content")
@@ -580,7 +581,7 @@ internal class ClipboardBridge internal constructor(
         synchronized(lock) {
             val c = current ?: return
             if (pending != null || c.content.files.none { it.sha256 == sha }) return
-            pending = released?.takeIf { it.clip.sameVersion(c) } ?: Pending(c, System.currentTimeMillis())
+            pending = released?.takeIf { it.clip.sameVersion(c) } ?: Pending(c, SystemClock.elapsedRealtime())
         }
     }
 
@@ -731,7 +732,7 @@ internal class ClipboardBridge internal constructor(
     internal fun reportStalePending() {
         val p = pending ?: return
         val clip = p.clip
-        val age = System.currentTimeMillis() - p.since
+        val age = SystemClock.elapsedRealtime() - p.since
         if (age < PENDING_WAKE_MS) return
         if (clip.sameVersion(staleReported)) return
         staleReported = clip

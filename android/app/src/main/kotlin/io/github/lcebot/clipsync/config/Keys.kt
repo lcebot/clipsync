@@ -2,6 +2,7 @@ package io.github.lcebot.clipsync.config
 
 import java.util.ArrayList
 import java.util.Collections
+import java.util.Properties
 
 /**
  * The PSK's life: when it is replaced, what replaces it, and what is still accepted meanwhile.
@@ -280,6 +281,18 @@ object Keys {
             return theirPsk != psk && !old.contains(theirPsk)
         }
 
+        /** The schedule as the fields a configuration file holds, for [ConfigFile.saveIf]. */
+        internal fun toProperties(): Properties {
+            val v = Properties()
+            v.setProperty(Setting.PSK.key, psk)
+            v.setProperty(Setting.PSK_NEXT.key, next)
+            v.setProperty(Setting.PSK_OLD.key, ConfigChecks.storePeers(old))
+            v.setProperty(Setting.PSK_SINCE.key, since.toString())
+            v.setProperty(Setting.PSK_RETIRE.key, retireAt.toString())
+            v.setProperty(Setting.PSK_AGREED.key, agreedAt.toString())
+            return v
+        }
+
         /**
          * Equal when the **keys and deadlines** are, ignoring [agreedAt].
          *
@@ -299,6 +312,70 @@ object Keys {
         override fun hashCode(): Int {
             return java.util.Objects.hash(psk, next, old, since, retireAt)
         }
+
+        companion object {
+            /**
+             * Read the key schedule, treating a missing activation time as **now**.
+             *
+             * Not as zero, which is what a missing number would otherwise mean and which would make any
+             * key with no recorded activation time 55 years old, pre-retired on the first read, and rotated
+             * out from under a household that had not asked for any of this. "I do not know when this key
+             * started" has exactly one safe reading, and it is the generous one.
+             *
+             * **Generous is not the same as amnesiac, and that distinction is the whole of
+             * [unknownAge].** Reading a missing activation time as *now* makes the key's
+             * age restart-proof in the wrong direction: every launch re-decides it, so a device that is
+             * restarted more often than the rotation deadline never reaches the deadline at all, and the
+             * key is immortal by accident. The service writes the answer down the first time it sees the
+             * gap, which closes the hole, but only if that write lands, and a fallback whose correctness
+             * depends on a write having succeeded is not a fallback.
+             *
+             * So the anchor is the configuration file's own modification time, not the clock. It is
+             * already on disk, it survives restarts because nothing here rewrites it for fun, and it is
+             * conservative in the direction that matters: the key cannot be newer than the file that holds
+             * it. A device restarted hourly therefore ages its key by an hour each time rather than by
+             * nothing.
+             */
+            internal fun from(p: Properties): Schedule {
+                val since = Setting.PSK_SINCE.of(p)
+                return Schedule(
+                    Setting.PSK.of(p),
+                    Setting.PSK_NEXT.of(p),
+                    Setting.PSK_OLD.of(p),
+                    if (since > 0) since else unknownAge(),
+                    Setting.PSK_RETIRE.of(p),
+                    Setting.PSK_AGREED.of(p),
+                )
+            }
+
+            /**
+             * When to say a key started, when the file does not say.
+             *
+             * The file's own mtime, falling back to the clock only when there is no file, which is a first
+             * run, where "now" is exactly right because the key is about to be written for the first time.
+             */
+            private fun unknownAge(): Long {
+                val stamp = ConfigFile.stamp
+                return if (stamp > 0) stamp else System.currentTimeMillis()
+            }
+        }
+    }
+
+    /**
+     * Record a key as newly in service: its clock starts now, and any schedule around the old one
+     * is cleared.
+     *
+     * Every way a key arrives goes through here, whether typed, generated, or taken from a peer
+     * while pairing, because [ConfigFile.save] merges over what is stored, so a caller that sets only
+     * `psk` inherits the *previous* key's activation time and successor. The key would then be
+     * pre-retired on the strength of how long the one it replaced had been in use, which for a key
+     * twelve hours old is within minutes of being written.
+     */
+    fun freshKey(v: Properties, pskHex: String) {
+        v.setProperty(Setting.PSK.key, pskHex)
+        v.setProperty(Setting.PSK_SINCE.key, System.currentTimeMillis().toString())
+        for (s in listOf(Setting.PSK_NEXT, Setting.PSK_OLD, Setting.PSK_RETIRE, Setting.PSK_AGREED))
+            v.setProperty(s.key, s.default)
     }
 
     /**

@@ -2,6 +2,7 @@ package io.github.lcebot.clipsync.base
 
 import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import android.system.ErrnoException
 import android.system.Os
 import android.system.StructStat
@@ -89,7 +90,17 @@ object Logger {
     private val classLock = Any()
 
     /** One entry of the buffer: when it was logged, the file it came from, and how it reads. */
-    private class Entry(val at: Long, val source: Source, var text: String)
+    private class Entry(val at: Long, val source: Source, var text: String) {
+        val id = ++lastId
+
+        fun line() = Line(id, text)
+    }
+
+    /** The last id given to an entry. Under the class lock, and never reset, so an id names one entry only. */
+    private var lastId = 0L
+
+    /** One entry as a reader shows it. [id] stays with the entry wherever it moves in the buffer. */
+    class Line internal constructor(val id: Long, val text: String)
 
     /** One process's file, and how far the buffer has read it. */
     private class Source(val file: File) {
@@ -122,7 +133,7 @@ object Logger {
     }
 
     /** What a reader must do to catch up: either append these lines, or replace everything. */
-    class Tail internal constructor(val replace: Boolean, val lines: List<String>) {
+    class Tail internal constructor(val replace: Boolean, val lines: List<Line>) {
         fun isEmpty(): Boolean {
             return !replace && lines.isEmpty()
         }
@@ -140,14 +151,14 @@ object Logger {
                 c.epoch = epoch
                 c.evicted = evicted
                 c.seen = added
-                return Tail(true, entries.map { it.text })
+                return Tail(true, entries.map { it.line() })
             }
             val fresh = added - c.seen
             c.seen = added
             if (fresh <= 0) return Tail(false, emptyList())
-            if (fresh >= entries.size) return Tail(true, entries.map { it.text })
+            if (fresh >= entries.size) return Tail(true, entries.map { it.line() })
             val skip = entries.size - fresh.toInt()
-            return Tail(false, entries.subList(skip, entries.size).map { it.text })
+            return Tail(false, entries.subList(skip, entries.size).map { it.line() })
         }
     }
 
@@ -412,6 +423,7 @@ object Logger {
     private var flusher: ScheduledExecutorService? = null
     /** A flush is already queued; no need for another. */
     private var flushPending = false
+    /** By the clock that runs from boot: were the time of day set back, the next flush would wait that long. */
     private var lastFlushAt = 0L
     /** Append-mode stream on [file], opened by the first flush; only the flusher touches it. */
     private var out: FileOutputStream? = null
@@ -426,7 +438,7 @@ object Logger {
             flushPending = true
             // No delay once the last flush is that long past, so a lone line is on the disk as soon
             // as it would be if it were written here.
-            scheduleFlush(FLUSH_MS - (System.currentTimeMillis() - lastFlushAt))
+            scheduleFlush(FLUSH_MS - (SystemClock.elapsedRealtime() - lastFlushAt))
         }
     }
 
@@ -445,7 +457,7 @@ object Logger {
     private fun flush() {
         val bytes = synchronized(PENDING_LOCK) {
             flushPending = false
-            lastFlushAt = System.currentTimeMillis()
+            lastFlushAt = SystemClock.elapsedRealtime()
             if (pending.size() == 0) return
             pending.toByteArray().also { pending.reset() }
         }

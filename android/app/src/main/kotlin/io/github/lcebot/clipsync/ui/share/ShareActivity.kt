@@ -1,8 +1,11 @@
 package io.github.lcebot.clipsync.ui.share
 
+import android.app.ComponentCaller
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -21,6 +24,11 @@ import kotlinx.coroutines.launch
  * handed over and the one count of its progress. Sent to the background, it stays alive behind the
  * app it came from rather than finishing, because the read grant on what was shared lasts only as
  * long as this activity does, and the files may still be being copied.
+ *
+ * Any app can start it with any URI, while the files are read as this app and end up on the
+ * clipboard, where the app in front can read them. So a share counts only when whoever sent it may
+ * read those files itself, see [mayRead]; otherwise a share naming this app's own files would hand
+ * out the key.
  */
 class ShareActivity : ComponentActivity() {
     private var mine = 0L
@@ -42,7 +50,8 @@ class ShareActivity : ComponentActivity() {
                 finish()
                 return
             }
-            mine = ShareJob.start(applicationContext, uris)
+            val caller = initialCaller
+            mine = ShareJob.start(applicationContext, uris) { mayRead(caller, it) }
         }
 
         // Watched from creation to destruction, not only while in front: a copy finishing in the
@@ -93,6 +102,22 @@ class ShareActivity : ComponentActivity() {
 
     private companion object {
         const val KEY_ID = "share_id"
+
+        /**
+         * Whether the app that shared `uri` had access to it when it did, by its own right or by a grant.
+         * A `file://` URI carries no grant, so there is nothing to tell it by, and apps share none.
+         */
+        fun mayRead(caller: ComponentCaller, uri: Uri): Boolean {
+            if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
+            return try {
+                caller.checkContentUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
+                        PackageManager.PERMISSION_GRANTED
+            } catch (e: SecurityException) {
+                false              // this app has no access either
+            } catch (e: IllegalArgumentException) {
+                false              // the system did not see the URI in the intent
+            }
+        }
 
         /** What was shared: one stream, several, or the document an open-with names. */
         fun urisOf(intent: Intent): List<Uri> {

@@ -6,7 +6,9 @@ import android.net.Network
 import io.github.lcebot.clipsync.base.Hex
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
-import io.github.lcebot.clipsync.config.Config
+import io.github.lcebot.clipsync.config.ConfigChecks
+import io.github.lcebot.clipsync.config.ConfigFile
+import io.github.lcebot.clipsync.config.Keys
 import io.github.lcebot.clipsync.config.Setting
 import org.json.JSONObject
 import java.io.IOException
@@ -147,13 +149,13 @@ object PairJoiner {
                 if (f.type != Wire.T_PAIR_KEY) throw IOException("expected PAIR_KEY, got " + f.type)
                 val m = JSONObject(String(f.payload, java.nio.charset.StandardCharsets.UTF_8))
                 val psk: String = m.optString("psk", "")
-                val bad = Config.checkPsk(psk)
+                val bad = ConfigChecks.checkPsk(psk)
                 if (bad != null) throw IOException("the key it sent is not usable: $bad")
                 // Taken only if it is a port at all: a provider that sends nonsense should not be
                 // able to point this device at a port nothing is listening on, and leaving ours
                 // alone is the failure that is easy to see and easy to fix.
                 var port = m.optInt("port", 0)
-                if (Config.checkPort(port.toString()) != null) port = 0
+                if (ConfigChecks.checkPort(port.toString()) != null) port = 0
                 Logger.i(
                     "pairing: got the key from " + m.optString("name", "?") +
                         (if (port > 0) " (port $port)" else ""),
@@ -180,20 +182,20 @@ object PairJoiner {
      * means a freshly paired device has a way to reach the other one without anybody typing an
      * address, which is the point of the exercise.
      *
-     * Goes through [Config.save], so the whole configuration is validated before a byte is
+     * Goes through [ConfigFile.save], so the whole configuration is validated before a byte is
      * written, so a key that cannot be parsed never reaches the file.
      */
     fun apply(ctx: Context, r: Result) {
         val v = Properties()
         // freshKey resets the whole schedule (activation time, successor, old-key ring), so the
         // paired key starts clean rather than inheriting the previous key's rotation state.
-        Config.freshKey(v, r.pskHex)
+        Keys.freshKey(v, r.pskHex)
         v.setProperty(Setting.DISCOVERY.key, "true")
         // Only when the provider named one. Writing a 0 would be worse than writing nothing: the
         // port is the one setting a joiner cannot discover, and overwriting a working value with a
         // guess turns a pairing into a device that is configured and unreachable.
         if (r.port > 0) v.setProperty(Setting.PORT.key, r.port.toString())
-        Config.save(ctx, v)
+        ConfigFile.save(ctx, v)
     }
 }
 

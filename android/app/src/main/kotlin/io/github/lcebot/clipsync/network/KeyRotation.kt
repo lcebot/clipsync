@@ -4,6 +4,8 @@ import android.content.Context
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
+import io.github.lcebot.clipsync.config.ConfigChecks
+import io.github.lcebot.clipsync.config.ConfigFile
 import io.github.lcebot.clipsync.config.Keys
 import io.github.lcebot.clipsync.config.Setting
 import io.github.lcebot.clipsync.security.Crypto
@@ -57,14 +59,15 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
          * What the fallback is, for the one log line that has to explain it.
          *
          * Named rather than inlined because it is the answer to "then how does the key ever age?":
-         * [Config] anchors an unwritten activation time to the configuration file's modification
-         * time, so even with this write failing forever the key still ages, just from the file rather
-         * than from the field. What it cannot do is age from a clock that restarts with the process.
+         * [Keys.Schedule.from] anchors an unwritten activation time to the configuration file's
+         * modification time, so even with this write failing forever the key still ages, just from the
+         * file rather than from the field. What it cannot do is age from a clock that restarts with the
+         * process.
          */
         private const val FILE_AGE_NOTE = "the configuration file's modification time"
 
         /** What the file itself says about when the key started; 0 means "it does not say". */
-        private fun storedKeyAge(ctx: Context): Long = Setting.PSK_SINCE.of(Config.raw(ctx))
+        private fun storedKeyAge(ctx: Context): Long = Setting.PSK_SINCE.of(ConfigFile.raw(ctx))
 
         /** Is `secret` the key this hex names? */
         private fun matches(secret: ByteArray, hex: String?): Boolean {
@@ -91,7 +94,7 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
     /**
      * Write down when the key started, if the file does not say.
      *
-     * "I do not know when this key started" is read as NOW (see Config.schedule), which is the
+     * "I do not know when this key started" is read as NOW (see Keys.Schedule.from), which is the
      * safe reading but is not a durable one: it is re-decided at every launch, so a key whose
      * psk_since was never written, whether typed in by hand or edited into the file, is zero days
      * old at every launch and never reaches the rotation deadline at all. Recording the answer
@@ -101,7 +104,7 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
         synchronized(scheduleLock) {
             val sched = device.config().keys
             if (sched.psk.isEmpty() || storedKeyAge(ctx) != 0L) return
-            persistSchedule(sched, sched)      // its `since` is already the anchor Config chose
+            persistSchedule(sched, sched)      // its `since` is already the anchor
         }
         // Read back, and the read-back is not belt-and-braces. If the write silently does not
         // land, this branch runs again at every launch, and the log line below has to say
@@ -184,11 +187,11 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
         // at all as the network's next key, and the value goes straight into the configuration,
         // where a `psk_next` that is not hex is read back on every inbound connection and makes all
         // of them fail. One malformed frame, and the device can never be reached again.
-        if (Config.checkPsk(theirPsk) != null) {
+        if (ConfigChecks.checkPsk(theirPsk) != null) {
             Logger.w("keys: " + l.connection().peerInfo.label + " sent a malformed psk, ignored")
             return
         }
-        if (Config.checkPskOrEmpty(theirNext) != null) {
+        if (ConfigChecks.checkPskOrEmpty(theirNext) != null) {
             Logger.w("keys: " + l.connection().peerInfo.label + " sent a malformed successor, ignored")
             return
         }
@@ -247,7 +250,7 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
      * Persist the key schedule worked out from [before] to the configuration file and run on the
      * result.
      *
-     * Uses [Config.saveIf], which merges and validates, so all other settings survive and
+     * Uses [ConfigFile.saveIf], which merges and validates, so all other settings survive and
      * the PSK field changes when a promotion swaps the key. The trust list follows the schedule:
      * a key that left it takes its list along. Caller holds [scheduleLock].
      *
@@ -259,7 +262,7 @@ internal class KeyRotation(private val ctx: Context, private val device: DeviceS
      */
     private fun persistSchedule(before: Keys.Schedule, after: Keys.Schedule): Boolean {
         try {
-            val saved = Config.saveIf(ctx, Config.store(after)) { Config.from(it).keys.psk == before.psk }
+            val saved = ConfigFile.saveIf(ctx, after.toProperties()) { Config.from(it).keys.psk == before.psk }
             if (saved == null) {
                 Logger.i("rotation: another key was stored in the meantime; leaving the schedule to the reload")
                 return false

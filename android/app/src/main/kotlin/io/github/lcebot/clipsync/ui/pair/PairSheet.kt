@@ -2,6 +2,7 @@
 
 package io.github.lcebot.clipsync.ui.pair
 
+import android.os.SystemClock
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -539,15 +540,15 @@ private fun progressLabel(ui: PairUi): Int? = when (ui) {
 }
 
 /**
- * Whole seconds until [closesAt], rounded up, and redrawn exactly when the displayed number
- * changes rather than on a fixed beat that would drift against it.
+ * Whole seconds until [closesAt], by [SystemClock.elapsedRealtime], rounded up, and redrawn exactly
+ * when the displayed number changes rather than on a fixed beat that would drift against it.
  */
 @Composable
 private fun secondsLeft(closesAt: Long): Long {
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(closesAt) {
         while (true) {
-            now = System.currentTimeMillis()
+            now = SystemClock.elapsedRealtime()
             val left = (closesAt - now).coerceAtLeast(0)
             val secs = (left + 999) / 1000
             if (secs <= 0) break

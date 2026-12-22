@@ -7,7 +7,7 @@ import android.net.Network
 import android.os.SystemClock
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.base.Logger
-import io.github.lcebot.clipsync.config.Config
+import io.github.lcebot.clipsync.config.ConfigChecks
 import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Link
 import io.github.lcebot.clipsync.network.Mdns
@@ -140,7 +140,7 @@ internal class Discovery(
                 if (!want.contains(e.key) && !linked) { cancel.add(e.value); it.remove() }
             }
             for (t in want) {
-                if (dialers.containsKey(t) || selfTargets.contains(Config.normalisePeer(t))) continue
+                if (dialers.containsKey(t) || selfTargets.contains(ConfigChecks.normalisePeer(t))) continue
                 val d = Dialer(ctx, t, lock, peers, device, this, host)
                 dialers[t] = d
                 val th = Thread(d, "clipsync-dial-" + (if (isMdns(t)) instanceOf(t) else t))
@@ -171,7 +171,7 @@ internal class Discovery(
             if (dialers[d.target] === d) dialers.remove(d.target)
             // One reached before the network or the configuration changed says nothing about
             // what the address is now.
-            (began == era).also { if (it) selfTargets.add(Config.normalisePeer(d.target)) }
+            (began == era).also { if (it) selfTargets.add(ConfigChecks.normalisePeer(d.target)) }
         }
         if (current) Logger.i("not retrying ${d.target} until the network or the configuration changes")
         else syncDialers()
@@ -291,7 +291,7 @@ internal class Discovery(
             }
         }
         // This device's own advertisement is no peer found.
-        val none = synchronized(dialers) { discovered.keys.all { Config.normalisePeer(MDNS + it) in selfTargets } }
+        val none = synchronized(dialers) { discovered.keys.all { ConfigChecks.normalisePeer(MDNS + it) in selfTargets } }
         discoveryState = if (none) ctx.getString(R.string.discovery_none) else null
         syncDialers()
         host.refreshStatus()    // the sheet's list of targets just changed; do not wait for a heartbeat

@@ -42,7 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import io.github.lcebot.clipsync.R
-import io.github.lcebot.clipsync.config.Config
+import io.github.lcebot.clipsync.config.ConfigChecks
 import io.github.lcebot.clipsync.config.ConfigProblem
 import io.github.lcebot.clipsync.security.Crypto
 import io.github.lcebot.clipsync.ui.common.ContentRow
@@ -163,7 +163,7 @@ internal fun SettingsPage(
                         onGenerate = {
                             // Replacing a usable key cuts off every other device at once; a mis-tap
                             // that costs re-pairing the household is asked about first.
-                            if (Config.checkPsk(settings.psk.text.toString()) != null) settings.newPsk()
+                            if (ConfigChecks.checkPsk(settings.psk.text.toString()) != null) settings.newPsk()
                             else keyboardAway.putAway { confirmReplace = true }
                         },
                     )
@@ -199,7 +199,7 @@ internal fun SettingsPage(
                 StepSlider(
                     shape = shape,
                     label = stringResource(R.string.browse_label),
-                    values = Config.BROWSE_STEPS_MS.map { stringResource(R.string.value_ms, it) },
+                    values = ConfigChecks.BROWSE_STEPS_MS.map { stringResource(R.string.value_ms, it) },
                     index = settings.browseIndex,
                     onIndex = { settings.browseIndex = it },
                     haptics = haptics,
@@ -252,7 +252,7 @@ internal fun SettingsPage(
                 StepSlider(
                     shape = shape,
                     label = stringResource(R.string.threads_label),
-                    values = Config.THREAD_STEPS.map { it.toString() },
+                    values = ConfigChecks.THREAD_STEPS.map { it.toString() },
                     index = settings.threadsIndex,
                     onIndex = { settings.threadsIndex = it },
                     haptics = haptics,

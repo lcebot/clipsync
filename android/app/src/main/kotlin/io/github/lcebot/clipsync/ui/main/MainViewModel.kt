@@ -1,6 +1,7 @@
 package io.github.lcebot.clipsync.ui.main
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -10,6 +11,8 @@ import androidx.lifecycle.viewModelScope
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.base.Logger
 import io.github.lcebot.clipsync.config.Config
+import io.github.lcebot.clipsync.config.ConfigChecks
+import io.github.lcebot.clipsync.config.ConfigFile
 import io.github.lcebot.clipsync.config.ConfigRefused
 import io.github.lcebot.clipsync.config.Setting
 import io.github.lcebot.clipsync.service.ServiceControl
@@ -92,8 +95,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             val (values, first, noKey) = withContext(Dispatchers.IO) {
-                val raw = Config.raw(getApplication())
-                Triple(SettingsRules.load(raw), repository.read(), Config.checkPsk(Setting.PSK.text(raw)) != null)
+                val raw = ConfigFile.raw(getApplication())
+                Triple(SettingsRules.load(raw), repository.read(), ConfigChecks.checkPsk(Setting.PSK.text(raw)) != null)
             }
             settings.load(values)
             publish(first)
@@ -111,7 +114,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (!service.isAlive() && service.isAutoStartEnabled()) {
                 try {
                     Config.load(app)
-                    service.start()
+                    startService()
                 } catch (e: RuntimeException) {
                     // An invalid config: the user fixes it on the page, and Apply starts the service,
                     // since nobody stopped it.
@@ -129,9 +132,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun watch() = coroutineScope {
         val changes = dirChanges(getApplication<Application>().filesDir).shareIn(this, SharingStarted.Eagerly)
         launch {
-            changes.filter { it == Config.FILE }.map { }.onStart { emit(Unit) }.collect { followStoredKey() }
+            changes.filter { it == ConfigFile.NAME }.map { }.onStart { emit(Unit) }.collect { followStoredKey() }
         }
         repository.updates(changes.filter { it == Status.FILE }.map { }).collect { publish(it) }
+    }
+
+    /** Starts the service and has the switch show it at once, wherever the start came from. */
+    private fun startService() {
+        service.start()
+        _actions.update { it.onStartRequested(now()) }
     }
 
     /** Reads the status now, for a change the user has just made that the next poll would show too late. */
@@ -150,7 +159,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         settings.followStoredKey(stored)
     }
 
-    private fun readSettings() = SettingsRules.load(Config.raw(getApplication()))
+    private fun readSettings() = SettingsRules.load(ConfigFile.raw(getApplication()))
 
     /**
      * Saves the form. A running service reloads onto it in place. One that is down starts when
@@ -172,7 +181,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<Application>()
         try {
             val patch = SettingsRules.toProperties(values, settings.loadedPsk)
-            val (c, alive) = withContext(Dispatchers.IO) { Config.save(app, patch) to service.isAlive() }
+            val (c, alive) = withContext(Dispatchers.IO) { ConfigFile.save(app, patch) to service.isAlive() }
             settings.markSaved(values)
             // An unchanged key was left out of the save, so the file may hold one the service rotated.
             followStoredKey()
@@ -181,8 +190,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 alive -> service.reload()
                 starting -> {
                     service.setAutoStart(true)
-                    service.start()
-                    _actions.update { it.onStartRequested(now()) }
+                    startService()
                 }
             }
             Logger.i(
@@ -254,7 +262,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val _ = messageChannel.trySend(message)
     }
 
-    private fun now() = System.currentTimeMillis()
+    private fun now() = SystemClock.elapsedRealtime()
 
     private companion object {
         const val SHARE_GRACE_MS = 5_000L

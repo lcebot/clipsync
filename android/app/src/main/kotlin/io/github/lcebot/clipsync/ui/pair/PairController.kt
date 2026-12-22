@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.compose.runtime.Immutable
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.base.Logger
-import io.github.lcebot.clipsync.config.Config
+import io.github.lcebot.clipsync.config.ConfigChecks
+import io.github.lcebot.clipsync.config.ConfigFile
+import io.github.lcebot.clipsync.config.Keys
 import io.github.lcebot.clipsync.config.Setting
 import io.github.lcebot.clipsync.network.Mdns
 import io.github.lcebot.clipsync.network.PairFailure
@@ -166,17 +168,16 @@ class PairController(
     }
 
     /**
-     * Opens a window on the key in the config file, read here, off the main thread. A device without
-     * one has nothing to offer and is told so.
+     * Opens a window on the key in the config file, off the main thread. A device without one has
+     * nothing to offer and is told so.
      */
     private fun offerStored() {
-        val p = Config.raw(app)
-        val psk = Setting.PSK.text(p)
-        if (Config.checkPsk(psk) != null) {
+        val p = ConfigFile.raw(app)
+        if (ConfigChecks.checkPsk(Setting.PSK.text(p)) != null) {
             finish(offering = true, message = app.getString(R.string.pair_no_key))
             return
         }
-        openWindow(psk, Setting.PORT.of(p))
+        openWindow(Setting.PORT.of(p))
     }
 
     /**
@@ -188,9 +189,9 @@ class PairController(
         launchIo {
             try {
                 val v = Properties()
-                Config.freshKey(v, Crypto.randomPskHex())
+                Keys.freshKey(v, Crypto.randomPskHex())
                 v.setProperty(Setting.DISCOVERY.key, "true")
-                Config.save(app, v)
+                ConfigFile.save(app, v)
             } catch (e: Exception) {
                 Logger.w("pairing: cannot generate a key: $e")
                 finish(offering = true, message = app.getString(R.string.pair_cannot_generate))
@@ -202,10 +203,10 @@ class PairController(
         }
     }
 
-    /** Opens the window that hands out [pskHex]. Blocks, so it runs on the session's IO job. */
-    private fun openWindow(pskHex: String, port: Int) {
+    /** Opens the window that hands out the stored key. Blocks, so it runs on the session's IO job. */
+    private fun openWindow(port: Int) {
         val opened = try {
-            PairProvider(app, pskHex, port, providerListener)
+            PairProvider(app, { Setting.PSK.of(ConfigFile.raw(app)) }, port, providerListener)
         } catch (e: Exception) {
             Logger.w("pairing: cannot open a window: $e")
             finish(offering = true, message = app.getString(R.string.pair_cannot_open, e.message ?: e.javaClass.simpleName))

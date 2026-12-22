@@ -1,8 +1,10 @@
 package io.github.lcebot.clipsync.ui.settings
 
 import androidx.compose.runtime.Immutable
-import io.github.lcebot.clipsync.config.Config
+import io.github.lcebot.clipsync.config.ConfigChecks
+import io.github.lcebot.clipsync.config.ConfigFile
 import io.github.lcebot.clipsync.config.ConfigProblem
+import io.github.lcebot.clipsync.config.Keys
 import io.github.lcebot.clipsync.config.Setting
 import java.util.Properties
 
@@ -76,8 +78,8 @@ data class Validation(
  */
 object SettingsRules {
     fun load(p: Properties): SettingsValues {
-        val threads = Config.snapThreads(Setting.THREADS.of(p))
-        val browse = Config.snapBrowse(Setting.MDNS_TIMEOUT_MS.of(p))
+        val threads = ConfigChecks.snapThreads(Setting.THREADS.of(p))
+        val browse = ConfigChecks.snapBrowse(Setting.MDNS_TIMEOUT_MS.of(p))
         return SettingsValues(
             discovery = Setting.DISCOVERY.of(p),
             direct = Setting.DIRECT.of(p),
@@ -92,31 +94,31 @@ object SettingsRules {
             path = Setting.FILES_DIR.text(p),
             keepHours = unlimitedAsBlank(Setting.KEEP_HOURS.of(p)),
             keepMb = unlimitedAsBlank(Setting.KEEP_MAX_MB.of(p)),
-            threadsIndex = indexOf(Config.THREAD_STEPS, threads),
-            browseIndex = indexOf(Config.BROWSE_STEPS_MS, browse),
+            threadsIndex = indexOf(ConfigChecks.THREAD_STEPS, threads),
+            browseIndex = indexOf(ConfigChecks.BROWSE_STEPS_MS, browse),
         )
     }
 
     /**
-     * The values as config properties, for [Config.save] to merge over the file.
+     * The values as config properties, for [ConfigFile.save] to merge over the file.
      *
      * The key and its rotation state are written only when the key differs from [loadedPsk], the key
      * the form was loaded with or last saved. Otherwise they are left out, and the merge keeps the
      * file's: the service rotates the key on its own, and a form loaded before a rotation would
      * write the retired key back and empty the ring of keys its peers still use. A key typed or
-     * generated here is a new key, written through [Config.freshKey] with a rotation state of its own.
+     * generated here is a new key, written through [Keys.freshKey] with a rotation state of its own.
      */
     fun toProperties(v: SettingsValues, loadedPsk: String): Properties {
         val p = Properties()
         p.setProperty(Setting.DISCOVERY.key, v.discovery.toString())
         p.setProperty(Setting.DIRECT.key, v.direct.toString())
-        p.setProperty(Setting.PEERS.key, Config.storePeers(AddressRules.values(v.peers)))
+        p.setProperty(Setting.PEERS.key, ConfigChecks.storePeers(AddressRules.values(v.peers)))
         p.setProperty(Setting.PORT.key, v.port)
         p.setProperty(Setting.PSK_ROTATE.key, v.pskRotate.toString())
         p.setProperty(Setting.RELAY_OPT_OUT.key, v.relayOptOut.toString())
-        if (keyEdited(v.psk, loadedPsk)) Config.freshKey(p, v.psk)
-        p.setProperty(Setting.MDNS_TIMEOUT_MS.key, snap(Config.BROWSE_STEPS_MS, v.browseIndex).toString())
-        p.setProperty(Setting.THREADS.key, snap(Config.THREAD_STEPS, v.threadsIndex).toString())
+        if (keyEdited(v.psk, loadedPsk)) Keys.freshKey(p, v.psk)
+        p.setProperty(Setting.MDNS_TIMEOUT_MS.key, snap(ConfigChecks.BROWSE_STEPS_MS, v.browseIndex).toString())
+        p.setProperty(Setting.THREADS.key, snap(ConfigChecks.THREAD_STEPS, v.threadsIndex).toString())
         p.setProperty(Setting.MAX_BYTES.key, scaled(v.textKb, 1024))
         p.setProperty(Setting.MAX_FILE_BYTES.key, scaled(v.fileMb, MIB))
         p.setProperty(Setting.MAX_FILE_BYTES_LOCAL.key, scaled(v.fileMbLocal, MIB))
@@ -131,12 +133,12 @@ object SettingsRules {
 
     fun validate(v: SettingsValues): Validation {
         return Validation(
-            port = Config.checkPort(v.port),
-            psk = Config.checkPsk(v.psk),
-            textKb = Config.checkRange(v.textKb, 1, 65_536, "KB"),
-            fileMb = Config.checkRange(v.fileMb, 1, 4096, "MB"),
-            fileMbLocal = Config.checkRange(v.fileMbLocal, 1, 4096, "MB") ?: lanBelowInternet(v),
-            path = Config.checkPath(v.path),
+            port = ConfigChecks.checkPort(v.port),
+            psk = ConfigChecks.checkPsk(v.psk),
+            textKb = ConfigChecks.checkRange(v.textKb, 1, 65_536, "KB"),
+            fileMb = ConfigChecks.checkRange(v.fileMb, 1, 4096, "MB"),
+            fileMbLocal = ConfigChecks.checkRange(v.fileMbLocal, 1, 4096, "MB") ?: lanBelowInternet(v),
+            path = ConfigChecks.checkPath(v.path),
             keepHours = checkOptionalLimit(v.keepHours, 8760, "h"),
             keepMb = checkOptionalLimit(v.keepMb, 1024L * 1024L, "MB"),
             peers = AddressRules.validate(v.peers, enabled = v.direct),
@@ -146,10 +148,10 @@ object SettingsRules {
 
     /** The LAN limit under the internet one, once both are numbers in range. */
     private fun lanBelowInternet(v: SettingsValues): ConfigProblem? {
-        if (Config.checkRange(v.fileMb, 1, 4096, "MB") != null) return null
+        if (ConfigChecks.checkRange(v.fileMb, 1, 4096, "MB") != null) return null
         val internet = v.fileMb.trim().toLong()
         val lan = v.fileMbLocal.trim().toLong()
-        return Config.checkLanLimit(lan * MIB, internet * MIB)
+        return ConfigChecks.checkLanLimit(lan * MIB, internet * MIB)
     }
 
     /**
@@ -182,10 +184,10 @@ object SettingsRules {
 
     /** Empty for no limit, or a limit of at least 1, so no limit has one way to be written. */
     private fun checkOptionalLimit(s: String, max: Long, unit: String): ConfigProblem? =
-        if (s.isBlank()) null else Config.checkRange(s, 1, max, unit)
+        if (s.isBlank()) null else ConfigChecks.checkRange(s, 1, max, unit)
 }
 
-/** The rules the address list follows, the same ones [Config.checkAddresses] holds the file to. */
+/** The rules the address list follows, the same ones [ConfigChecks.checkAddresses] holds the file to. */
 object AddressRules {
     /** Trimmed, non-blank entries: what gets stored. */
     fun values(rows: List<String>): List<String> = rows.map { it.trim() }.filter { it.isNotEmpty() }
@@ -205,8 +207,8 @@ object AddressRules {
             if (raw.isEmpty()) {
                 RowProblem.Required(lastRow = rows.size == 1)
             } else {
-                val invalid = Config.checkPeer(raw)
-                val normal = Config.normalisePeer(raw)
+                val invalid = ConfigChecks.checkPeer(raw)
+                val normal = ConfigChecks.normalisePeer(raw)
                 when {
                     invalid != null -> RowProblem.Invalid(invalid)
                     normal in seen -> RowProblem.Duplicate

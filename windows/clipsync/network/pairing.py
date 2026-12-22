@@ -372,12 +372,16 @@ class Provider:
     connection is what makes a flood cost nothing but a queue.
     """
 
-    def __init__(self, psk_hex: str, base_port: int, name: str, on_ask, on_paired, on_closed,
+    def __init__(self, current_key, base_port: int, name: str, on_ask, on_paired, on_closed,
                  on_attempt=None):
         """
         Opens the window.  Blocking, because reading the identity key, binding and advertising
         take a moment between them, so call it off the UI thread.
 
+        :param current_key: () -> str, the key as the configuration stores it.  Asked when a device
+                            is let in and not when the window opens: the service can rotate the
+                            key in between, and the one it replaced lets in only devices that
+                            have connected with it before, which a new device has not.
         :param on_ask: (name, type) -> bool, called on the provider's thread BEFORE the key is
                        sent, and blocking until the person at this PC answers.  Knowing the code is
                        not consent: a caller that has guessed it, or one the user did not mean to
@@ -396,7 +400,7 @@ class Provider:
         except ImportError:
             raise RuntimeError('mDNS needs the \'zeroconf\' package (pip install zeroconf)')
 
-        self._psk = psk_hex
+        self._current_key = current_key
         self._port = base_port          # the SERVICE port, handed over with the key
         self._name = name
         self._on_ask = on_ask
@@ -568,7 +572,10 @@ class Provider:
             # The port goes with the key: it is the other half of being able to connect at all, and
             # the one setting a joiner cannot discover or negotiate.  Two devices that agree on the
             # key and disagree on the port never meet.
-            ch.send_json(T_PAIR_KEY, {'psk': self._psk, 'port': self._port,
+            psk = self._current_key()
+            if not psk:
+                return _ATTEMPT_PROTOCOL, 'no key to give'
+            ch.send_json(T_PAIR_KEY, {'psk': psk, 'port': self._port,
                                       'name': self._name, 'type': 'pc'})
             self._on_paired(ch.name, ch.node_type)
             return _ATTEMPT_OK, ''

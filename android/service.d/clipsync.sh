@@ -20,6 +20,17 @@ while [ "$(getprop sys.boot_completed)" != "1" ]; do
 done
 sleep 10
 
+# The boot completes on the lock screen, while the app's storage is still encrypted. The service cannot
+# run without it and is not direct-boot aware, so the system does not even find it before the first
+# unlock. That can be hours away, hence the longer bound: four hours, one short binder call every ten
+# seconds.
+i=0
+while [ "$(am get-started-user-state 0 2>/dev/null)" != "RUNNING_UNLOCKED" ]; do
+  i=$((i + 1))
+  [ "$i" -gt 1440 ] && log -p w -t ClipSync "service.d: gave up waiting for the first unlock" && exit 0
+  sleep 10
+done
+
 # Is auto-start wanted? The BootReceiver component's enabled state IS the app's Stop switch: Stop
 # calls setComponentEnabledSetting(DISABLED), Apply re-enables it, and the system_server watchdog
 # reads the same flag (PackageManager.getComponentEnabledSetting). So this script starts the
@@ -52,4 +63,5 @@ if [ "$disabled" = "1" ]; then
   exit 0
 fi
 
-am start-foreground-service -n "$SERVICE" >/dev/null 2>&1
+out=$(am start-foreground-service -n "$SERVICE" 2>&1) ||
+  log -p w -t ClipSync "service.d: could not start the service: $out"

@@ -5,7 +5,8 @@ import io.github.lcebot.clipsync.base.Clip
 /**
  * A clip waiting to go out.
  *
- * @param since when it **first** went into the slot, for [ClipboardBridge.worthWaking].
+ * @param since when it **first** went into the slot, by the clock that runs from boot, for
+ *              [ClipboardBridge.worthWaking].
  *              First, not last, and that distinction is what makes the wake window a bound at all. A
  *              file is released from the slot as soon as every link has been *offered* it, and put
  *              back by [ClipboardBridge.requeue] when the transfer that followed died with the file

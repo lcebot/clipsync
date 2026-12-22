@@ -64,20 +64,20 @@ internal class Heartbeat(
     private fun run() {
         while (device.isRunning()) {
             val interval = if (host.onLan()) PING_WIFI_MS else PING_MOBILE_MS
-            val wallBefore = System.currentTimeMillis()
+            val before = SystemClock.elapsedRealtime()
             val awakeBefore = SystemClock.uptimeMillis()
             try { Thread.sleep(interval) } catch (e: InterruptedException) { return }
             // Two clocks, because "we did not run for ten minutes" and "we were *prevented* from
             // running for ten minutes" are different statements and only the second is a fault.
             //
-            // uptimeMillis (CLOCK_MONOTONIC) stops while the device is suspended; currentTimeMillis
+            // uptimeMillis (CLOCK_MONOTONIC) stops while the device is suspended; elapsedRealtime
             // does not. Thread.sleep waits on the monotonic clock, so a sleep that spans a deep
-            // sleep returns having consumed exactly `interval` of uptime and a great deal of wall
-            // clock. That difference *is* the answer: uptime overshoot is time the device was
+            // sleep returns having consumed exactly `interval` of uptime and a great deal of elapsed
+            // time. That difference *is* the answer: uptime overshoot is time the device was
             // running and this process was not.
             //
-            // Checking the wall clock alone would report a fault on every lock screen, since a
-            // locked screen means uptime and wall time drift apart by design, and that drift is the
+            // Checking the elapsed time alone would report a fault on every lock screen, since a
+            // locked screen means uptime and elapsed time drift apart by design, and that drift is the
             // power saving the service asks for by dropping its links and idling, not a problem.
             // Screen state cannot substitute for the uptime check either: the case worth catching is
             // precisely a vendor battery manager freezing us in the background with the screen off
@@ -90,7 +90,7 @@ internal class Heartbeat(
                 // asleep, and printing it is what makes the reasoning above checkable against a real
                 // log rather than only against the documentation.
                 Logger.w("process was frozen for ~" + late / 1000 + " s while the device was awake" +
-                        " (" + (System.currentTimeMillis() - wallBefore - interval) / 1000 +
+                        " (" + (SystemClock.elapsedRealtime() - before - interval) / 1000 +
                         " s behind schedule in all); exempt ClipSync from" +
                         " battery optimisation / background limits (see the app)")
                 host.frozen()

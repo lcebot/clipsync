@@ -152,7 +152,9 @@ fun LogPage(
                     ) {
                         // A cleared log fades out with the lines it had.
                         val shown = state.lines.toList().ifEmpty { state.emptied }
-                        items(count = shown.size) { i ->
+                        // By entry and not by place, so that dropping the oldest ones, or sorting one
+                        // in, does not move the text under a reader who scrolled up.
+                        items(count = shown.size, key = { shown[it].id }) { i ->
                             // 12 sp and a stated monospace family rather than a type-scale role: a log
                             // wants density and aligned columns, a role would bring its own family and
                             // tracking, and 12 sp is the floor below which the text stops being legible
@@ -160,7 +162,7 @@ fun LogPage(
                             // Wrapped lines of one entry sit at close to single spacing; the gap
                             // between entries comes from the list.
                             Text(
-                                text = shown[i],
+                                text = shown[i].text,
                                 style = LogLine,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
