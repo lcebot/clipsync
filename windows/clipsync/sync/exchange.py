@@ -326,21 +326,27 @@ class FileExchange:
 
     def want(self, offer: Offer, origin: LinkConnection):
         """Fetch a file from this one peer."""
-        # Nobody will need an older clip once this one is here, whoever it comes from. A newer one goes on
-        # beside it, because an older one can be offered late, by a peer catching this PC up. An older clip
-        # is stopped even when a peer waits for it through this PC: the peer is told, and walks on to its
-        # next source. The same goes for a file that a relay was only asked for so far.
-        why = f'{origin.name} offered something newer'
+        self.stop_older(offer.version, f'{origin.name} offered something newer', offer.sha)
+        self.fetches.want(offer, origin)
+
+    def stop_older(self, version: tuple, why: str, keep: str = None):
+        """
+        A clip of this version is here or on its way, so nobody will need an older one, whoever it comes from.
+        `keep` is the file that is about to be fetched for it.
+
+        A newer clip goes on beside it, because an older one can be offered late, by a peer catching this PC
+        up. An older one is stopped even when a peer waits for it through this PC: the peer is told, and walks
+        on to its next source. The same goes for a file that a relay was only asked for so far.
+        """
         for f in self.fetches.live():
-            if f.sha != offer.sha and not offer.older_than(f.offer):
+            if f.sha != keep and f.offer.version <= version:
                 self._call_off(f.sha, why, [f.origin])
                 log.info('transfer %s aborted: %s', f.sha[:12], why)
         for rw in self.relay_waits.live():
-            if rw.sha != offer.sha and not offer.older_than(rw.offer):
+            if rw.sha != keep and rw.offer.version <= version:
                 self._call_off(rw.sha, why, self._asked(rw))
                 log.info('transfer %s aborted: %s', rw.sha[:12], why)
-        self.let_go(self.groups.drop_outdated(offer), why)
-        self.fetches.want(offer, origin)
+        self.let_go(self.groups.drop_outdated(version), why)
 
     @staticmethod
     def _over_limit(origin: LinkConnection, offer: Offer) -> str:
@@ -447,4 +453,5 @@ class FileExchange:
         """A clip of files is here in full. Once it is the current one, the folder may have files over
         its limits that were kept for the clip before."""
         if self.current.adopt(clip, origin, forwarded=forwarded, to=to, seq=seq):
+            self.stop_older(clip.version, f'{origin.name} sent something newer', clip.sha)
             self.cache.prune(self.held_paths())

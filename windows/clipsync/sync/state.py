@@ -57,6 +57,12 @@ class SyncState:
             self.links.broadcast_rosters()
         self.files.link_gone(ch, held)
 
+    def on_remote_text(self, item: Item, origin: LinkConnection, msg: dict):
+        """A peer sent a text. Once it is the current clip, the files of an older one are fetched no further."""
+        clip = self.current.on_remote_text(item, origin, msg)
+        if clip is not None:
+            self.files.stop_older(clip.version, f'{origin.name} sent something newer')
+
     def is_current(self, item: Item) -> bool:
         return self.current.is_current(item)
 

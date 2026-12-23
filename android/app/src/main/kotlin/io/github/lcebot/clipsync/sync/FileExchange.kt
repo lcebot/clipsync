@@ -354,9 +354,18 @@ internal class FileExchange internal constructor(
      */
     private fun want(l: Link, o: Offer) {
         val why = "something newer was offered"
-        letGo(groups.dropOlder(o), why)
+        letGo(groups.dropOlder { it.olderThan(o) }, why)
         fetches.want(l, o)
         relayWaits.abortWaits(why) { it.sha != o.sha && !o.olderThan(it) }
+    }
+
+    /** `clip` is here in full, which stops everything that [want] stops for one that is still to come. */
+    internal fun stopOlder(clip: Clip) {
+        val why = "something newer arrived"
+        val older = { o: Offer -> clip.newerThan(o.ts, o.from) }
+        letGo(groups.dropOlder(older), why)
+        fetches.stopOlder(why, older)
+        relayWaits.abortWaits(why, older)
     }
 
     /** A whole file is here: file it, and tell the originator and the peers this device relays it to. */

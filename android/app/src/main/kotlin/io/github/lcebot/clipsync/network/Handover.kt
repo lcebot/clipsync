@@ -22,8 +22,8 @@ internal class Handover {
 
     /**
      * The files offered that the peer has not answered for, by hash: those of the last clip of files, and those
-     * this device fetched as a relay for the peer. Apart from [open], because a peer lets go of files by
-     * itself once this device offers it newer ones, but not for a newer text.
+     * this device fetched as a relay for the peer. Apart from [open], because a newer text replaces [content]
+     * at once, while the files stay offered until the peer, which lets go of them for the text, has said so.
      */
     private val offers = LinkedHashMap<String, FileRef>()
 

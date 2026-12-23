@@ -79,7 +79,7 @@ def _serve(ch: LinkConnection, state: SyncState):
         elif typ == T_CLIP:
             clip = _parse_clip(payload, state.cfg, ch)
             if clip is not None:
-                state.current.on_remote_text(clip[0], ch, clip[1])
+                state.on_remote_text(clip[0], ch, clip[1])
                 ch.send_json(T_HAVE, {'sha256': clip[0].sha256})     # it is here, whatever became of it
         elif typ == T_OFFER:
             state.files.on_offer(json.loads(payload.decode('utf-8')), ch)

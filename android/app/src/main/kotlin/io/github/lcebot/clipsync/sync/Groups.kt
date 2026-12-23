@@ -201,8 +201,9 @@ internal class Groups internal constructor(private val held: HeldFiles, private 
         groups.values.removeIf { it.origin === l && !o.olderThan(it.offer) }
     }
 
-    /** Drop every group that is an older clip than [o], whoever is giving it to us. */
-    internal fun dropOlder(o: Offer): List<Dropped> = dropped(answered = GroupFetch::active) { it.offer.olderThan(o) }
+    /** Drop every group that `older` says is an older clip, whoever is giving it to us. */
+    internal fun dropOlder(older: (Offer) -> Boolean): List<Dropped> =
+        dropped(answered = GroupFetch::active) { older(it.offer) }
 
     /** Drop them all: a clip newer than any of them was copied here. */
     internal fun clear(): List<Dropped> = dropped(answered = GroupFetch::active) { true }

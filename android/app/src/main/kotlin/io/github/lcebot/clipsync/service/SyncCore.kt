@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Network
 import android.os.PowerManager
+import io.github.lcebot.clipsync.base.Clip
 import io.github.lcebot.clipsync.base.Clock
 import io.github.lcebot.clipsync.base.Content
 import io.github.lcebot.clipsync.base.Logger
@@ -215,6 +216,8 @@ internal class SyncCore(private val service: Service, initial: Config) {
         override fun wake() { this@SyncCore.wake() }
 
         override fun reaches(l: Link, content: Content): Boolean { return files.reaches(l, content) }
+
+        override fun stopOlder(clip: Clip) { files.stopOlder(clip) }
 
         override fun clipReplaced() { files.sweepSoon() }
     })

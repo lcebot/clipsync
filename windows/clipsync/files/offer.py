@@ -181,9 +181,14 @@ class Offer:
         not at all."""
         return Amount(self.total, self.count) if self.bundle else Amount(self.size, 1)
 
+    @property
+    def version(self) -> tuple:
+        """The version of the clip it offers, in this node's clock. See Clip."""
+        return self.ts, self.author
+
     def older_than(self, other: 'Offer') -> bool:
-        """Is this an older clip than the one `other` offers? Both versions are in this node's clock."""
-        return (self.ts, self.author) < (other.ts, other.author)
+        """Is this an older clip than the one `other` offers?"""
+        return self.version < other.version
 
     def at(self, other: 'Offer') -> 'Offer':
         """This offer at the version of another one of the same file, and in its place in a group."""

@@ -210,7 +210,10 @@ class CurrentClip:
             self.announce(clip, targets, forwarded=True, to=covered, seq=seq)
         return True
 
-    def on_remote_text(self, item: Item, origin: LinkConnection, msg: dict):
-        if not self.seen(msg['ts'], msg['from'], item.sha256):
-            self.adopt(Clip(item, local_ts(msg['ts'], origin), msg['from']), origin,
-                       forwarded=bool(msg.get('forwarded')), to=msg['to'])
+    def on_remote_text(self, item: Item, origin: LinkConnection, msg: dict) -> Clip | None:
+        """Apply a received text. Returns the clip when it became the current one."""
+        if self.seen(msg['ts'], msg['from'], item.sha256):
+            return None
+        clip = Clip(item, local_ts(msg['ts'], origin), msg['from'])
+        applied = self.adopt(clip, origin, forwarded=bool(msg.get('forwarded')), to=msg['to'])
+        return clip if applied else None

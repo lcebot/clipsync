@@ -102,6 +102,9 @@ internal class ClipboardBridge internal constructor(
         /** May `content` go to the peer at `l`: within its link's limit, or through a relay. */
         fun reaches(l: Link, content: Content): Boolean
 
+        /** `clip` has come from a peer and is the current one, so nothing older is worth fetching. */
+        fun stopOlder(clip: Clip)
+
         /** Another clip is the current one, so what the last one kept may go. Called outside the lock. */
         fun clipReplaced()
     }
@@ -519,6 +522,7 @@ internal class ClipboardBridge internal constructor(
             return false
         }
         write(clip)
+        host.stopOlder(clip)
         host.clipReplaced()
         CopyProgress.superseded(clip.sha)
         return true

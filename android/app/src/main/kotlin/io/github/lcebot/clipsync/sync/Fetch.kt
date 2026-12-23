@@ -276,20 +276,12 @@ internal class Fetches internal constructor(
         val c = l.connection()
         val sha = offer.sha
         val drives = c.drivesTransfer()
-        val superseded = ArrayList<CalledOff>()
+        var superseded = emptyList<CalledOff>()
         val f: Fetch? = synchronized(this) {
-            for (g in fetches.values) {
-                if (g.sha == sha || g.calledOff != null || offer.olderThan(g.offer)) continue
-                val gone = markLocked(g, Fetch.End.SUPERSEDED)
-                if (gone != null) superseded.add(gone)
-            }
+            superseded = markOlderLocked { it.sha != sha && !offer.olderThan(it) }
             fetchFor(l, offer)?.also { if (drives && !it.finishing) it.opening = true }
         }
-        for (gone in superseded) {
-            val origin = relayWaits.originOf(gone.f.sha)
-            stop(gone)
-            sayStopped(gone.f, origin, "something newer was offered")
-        }
+        stopAll(superseded, "something newer was offered")
         if (f == null) {
             val why = "cannot open a file for it"
             c.sendJson(Wire.T_SKIP, Frames.shaMsg(sha).put("reason", why))
@@ -723,6 +715,24 @@ internal class Fetches internal constructor(
         if (f.finishing || fetches[f.sha] !== f) return null
         f.callOff(how)
         return CalledOff(f, how, f.asked, ArrayList(f.transfers), ArrayList(f.streams))
+    }
+
+    /** [markLocked] for every fetch whose offer `older` picks. */
+    private fun markOlderLocked(older: (Offer) -> Boolean): List<CalledOff> =
+        fetches.values.filter { it.calledOff == null && older(it.offer) }
+            .mapNotNull { markLocked(it, Fetch.End.SUPERSEDED) }
+
+    /** Stop the fetches that `older` picks by their offers: a newer clip is here. */
+    internal fun stopOlder(reason: String, older: (Offer) -> Boolean) {
+        stopAll(synchronized(this) { markOlderLocked(older) }, reason)
+    }
+
+    private fun stopAll(superseded: List<CalledOff>, reason: String) {
+        for (gone in superseded) {
+            val origin = relayWaits.originOf(gone.f.sha)
+            stop(gone)
+            sayStopped(gone.f, origin, reason)
+        }
     }
 
     /** The other half, without the monitor. */

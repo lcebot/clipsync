@@ -157,11 +157,11 @@ class Groups:
         for bid in [k for k, v in self.groups.items() if v.origin is origin and v.offer.ts <= ts]:
             del self.groups[bid]
 
-    def drop_outdated(self, offer: Offer) -> list[Dropped]:
-        """`offer` is being fetched, which stops the fetches of older clips, whoever they come from. An
-        older group would only sit here, and hold its files against the limits of the folder."""
+    def drop_outdated(self, version: tuple) -> list[Dropped]:
+        """A clip of this version is here or being fetched, which stops the fetches of older clips, whoever they
+        come from. An older group would only sit here, and hold its files against the limits of the folder."""
         with self.lock:
-            return self._drop_locked(lambda g: g.offer.older_than(offer), lambda g: g.active)
+            return self._drop_locked(lambda g: g.offer.version < version, lambda g: g.active)
 
     def clear_locked(self) -> list[Dropped]:
         """A clip newer than any group was copied here."""
