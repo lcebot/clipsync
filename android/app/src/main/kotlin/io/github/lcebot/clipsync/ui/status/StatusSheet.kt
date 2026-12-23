@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import io.github.lcebot.clipsync.R
 import io.github.lcebot.clipsync.security.Node
 import io.github.lcebot.clipsync.service.Status
+import io.github.lcebot.clipsync.ui.common.BringIntoSight
 import io.github.lcebot.clipsync.ui.common.CrossfadeLabel
 import io.github.lcebot.clipsync.ui.common.LIST_TEXT_INSET
 import io.github.lcebot.clipsync.ui.common.ModalSheet
@@ -50,11 +51,13 @@ import io.github.lcebot.clipsync.ui.common.PAGE_SIDE
 import io.github.lcebot.clipsync.ui.common.ROW_PADDING
 import io.github.lcebot.clipsync.ui.common.SECTION_GAP
 import io.github.lcebot.clipsync.ui.common.SECTION_TOP
+import io.github.lcebot.clipsync.ui.common.SHEET_RUN_ON
 import io.github.lcebot.clipsync.ui.common.SectionHeader
 import io.github.lcebot.clipsync.ui.common.SectionNote
 import io.github.lcebot.clipsync.ui.common.animateSize
 import io.github.lcebot.clipsync.ui.common.rememberHaptics
 import io.github.lcebot.clipsync.ui.common.rememberSheetCloser
+import io.github.lcebot.clipsync.ui.common.runOn
 import io.github.lcebot.clipsync.ui.common.segmentColors
 import io.github.lcebot.clipsync.ui.common.segmentShape
 
@@ -71,38 +74,41 @@ fun StatusSheet(status: StatusUi, onDismiss: () -> Unit, onCopy: (String) -> Uni
     val rows = rowsFor(status, LocalContext.current)
     ModalSheet(closer) {
         // The sheet takes the list's height, so the list springs to each new height and the sheet
-        // grows and shrinks with it. Clipped, so a row arriving is uncovered as the list grows rather
-        // than drawn below the sheet's edge; a row leaving fades out first, while the list still
-        // keeps its room, and the list closes up after it.
-        LazyColumn(
-            contentPadding = PaddingValues(start = PAGE_SIDE, end = PAGE_SIDE, bottom = PAGE_BOTTOM),
-            modifier = Modifier
-                .clipToBounds()
-                .animateSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
-        ) {
-            item(key = "intro") {
-                // The hint sits under the title, not at the foot: a sheet arrives from the bottom
-                // edge, so its last line is the one a partly drawn sheet cuts off.
-                Column(Modifier.padding(horizontal = LIST_TEXT_INSET)) {
-                    Text(
-                        stringResource(R.string.sheet_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    SectionNote(stringResource(R.string.status_copy_hint), Modifier.padding(top = 4.dp))
+        // grows and shrinks with it. Clipped where the list runs on to, below the sheet's edge, so a
+        // row arriving is uncovered as the list grows; a row leaving fades out first, while the list
+        // still keeps its room, and the list closes up after it.
+        BringIntoSight {
+            LazyColumn(
+                contentPadding = PaddingValues(start = PAGE_SIDE, end = PAGE_SIDE, bottom = PAGE_BOTTOM + SHEET_RUN_ON),
+                modifier = Modifier
+                    .runOn()
+                    .clipToBounds()
+                    .animateSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
+            ) {
+                item(key = "intro") {
+                    // The hint sits under the title, not at the foot: a sheet arrives from the bottom
+                    // edge, so its last line is the one a partly drawn sheet cuts off.
+                    Column(Modifier.padding(horizontal = LIST_TEXT_INSET)) {
+                        Text(
+                            stringResource(R.string.sheet_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        SectionNote(stringResource(R.string.status_copy_hint), Modifier.padding(top = 4.dp))
+                    }
                 }
-            }
-            items(count = rows.size, key = { rows[it].key }) { i ->
-                val motion = animateRow()
-                when (val row = rows[i]) {
-                    is SheetRow.Header -> SectionHeader(
-                        stringResource(row.text),
-                        modifier = motion,
-                        // After the intro the first heading keeps the intro's 12dp, as an intro keeps
-                        // from whatever follows it; later headings start a section 24dp down.
-                        top = if (i == 0) SECTION_GAP else SECTION_TOP,
-                    )
-                    is SheetRow.Device -> DeviceRow(row, onCopy, motion, top = deviceTop(i, row, rows.getOrNull(i - 1)))
+                items(count = rows.size, key = { rows[it].key }) { i ->
+                    val motion = animateRow()
+                    when (val row = rows[i]) {
+                        is SheetRow.Header -> SectionHeader(
+                            stringResource(row.text),
+                            modifier = motion,
+                            // After the intro the first heading keeps the intro's 12dp, as an intro keeps
+                            // from whatever follows it; later headings start a section 24dp down.
+                            top = if (i == 0) SECTION_GAP else SECTION_TOP,
+                        )
+                        is SheetRow.Device -> DeviceRow(row, onCopy, motion, top = deviceTop(i, row, rows.getOrNull(i - 1)))
+                    }
                 }
             }
         }

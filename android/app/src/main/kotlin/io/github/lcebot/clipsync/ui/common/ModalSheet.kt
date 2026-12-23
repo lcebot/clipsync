@@ -3,8 +3,11 @@
 
 package io.github.lcebot.clipsync.ui.common
 
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,6 +30,7 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -37,7 +41,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.CoroutineScope
@@ -116,7 +124,8 @@ internal fun rememberSheetCloser(onClosed: () -> Unit): SheetCloser {
  * straight to the screen at each of those scales has every baseline rounded to a whole pixel, so the
  * lines would jump up and down against each other. The system scales a whole activity's picture
  * under the gesture in the same way. At rest the texture lies pixel on pixel and looks the same as
- * content drawn directly. It ends at the content's bounds, so nothing may be drawn outside them.
+ * content drawn directly. It holds [SHEET_RUN_ON] below the content as well, for a scrolling area
+ * that runs on there; whatever is drawn further out is cut off.
  */
 @Composable
 internal fun ModalSheet(closer: SheetCloser, content: @Composable ColumnScope.() -> Unit) {
@@ -140,9 +149,71 @@ internal fun ModalSheet(closer: SheetCloser, content: @Composable ColumnScope.()
     ) {
         // Inside every scale the sheet applies, including the one Material puts on its content.
         Column(
-            modifier = Modifier.fillMaxWidth().graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen),
+            modifier = Modifier
+                .fillMaxWidth()
+                .runOn()
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .padding(bottom = SHEET_RUN_ON),
             content = content,
         )
+    }
+}
+
+/**
+ * How far the scrolling area of a sheet runs on below the place it takes. A back gesture shrinks the
+ * content by the share the sheet's width loses, 48dp at most, but the sheet's height by 24dp at
+ * most, so the content needs up to about 140dp more on phones, and 170dp on ones 320dp wide, to still
+ * reach the sheet's end. What is more than needed is only never seen.
+ */
+internal val SHEET_RUN_ON = 192.dp
+
+/**
+ * Lays a sheet's scrolling area out [SHEET_RUN_ON] taller than the place it takes, with the rest below
+ * that place. Under a back gesture Material shrinks the content further than the sheet's height, so
+ * an area as tall as the sheet would end in plain sight above the sheet's end and cut its rows off
+ * there. Running on, it is cut by the sheet's own edge, and the gesture brings in the rows that were
+ * below the window. The area ends in [SHEET_RUN_ON] of padding, so scrolled to its end it rests where
+ * it would without, and it goes in [BringIntoSight].
+ */
+internal fun Modifier.runOn(): Modifier = layout { measurable, constraints ->
+    val more = SHEET_RUN_ON.roundToPx()
+    val placeable = measurable.measure(constraints.offset(vertical = more))
+    layout(placeable.width, placeable.height - more) { placeable.place(0, 0) }
+}
+
+/**
+ * Has the scrolling [area], which runs on as [runOn] has it, bring a row the focus moves to where it
+ * shows, rather than only into the part below the sheet's end. A scrolling area inside [area] runs on
+ * nowhere and keeps the usual rule, given back to it by [LocalBringIntoViewSpec]; a text field is one.
+ */
+@Composable
+internal fun BringIntoSight(area: @Composable () -> Unit) {
+    val usual = LocalBringIntoViewSpec.current
+    val more = with(LocalDensity.current) { SHEET_RUN_ON.roundToPx() }
+    val inSight = remember(usual, more) {
+        object : BringIntoViewSpec {
+            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float =
+                usual.calculateScrollDistance(offset, size, containerSize - more)
+        }
+    }
+    CompositionLocalProvider(LocalBringIntoViewSpec provides inSight, content = area)
+}
+
+/** The content of a sheet in a column within [padding], which scrolls where it is taller than the sheet. */
+@Composable
+internal fun SheetColumn(padding: PaddingValues, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val usual = LocalBringIntoViewSpec.current
+    BringIntoSight {
+        Column(
+            modifier
+                .fillMaxWidth()
+                .runOn()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = SHEET_RUN_ON)
+                .padding(padding),
+        ) {
+            CompositionLocalProvider(LocalBringIntoViewSpec provides usual) { content() }
+        }
     }
 }
 
@@ -168,12 +239,7 @@ internal fun SheetPage(
     bodyLines: Int = 1,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(
-        modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(start = PAGE_SIDE, end = PAGE_SIDE, bottom = PAGE_BOTTOM),
-    ) {
+    SheetColumn(PaddingValues(start = PAGE_SIDE, end = PAGE_SIDE, bottom = PAGE_BOTTOM), modifier) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
