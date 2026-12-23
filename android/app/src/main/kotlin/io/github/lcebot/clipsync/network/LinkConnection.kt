@@ -8,7 +8,6 @@ import io.github.lcebot.clipsync.security.Node
 
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.ConcurrentHashMap
 
 import org.json.JSONObject
 
@@ -37,11 +36,8 @@ class LinkConnection internal constructor(
         shut()
     }
 
-    /**
-     * The files of the last clip offered on this link that the peer has neither got nor refused, so it may
-     * be fetching them or about to. A newer clip here has them called off.
-     */
-    internal val unanswered: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** The clip this link gave the peer last, and how much of it the peer has answered for. */
+    internal val handover = Handover()
 
     /** [finish] is seeing the last frames out, and closes the socket itself. */
     @Volatile

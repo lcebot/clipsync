@@ -10,7 +10,7 @@ import io.github.lcebot.clipsync.network.LinkConnection
 
 /**
  * The files this device holds and can give to a peer: those it has received, those it has offered, and
- * those of the clips it holds.
+ * those of the current clip.
  *
  * A received file is in a folder that belongs to the user, who may have edited, moved or deleted it since,
  * and a shared one is in a cache the system may clear. So no file is taken for what it was without a look
@@ -39,7 +39,7 @@ internal class HeldFiles internal constructor(
         fun received(sha: String): FileRef?
 
         /**
-         * A file this device has offered, recently sent, or holds in a clip, unless it is known to be gone or
+         * A file this device has offered, recently sent, or holds in the current clip, unless it is known to be gone or
          * changed. One of another app may still turn out not to be readable, which only opening it tells. A
          * received one gets into all three as well, by being passed on, and it counts only while it is
          * unchanged.

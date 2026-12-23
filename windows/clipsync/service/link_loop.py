@@ -16,16 +16,22 @@ log = logging.getLogger('clipsync')
 
 
 def _parse_clip(payload: bytes, cfg: Cfg, ch: LinkConnection):
-    """(Item, frame) of a CLIP, or None for one this node does not take, which the log then names."""
+    """(Item, frame) of a CLIP, or None for one this node does not take, which the log and the peer are told."""
     msg = json.loads(payload.decode('utf-8'))
+
+    def skip(why):
+        ch.send_json(T_SKIP, {'sha256': str(msg.get('sha256', '')), 'reason': why})
+
     text = msg.get('data')
     if not (isinstance(text, str) and isinstance(msg.get('ts'), int) and isinstance(msg.get('from'), str)
             and isinstance(msg.get('to'), list) and msg.get('mime') == 'text/plain'):
         log.warning('%s sent a malformed clip, dropping', ch.name)
+        skip('malformed clip')
         return None
     size = len(text.encode('utf-8'))
     if size > cfg.max_bytes:
         log.warning('%s sent a text of %d bytes > %d, the limit here, dropping', ch.name, size, cfg.max_bytes)
+        skip(f'{size} bytes, over the {cfg.max_bytes} this device takes')
         return None
     # The digest is always over the LF-normalised text, on both platforms and at every point that
     # computes one (Item.sha256 does the same). Line endings are a property of the clipboard the
@@ -35,6 +41,7 @@ def _parse_clip(payload: bytes, cfg: Cfg, ch: LinkConnection):
     item = Item('text', text=text.replace('\r\n', '\n'), sensitive=msg.get('sensitive') is True)
     if msg.get('sha256') != item.sha256:
         log.warning('hash mismatch in a clip from %s, dropping', ch.name)
+        skip('hash mismatch')
         return None
     return item, msg
 
@@ -73,6 +80,7 @@ def _serve(ch: LinkConnection, state: SyncState):
             clip = _parse_clip(payload, state.cfg, ch)
             if clip is not None:
                 state.current.on_remote_text(clip[0], ch, clip[1])
+                ch.send_json(T_HAVE, {'sha256': clip[0].sha256})     # it is here, whatever became of it
         elif typ == T_OFFER:
             state.files.on_offer(json.loads(payload.decode('utf-8')), ch)
         elif typ == T_WANT:

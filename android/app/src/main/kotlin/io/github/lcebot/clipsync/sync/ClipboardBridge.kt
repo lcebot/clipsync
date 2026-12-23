@@ -19,6 +19,7 @@ import io.github.lcebot.clipsync.config.Config
 import io.github.lcebot.clipsync.files.CopyProgress
 import io.github.lcebot.clipsync.files.ProviderFiles
 import io.github.lcebot.clipsync.network.DeviceState
+import io.github.lcebot.clipsync.network.Frames
 import io.github.lcebot.clipsync.network.Link
 import io.github.lcebot.clipsync.network.PeerRegistry
 import io.github.lcebot.clipsync.security.Node
@@ -43,18 +44,18 @@ import java.nio.charset.StandardCharsets
  *   link's measured offset, plus the bounded seen-set that makes a clip arriving twice by two routes
  *   harmless.
  *
- * What of that is still to be handed to the peers is in [pending], a [PendingClip].
+ * Whether that clip is still to be delivered, and to whom, is in [pending], a [PendingClip].
  *
- * **What it does not do.** It sends nothing but a text's CLIP frame, it
+ * **What it does not do.** It sends nothing but a text's CLIP frame and the answer to one, it
  * knows nothing about chunks, offers or relays, and it does not decide when to dial. It holds no
  * link state: which peer has already been given a clip is [Link]'s answer.
  *
  * **Locking.** The monitor is *not* this object's: it is the one `SyncCore`
  * holds and every dialler waits on, passed in at construction. That is deliberate
  * and must not be "tidied" into a private lock. The gate a dialler sleeps on asks
- * `(!screenOn && !worthWaking()) || !hasNetwork`, and [PendingClip.worthWaking] reads the pending
- * slot, so the state in here and the condition out there are one invariant, and waking the sleeper
- * requires notifying the monitor that guards what it is waiting for. Two monitors would be two
+ * `(!screenOn && !worthWaking(peer)) || !hasNetwork`, and [PendingClip.worthWaking] reads whom
+ * the clip is owed to, so the state in here and the condition out there are one invariant, and waking
+ * the sleeper requires notifying the monitor that guards what it is waiting for. Two monitors would be two
  * chances to publish a new clip to a thread that is asleep on the other one.
  *
  * The seen-set keeps its own small monitor: it is a self-contained bounded cache with no invariant
@@ -95,7 +96,7 @@ internal class ClipboardBridge internal constructor(
          */
         fun supersede(except: Set<String>)
 
-        /** Notify the dialler gate and hand the pending clip to every live link that has not had it. */
+        /** Notify the dialler gate, and hand a clip still to be delivered to every live link that has not had it. */
         fun wake()
 
         /** May `content` go to the peer at `l`: within its link's limit, or through a relay. */
@@ -105,17 +106,16 @@ internal class ClipboardBridge internal constructor(
         fun clipReplaced()
     }
 
-    /** The clip still to be handed to the peers. Changed together with [current], under [lock]. */
-    internal val pending = PendingClip(lock, device, peers)
+    /** Whom the current clip is still to be delivered to. Changed together with [current], under [lock]. */
+    internal val pending = PendingClip(lock, peers)
 
     // ------------------------------------------------------------------ the current clip
     /**
      * What this device holds, or null until the first clip. Replaced under [lock], and read without
      * it by whoever needs one consistent clip and does not mind a newer one arriving a moment later.
      *
-     * The clip itself and not only its hash, so that a peer found to be behind can be given it: the
-     * pending slot is released as soon as every live link has taken the clip, and so cannot be
-     * relied on once a peer reconnects later. See [catchUp].
+     * The clip itself and not only its hash, so that a peer found to be behind can be given it, long after
+     * everyone else has had it. See [catchUp].
      */
     @Volatile private var current: Clip? = null
 
@@ -128,11 +128,15 @@ internal class ClipboardBridge internal constructor(
         return current?.content?.files.orEmpty().mapTo(HashSet()) { it.sha256 }
     }
 
-    /** The files of the current clip and of the one still waiting to be sent. */
-    internal fun heldFiles(): List<FileRef> {
-        synchronized(lock) {
-            return listOfNotNull(current, pending.clip()).flatMap { it.content.files }
-        }
+    /** The files of the current clip. */
+    internal fun heldFiles(): List<FileRef> = current?.content?.files.orEmpty()
+
+    /** The clip copied here, at the version it has by now, unless it is delivered or `peer` has answered for it. */
+    internal fun undelivered(peer: String): Clip? = current?.takeIf { pending.isFor(peer, it.content) }
+
+    /** The last link to `peer` has ended. If it is owed the clip, there is somebody to dial from here on. */
+    internal fun peerGone(peer: String) {
+        if (pending.owes(peer)) host.wake()
     }
 
     /**
@@ -265,7 +269,7 @@ internal class ClipboardBridge internal constructor(
                 val now = Clock.timeOfDay()
                 val c = Clip(content, now, Node.device())
                 current = c
-                pending.put(c)
+                pending.put(content)
                 if (isShare) sh.adopted = true
             }
             Logger.i("clip ($source): $content")
@@ -311,17 +315,18 @@ internal class ClipboardBridge internal constructor(
     // ------------------------------------------------------------------ text on the wire
 
     /**
-     * Put one text clip on one link, at its own version.
+     * Put one text clip on one link, at its own version. False when it is more than the peer takes.
      *
      * The file half of the same job is `FileExchange.offer`: a file is announced by hash and
      * only crosses the wire if the peer answers WANT, so the two do not share a code path past this
      * point.
      */
-    internal fun sendText(link: Link, clip: Clip, text: Content.Text) {
+    internal fun sendText(link: Link, clip: Clip, text: Content.Text): Boolean {
         val payload = frame(clip, text, peers.directPeers(), false)
-        if (tooLongFor(link, text, payload)) return
+        if (tooLongFor(link, text, payload)) return false
         link.connection().send(Wire.T_CLIP, payload)
         Logger.i("sent local clip to remote ($text)")
+        return true
     }
 
     /**
@@ -357,15 +362,23 @@ internal class ClipboardBridge internal constructor(
 
     // ------------------------------------------------------------------ peers to local clipboard
 
+    /** A peer sent a text. It is answered like an OFFER, which is what tells the peer that it got here. */
     internal fun onRemoteClip(l: Link, msg: JSONObject) {
         // Null only when the key is absent, as optString(key, null) would give; opt() says that
         // without passing null where org.json declares a non-null fallback.
         val data: String? = if (msg.opt("data") == null) null else msg.optString("data")
-        if (data == null || "text/plain" != msg.optString("mime", "text/plain")) return
+        val c = l.connection()
+        val answer = Frames.shaMsg(msg.optString("sha256"))
+        if (data == null || "text/plain" != msg.optString("mime", "text/plain")) {
+            c.sendJson(Wire.T_SKIP, answer.put("reason", "malformed clip"))
+            Logger.w("clip from " + Node.shortId(l.peerDevice()) + ": malformed, dropping")
+            return
+        }
         val text = Content.Text(data, msg.optBoolean("sensitive", false))
         val max = device.config().maxBytes
         if (text.bytes > max) {
-            Logger.i("$text from " + l.connection().peerInfo.label + " dropped: " + text.bytes + " bytes, over the " +
+            c.sendJson(Wire.T_SKIP, answer.put("reason", "${text.bytes} bytes, over the $max this device takes"))
+            Logger.i("$text from " + c.peerInfo.label + " dropped: " + text.bytes + " bytes, over the " +
                     max + " this device takes")
             return
         }
@@ -374,10 +387,18 @@ internal class ClipboardBridge internal constructor(
             // mismatch means the two rules disagree or something rewrote the payload. From the outside
             // that looks like "text just does not arrive from that one device," with nothing to explain
             // why. Windows logs the same event.
+            c.sendJson(Wire.T_SKIP, answer.put("reason", "hash mismatch"))
             Logger.w("clip from " + Node.shortId(l.peerDevice()) + ": hash mismatch, dropping")
             return
         }
+        take(l, text, msg)
+        // Last, because on a link that is closing it fails, and must not cost this device the text. It says
+        // that the text is here, whatever its version makes of it.
+        c.sendJson(Wire.T_HAVE, answer)
+    }
 
+    /** Apply a text from the peer at `l`, unless it is old news, and pass it on to whom that peer cannot reach. */
+    private fun take(l: Link, text: Content.Text, msg: JSONObject) {
         val remoteTs = msg.optLong("ts", 0)
         val remoteFrom = msg.optString("from", "")
 
@@ -408,16 +429,19 @@ internal class ClipboardBridge internal constructor(
             val pid = peer.peerDevice()
             if (recipients.contains(pid)) continue
             if (peer === l) continue             // don't send back to the link it came from
-            val payload = frame(clip, text, recipients + pid, true)
-            if (tooLongFor(peer, text, payload)) continue
             try {
                 // At its version in this device's clock, because the next hop has an offset for us
                 // and none for the originator. Its seen-set key differs from the originator's with
                 // it; a copy that reaches it by two routes is still stopped by the digest and version
                 // checks, which it runs too. `to` names everyone the originator listed, us and the
                 // peer it goes to.
-                peer.connection().send(Wire.T_CLIP, payload)
-                Logger.i("forwarded clip to " + peer.connection().peer)
+                peer.handOver(text) {
+                    val payload = frame(clip, text, recipients + pid, true)
+                    if (tooLongFor(peer, text, payload)) return@handOver false
+                    peer.connection().send(Wire.T_CLIP, payload)
+                    Logger.i("forwarded clip to " + peer.connection().peer)
+                    true
+                }
             } catch (e: Exception) {
                 Logger.i("forward to " + peer.connection().peer + " failed: " + e)
             }
@@ -474,7 +498,7 @@ internal class ClipboardBridge internal constructor(
      *
      * Only a newer clip counts. One with the content already held is an [agrees], and any other
      * becomes the current clip and goes onto the clipboard. The clip waiting to go out is older than
-     * it then, and no peer would take it, so the pending slot is let go of.
+     * it then, and no peer would take it, so it is owed to nobody.
      *
      * @return true when it became the current clip, which is when the caller passes it on; an older
      *         clip, or a repeat of what is held, goes no further
@@ -535,21 +559,6 @@ internal class ClipboardBridge internal constructor(
             }
         }
         Logger.i("applied remote clip locally ($content)")
-    }
-
-    /**
-     * A link died before its peer had answered the offer of a file, or in the middle of its transfer: the
-     * clip it belongs to goes back into the pending slot.
-     *
-     * Only if it is still the current clip and nothing else is waiting: a clip copied here or received
-     * from a peer while the link was dying is the one that should win.
-     */
-    internal fun requeue(sha: String) {
-        val again = synchronized(lock) {
-            val c = current ?: return
-            c.content.files.any { it.sha256 == sha } && pending.putBack(c)
-        }
-        if (again) host.wake()
     }
 
     /**
@@ -614,26 +623,19 @@ internal class ClipboardBridge internal constructor(
     /**
      * Give a peer what it is missing, the moment the handshake says it is missing something.
      *
-     * Delivery cannot depend on the pending slot alone: that slot is released as soon as
-     * every *currently live* link has taken the clip, which is correct for its own job of
-     * deciding when the radio may sleep but useless as a record of what this device holds. Without
-     * this method, a tablet offline when the phone copied something would reconnect to a phone with
-     * an empty slot and simply stay behind, with nothing to retry.
+     * Delivery cannot depend on [pending] alone: a clip is owed only to the peers that were connected,
+     * which is correct for its own job of deciding when the radio may sleep but useless
+     * as a record of what this device holds. Without this method, a tablet offline when the phone copied something would reconnect to a phone that
+     * owes it nothing and simply stay behind, with nothing to retry.
      *
-     * Three reasons to say nothing, in the order they are cheapest to check:
+     * Two reasons to say nothing, in the order they are cheapest to check:
      *
      * - the peer's hash already matches ours, so it has this exact content;
-     * - the pending slot still holds it, in which case [Link.deliver] is about to send
-     *   it anyway and this would only make it arrive twice. Compared by content, because agreeing with
-     *   a peer gives the current clip a newer version than the waiting one has. A waiting file that is
-     *   old news to this peer at its own version is not going to be sent, so it does not count;
      * - the peer's version is newer or equal ([newsTo]), for a file as for a text.
      */
     internal fun catchUp(l: Link) {
         val clip = current ?: return
         if (l.peerHello().clipSha == clip.sha) return
-        val waiting = pending.clip()
-        if (waiting != null && waiting.sha == clip.sha && newsTo(l, waiting)) return
         if (!newsTo(l, clip)) return
         Logger.i("catching " + l.connection().peerInfo.label + " up with " + clip.content)
         try {

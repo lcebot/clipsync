@@ -97,7 +97,7 @@ internal class SleepKeeper(
             cpu.acquire(AWAKE_MS)
             // The state before the clock: a file that is filed in between has touched the clock by the time
             // it is no longer outstanding.
-            // A text on its way out is known to its link only, and may take a slow one a while.
+            // What is queued on a link is known to that link only, and may take a slow one a while.
             val sending = open.any { !it.connection().sendsIdle() }
             val patience = if (sending) Math.max(patience(), STALLED_MS) else patience()
             if (activity.quietFor() >= patience) {

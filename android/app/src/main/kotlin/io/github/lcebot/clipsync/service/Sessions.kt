@@ -80,22 +80,24 @@ internal class Sessions internal constructor(
 
         override fun currentClip(): Clip? { return clip.current() }
 
-        override fun pendingClip(): Clip? { return clip.pending.clip() }
+        override fun pendingClip(link: Link): Clip? { return clip.undelivered(link.peerDevice()) }
 
-        override fun send(link: Link, clip: Clip) {
+        override fun send(link: Link, clip: Clip): Boolean {
             // A file that waited while its peer copied something newer elsewhere. The two clocks are
             // known only so well right after the handshake, and a text costs next to nothing, so that
             // goes out either way and the peer compares the versions.
             if (clip.content is Content.Text || this@Sessions.clip.newsTo(link, clip)) {
-                this@Sessions.send(link, clip)
-                return
+                return this@Sessions.send(link, clip)
             }
             CopyProgress.drop(link.peerDevice())
             Logger.i("not sending " + clip.content + " to " + link.connection().peerInfo.label +
                     ": it holds a newer clip")
+            return false
         }
 
-        override fun delivered(link: Link, clip: Clip) { this@Sessions.clip.pending.release(clip) }
+        override fun handed(link: Link, content: Content) { clip.pending.handed(content, link.peerDevice()) }
+
+        override fun settled(link: Link, content: Content) { clip.pending.settled(content, link.peerDevice()) }
 
         override fun isRunning(): Boolean { return device.isRunning() }
 
@@ -139,13 +141,11 @@ internal class Sessions internal constructor(
      * Two kinds, two paths, and they diverge here rather than sharing a method that would have to
      * branch on the type twice over: text goes out whole in a CLIP frame and is compared by version,
      * a file, or each file of a group, is announced by hash in an OFFER and its bytes only move if
-     * the peer answers WANT.
+     * the peer answers WANT. False when the clip does not go to that peer.
      */
-    fun send(link: Link, c: Clip) {
-        when (val content = c.content) {
-            is Content.Text -> clip.sendText(link, c, content)
-            is Content.File, is Content.Group -> files.offer(link, c)
-        }
+    private fun send(link: Link, c: Clip): Boolean = when (val content = c.content) {
+        is Content.Text -> clip.sendText(link, c, content)
+        is Content.File, is Content.Group -> files.offer(link, c)
     }
 
     // ------------------------------------------------------------------ a link a peer opened
@@ -184,7 +184,7 @@ internal class Sessions internal constructor(
      *
      * Called once per link, from the `finally` of the one thread that owns it, which is what makes
      * the per-link part run exactly once. Usually in this order: stop the transfers that were riding
-     * this link, which puts an undelivered file back into the pending slot, then let the peer go if
+     * this link, then let the peer go if
      * nobody has yet. A heartbeat or a network change may have let the peer go already, before the
      * transfers here were stopped; nothing in that clean-up depends on them.
      */
@@ -205,6 +205,7 @@ internal class Sessions internal constructor(
         files.relayWaits.onPeerGone(pid)
         // A target that deferred to that link may dial again.
         host.discovery.linkReleased(pid)
+        clip.peerGone(pid)
     }
 
     /** Close the links on one network at once, or every link when `gone` is null, as after a change of network. */

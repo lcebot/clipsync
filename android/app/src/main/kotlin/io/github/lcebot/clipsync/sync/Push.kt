@@ -9,6 +9,7 @@ import io.github.lcebot.clipsync.network.DeviceState
 import io.github.lcebot.clipsync.network.Frames
 import io.github.lcebot.clipsync.network.LinkConnection
 import io.github.lcebot.clipsync.network.SecureChannel
+import java.io.IOException
 
 /** One file on its way to one peer: a [Push] or a [Pull], by which end opened the data connections. */
 internal sealed interface Outgoing {
@@ -106,6 +107,9 @@ internal class Pushes internal constructor(
 
         /** Every chunk that was asked for went out. */
         fun delivered(ref: FileRef, c: LinkConnection)
+
+        /** `sha`, which the peer at `c` asked for, cannot be given to anyone any more. */
+        fun unavailable(sha: String, c: LinkConnection)
     }
 
     /** The push in flight. Never one that was stopped: whoever stops it moves the next one up. */
@@ -183,7 +187,11 @@ internal class Pushes internal constructor(
     private fun start(p: Push) {
         if (SharedFiles.isGone(ctx, p.ref.uri)) {
             Logger.w("want: " + Frames.shortSha(p.sha) + " was cleared from the cache while it waited")
-            tell(p, "not available any more")
+            try {
+                host.unavailable(p.sha, p.c)
+            } catch (ignored: IOException) {
+                // the link is going, and its peer finds that out by itself
+            }
             next(p)
             return
         }
@@ -248,19 +256,13 @@ internal class Pushes internal constructor(
             Logger.i("peer aborted upload of " + nameOf(o) + ": " + reason)
     }
 
-    /**
-     * The link on `c` has ended, and with it what it was carrying, and only that.
-     *
-     * @return the files it cut short, which their peer has yet to get all of
-     */
-    internal fun linkGone(c: LinkConnection): Set<String> {
-        val ended = end { it.c === c }
-        for (o in ended) if (o is Pull) o.cut()
-        return ended.mapTo(HashSet()) { it.sha }
+    /** The link on `c` has ended, and with it what it was carrying, and only that. */
+    internal fun linkGone(c: LinkConnection) {
+        for (o in end { it.c === c }) if (o is Pull) o.cut()
     }
 
     private fun tell(o: Outgoing, reason: String) {
-        o.c.unanswered.remove(o.sha)        // this takes the offer back as well
+        val _ = o.c.handover.takeBack(o.sha)
         try {
             o.c.sendJson(Wire.T_ABORT, Frames.shaMsg(o.sha).put("reason", reason))
         } catch (ignored: Exception) {

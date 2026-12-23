@@ -98,6 +98,26 @@ BYE_IDLE = 'idle'
 # clipsync.config.schedule.Schedule for the phase clock and the reconciliation rules.
 T_KEYS = 5
 
+# Peer roster exchange: {peers: [{device, name, type, persistent, battery, lan, limit, limit_files}]}, sent
+# after HELLO and again whenever a direct peer connects, disconnects or changes a relay-relevant
+# property.
+#
+# Each node otherwise knows only the peers it has a TCP connection to, which is too little to elect a
+# relay: whether a LAN peer can fetch a file for this node depends on that peer's own link to the
+# originator and on what it takes.  The roster gives every node the 2-hop neighbourhood, and with it
+# those links.
+#
+# **One hop, no re-gossip**: a node reports only its own direct peers, never peers it learned from
+# others.  That is what makes it loop-free without sequence numbers, bounds the message count at
+# |N(v)| per change, and leaves no stale transitive chain to age out.  The frame is a **full
+# snapshot** and replaces the receiver's record for that sender entirely, so a dropped frame
+# followed by a received one leaves the right state rather than a partial merge.
+#
+# It is informational and does not create a forwarding plane: A knows C exists, but it cannot send C
+# a frame through B.  So C is not in the `to` of A's clip, and B, which finds it missing there, passes
+# the clip on.  The roster serves the relay election and the status display; it does not route.
+T_PEERS = 6
+
 # Clipboard.  {ts, from, to, forwarded, mime, sha256, data, sensitive}.
 #
 # `sensitive` is true when the program the text was copied in marked it as something not to show or
@@ -134,14 +154,20 @@ T_KEYS = 5
 # larger than the receiver reads, which follows from the same limit (see frame_limit in
 # clipsync.config.settings).  Sending it would break the link, and the catch-up on the next one would
 # send it again.
-T_CLIP = 6
+#
+# A CLIP is answered as an OFFER is: with HAVE once the text is here, whatever its version makes of it, or
+# with SKIP and the reason when the receiver does not take it.  That answer is what makes a clip delivered.
+# Frames that were written say little, because a link that has died takes them for a while without anyone
+# reading them, and a phone that lets its radio sleep on that would leave its peers behind.
+T_CLIP = 7
 
 # File transfer.  OFFER {seq,ts,name,mime,size,sha256,from,to,forwarded,relayed} is answered with HAVE
 # (already on disk, nothing moves, and the copy on disk is applied by version as if it had just
 # arrived), SKIP (it will not be fetched, for the reason given), or WANT {ranges of missing chunks},
 # which a SKIP follows when the receiver gives up on the file by itself.  After a WANT the bytes move
-# over up to N parallel data connections, as CHUNK (u32 index || bytes) answered by PULL {ranges},
-# ending in END or ABORT.
+# over up to N parallel data connections, as CHUNK (u32 index || bytes), asked for with PULL {ranges}
+# when the receiver opens them, ending in END or ABORT.  A receiver tells every peer with a HAVE that a file
+# is in.
 #
 # An OFFER carries two stamps because it needs two things that a CLIP gets from one.  `ts` is the
 # file's version and behaves exactly like a CLIP's: the originator sets it to its `seq`, every
@@ -158,8 +184,43 @@ T_CLIP = 6
 # while receiving.  There are no per-chunk hashes on purpose, because the receiver verifies the whole
 # file when it reassembles it, so a corrupted chunk cannot escape, and a second layer of verification
 # would cost bandwidth on every transfer to save work on a failure that should not happen.
-T_OFFER, T_WANT, T_HAVE, T_SKIP = 7, 8, 9, 10
-T_CHUNK, T_PULL, T_END, T_ABORT = 11, 12, 13, 14
+T_OFFER, T_HAVE, T_SKIP, T_WANT = 8, 9, 10, 11
+T_PULL, T_CHUNK, T_END, T_ABORT = 12, 13, 14, 15
+
+# Relay coordination: one copy per LAN.  A file sent to N peers is otherwise uploaded N times, and
+# the origin is often the phone, on the link that can least afford it.
+#
+# **Receivers coordinate; the sender does not.**  The sender states who it offered to, and each
+# receiver computes `(OFFER.to ∩ my LAN peers) ∪ {me} ∪ {origin, if on my LAN}` and takes the
+# highest-priority member: itself or the origin means WANT as usual, anyone else means RELAY_ASK
+# {sha256, size, files, from, limit_waived} to that one node and wait, with the total and the number of files
+# of the whole group for one of its files.  No topology protocol, no election messages: the priority order is
+# total, so every node derives the same answer from the same inputs.
+#
+# RELAY_OK accepts; RELAY_NO declines with a reason that says whether to come back: `busy`
+# (retryable, because the relay is itself waiting for this file, which caps the depth at one hop by
+# construction rather than by assumption) or `refused` (final, because it has opted out, is low on
+# battery, has no link to the file's origin, or the file is over a limit). On acceptance the relay
+# sends an OFFER when it has the data, and the waiter answers with a normal WANT: there is
+# deliberately no READY frame, because OFFER already means "I have this, do you want it" and reusing
+# it puts the second half of the transfer on the existing, debugged path.
+#
+# That OFFER carries `relayed: true`, and only one a relay sends to a device that asked it does.  It
+# answers the RELAY_ASK and is never a clip of its own: a waiter still waiting on that relay takes the
+# version, the originator and the place in a group from the originator's OFFER, and any other device
+# answers HAVE if the file is here and otherwise ignores it.  It is never looked up in the seen-set or
+# noted there.
+#
+# A relay that fails is not a jump back to the origin: the waiter walks *down* its candidate list,
+# which it fixed when the OFFER arrived and never recomputes.  Jumping to the origin would throw the
+# whole optimisation away at the first failure, because three waiters on a dead relay would send three
+# WANTs up the expensive link, which is the exact thing this exists to prevent.  A fixed descending
+# walk over a finite totally-ordered list terminates at the origin by construction.
+#
+# A relay whose own fetch ends without the file says so with RELAY_NO as well: `failed` moves the
+# waiter's walk on like any other failure, while `aborted` says the source called the file off,
+# and ends the wait with no fallback, because the origin would only serve a superseded file.
+T_RELAY_ASK, T_RELAY_OK, T_RELAY_NO = 16, 17, 18
 
 # Pairing: ask for the key, and here it is.  Ordinary frames on an ordinary channel, reached after
 # an ordinary handshake and an ordinary HELLO, where only the key and the prologue differ: the key is
@@ -201,61 +262,8 @@ T_CHUNK, T_PULL, T_END, T_ABORT = 11, 12, 13, 14
 #              a log writes each there with its reason.  The joiner cannot tell a wrong code, a
 #              refusal and a closed window apart, since each is a close before PAIR_KEY, and reports
 #              them as one.
-T_PAIR_ASK, T_PAIR_KEY = 15, 16
+T_PAIR_ASK, T_PAIR_KEY = 19, 20
 
-# Relay coordination: one copy per LAN.  A file sent to N peers is otherwise uploaded N times, and
-# the origin is often the phone, on the link that can least afford it.
-#
-# **Receivers coordinate; the sender does not.**  The sender states who it offered to, and each
-# receiver computes `(OFFER.to ∩ my LAN peers) ∪ {me} ∪ {origin, if on my LAN}` and takes the
-# highest-priority member: itself or the origin means WANT as usual, anyone else means RELAY_ASK
-# {sha256, size, files, from, limit_waived} to that one node and wait, with the total and the number of files
-# of the whole group for one of its files.  No topology protocol, no election messages: the priority order is
-# total, so every node derives the same answer from the same inputs.
-#
-# RELAY_OK accepts; RELAY_NO declines with a reason that says whether to come back: `busy`
-# (retryable, because the relay is itself waiting for this file, which caps the depth at one hop by
-# construction rather than by assumption) or `refused` (final, because it has opted out, is low on
-# battery, has no link to the file's origin, or the file is over a limit). On acceptance the relay
-# sends an OFFER when it has the data, and the waiter answers with a normal WANT: there is
-# deliberately no READY frame, because OFFER already means "I have this, do you want it" and reusing
-# it puts the second half of the transfer on the existing, debugged path.
-#
-# That OFFER carries `relayed: true`, and only one a relay sends to a device that asked it does.  It
-# answers the RELAY_ASK and is never a clip of its own: a waiter still waiting on that relay takes the
-# version, the originator and the place in a group from the originator's OFFER, and any other device
-# answers HAVE if the file is here and otherwise ignores it.  It is never looked up in the seen-set or
-# noted there.
-#
-# A relay that fails is not a jump back to the origin: the waiter walks *down* its candidate list,
-# which it fixed when the OFFER arrived and never recomputes.  Jumping to the origin would throw the
-# whole optimisation away at the first failure, because three waiters on a dead relay would send three
-# WANTs up the expensive link, which is the exact thing this exists to prevent.  A fixed descending
-# walk over a finite totally-ordered list terminates at the origin by construction.
-#
-# A relay whose own fetch ends without the file says so with RELAY_NO as well: `failed` moves the
-# waiter's walk on like any other failure, while `aborted` says the source called the file off,
-# and ends the wait with no fallback, because the origin would only serve a superseded file.
-T_RELAY_ASK, T_RELAY_OK, T_RELAY_NO = 17, 18, 19
-# Peer roster exchange: {peers: [{device, name, type, persistent, battery, lan, limit, limit_files}]}, sent
-# after HELLO and again whenever a direct peer connects, disconnects or changes a relay-relevant
-# property.
-#
-# Each node otherwise knows only the peers it has a TCP connection to, which is too little to elect a
-# relay: whether a LAN peer can fetch a file for this node depends on that peer's own link to the
-# originator and on what it takes.  The roster gives every node the 2-hop neighbourhood, and with it
-# those links.
-#
-# **One hop, no re-gossip**: a node reports only its own direct peers, never peers it learned from
-# others.  That is what makes it loop-free without sequence numbers, bounds the message count at
-# |N(v)| per change, and leaves no stale transitive chain to age out.  The frame is a **full
-# snapshot** and replaces the receiver's record for that sender entirely, so a dropped frame
-# followed by a received one leaves the right state rather than a partial merge.
-#
-# It is informational and does not create a forwarding plane: A knows C exists, but it cannot send C
-# a frame through B.  So C is not in the `to` of A's clip, and B, which finds it missing there, passes
-# the clip on.  The roster serves the relay election and the status display; it does not route.
-T_PEERS = 20
 # The handshake rejects anything that is not an exact match, and that is the design rather than
 # laziness: a capability list would allow mixed versions at the cost of a capability matrix to
 # reason about and to test, and for a tool whose devices all belong to one person the version check

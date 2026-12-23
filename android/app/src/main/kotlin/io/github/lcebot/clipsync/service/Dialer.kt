@@ -39,8 +39,8 @@ internal class Dialer(
         /** Is the active network Wi-Fi or Ethernet? Chooses the back-off cap. */
         fun onLan(): Boolean
 
-        /** Is a clip still waiting to go out? See `PendingClip.worthWaking`. */
-        fun worthWaking(): Boolean
+        /** Is a clip still to be delivered to `peer`, or with null to anyone? See `PendingClip.worthWaking`. */
+        fun worthWaking(peer: String?): Boolean
 
         /** Everything that has to happen once a link's owner is done with it. */
         fun teardown(l: Link)
@@ -69,9 +69,9 @@ internal class Dialer(
          * How long a dialer waits, with the screen off, after a link it opened to deliver a clip, or one
          * that did not last as long as this.
          *
-         * Not the ordinary minimum: a burst ends in success, so the doubling ladder does not apply,
-         * but the gate that should close afterwards only closes once every live peer has the clip. When
-         * it does not, this is the only thing standing between the device and a connect-per-second while
+         * Not the ordinary minimum: the link did open, so the doubling ladder does not apply,
+         * but the gate that should close afterwards only closes once the peer has answered for the clip. When
+         * it has not, this is the only thing standing between the device and a connect-per-second while
          * it is asleep. Thirty seconds still delivers promptly to a peer that comes back, and costs two
          * wake-ups a minute instead of sixty.
          */
@@ -126,7 +126,7 @@ internal class Dialer(
         /** The link was opened and given up at once, because the peer has `winner` already. */
         class Duplicate(val winner: Link) : Ended
 
-        /** The link was up, for [lasted] ms. [burst] when it was only there to deliver a clip, and has. */
+        /** The link was up, for [lasted] ms. [burst] when it was closed because this device sleeps. */
         class Over(val link: Link, val lasted: Long, val burst: Boolean) : Ended
     }
 
@@ -161,6 +161,9 @@ internal class Dialer(
      */
     @Volatile
     var lastPeer: String? = null
+
+    /** The [Targets.era] in which [lastPeer] was reached. In another one the target may be another device. */
+    private var reachedIn: Int? = null
 
     /**
      * The back-off's own monitor.
@@ -223,14 +226,13 @@ internal class Dialer(
                 // and never try without a network (the callback wakes us when one appears).
                 //
                 // No timeout: everything that can open this gate already notifies it, namely the
-                // device's wake(), which a new clip, one that waits again, the screen coming on and a
-                // network change all call, and its stop, so a poll would only wake every dialer
-                // a minute to discover nothing had changed and rewrite status.json for no reason.
+                // device's wake(), which a new clip, the end of a link whose peer is still owed one, the
+                // screen coming on and a network change all call, and its stop, so a poll would only wake
+                // every dialer a minute to discover nothing had changed and rewrite status.json for no reason.
                 // On a sleeping phone that is exactly the kind of CPU and file-write churn Doze
                 // batching exists to prevent. The heartbeat keeps status.json fresh; this does
                 // not need to.
-                while (device.isRunning() && !stop &&
-                        ((!device.isScreenOn() && !host.worthWaking()) || !device.hasNetwork())) {
+                while (device.isRunning() && !stop && resting()) {
                     try { (lock as Object).wait() } catch (ignored: InterruptedException) {}
                 }
             }
@@ -267,7 +269,7 @@ internal class Dialer(
             val began = targets.era
             val ended = attempt(began)
             if (ended is Ended.Self) targets.reachedSelf(this, began)
-            else settle(ended)
+            else settle(ended, began)
             host.refreshStatus()
             if (ended is Ended.Self || !device.isRunning() || stop) return
             waitBackoff(true)
@@ -282,6 +284,7 @@ internal class Dialer(
             val opened = targets.open(target)
             l = opened
             lastPeer = opened.peerDevice()
+            reachedIn = began
             if (!take(opened, began)) {
                 Logger.i("$target: closed, the network or the settings changed while it was connecting")
                 return Ended.OutOfDate
@@ -320,8 +323,10 @@ internal class Dialer(
      * What the end of an attempt means: why the target is not connected, which link it defers to, and how
      * long it waits, which is the ladder's to say where nothing here does. The first answer that holds
      * counts.
+     *
+     * @param began the [Targets.era] the attempt began in
      */
-    private fun settle(ended: Ended) {
+    private fun settle(ended: Ended, began: Int) {
         val pid = lastPeer
         val link = (ended as? Ended.Over)?.link
         val onPurpose = link != null && link.endedOnPurpose()
@@ -368,23 +373,30 @@ internal class Dialer(
                 if (onPurpose) {
                     // Redialling straight away would rebuild exactly the link that was just discarded.
                     backoff = backoffMax()
+                } else if (began != targets.era) {
+                    // The link was one of another network or other settings, and how it ended says nothing about
+                    // how the peer is reached now.
+                    backoff = BACKOFF_MIN_MS
                 } else if (ended is Ended.Over && !device.isScreenOn() &&
                         (ended.burst || ended.lasted < BURST_RETRY_MS)) {
-                    // With the screen on again there is every reason to be back at once. Off, a burst
-                    // ending is success, so no back-off ladder, but not *no delay*, and not
+                    // With the screen on again there is every reason to be back at once. Off, the link
+                    // did open, so no back-off ladder, but not *no delay*, and not
                     // a 1 s floor either. The gate normally closes right after, because
-                    // the clip has been released; it does not when another live peer has yet to take
-                    // the same clip, or when a send failed before it could be marked delivered, and a link
-                    // that fails soon after each offer puts its clip back every time. Then this spins:
+                    // the peer has answered for the clip; it does not when the link ends before that
+                    // every time. Then this spins:
                     // connect, burst, close, connect. At one second that is up to three hundred connects
                     // and handshakes per dialer across the five-minute window a pending clip stays worth
                     // waking for, a bound in name only.
                     backoff = BURST_RETRY_MS
-                } else if (ended is Ended.OutOfDate) {
-                    backoff = BACKOFF_MIN_MS
                 }
             }
         }
+    }
+
+    /** Is there nothing to dial for, or no network to dial on? Asked for the peer behind the target, if it is known. */
+    private fun resting(): Boolean {
+        val peer = lastPeer.takeIf { reachedIn == targets.era }
+        return (!device.isScreenOn() && !host.worthWaking(peer)) || !device.hasNetwork()
     }
 
     private fun backoffMax(): Long {
@@ -392,7 +404,7 @@ internal class Dialer(
     }
 
     private fun waitBackoff(say: Boolean) {
-        if ((!device.isScreenOn() && !host.worthWaking()) || !device.hasNetwork()) return
+        if (resting()) return
         val was = backoff
         val wait = Math.min(was, backoffMax())
         if (say) Logger.i(target + ": retry in " + wait / 1000 + "s (" + (if (host.onLan()) "lan" else "mobile") + ")")

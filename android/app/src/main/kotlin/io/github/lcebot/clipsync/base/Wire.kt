@@ -42,18 +42,38 @@ object Wire {
      */
     const val T_KEYS = 5
 
-    // Clipboard.
-    const val T_CLIP = 6
+    // Peer roster exchange: a node tells each direct peer about its other direct peers, so every
+    // node knows the 2-hop neighbourhood, which the relay election needs.
+    const val T_PEERS = 6
 
-    // File transfer.
-    const val T_OFFER = 7
-    const val T_WANT = 8
+    // A clip, a text in full or a file by its hash, and the answers to it. HAVE and SKIP answer for both, and
+    // are what tells the sender that a clip is delivered; WANT asks for a file's bytes.
+    const val T_CLIP = 7
+    const val T_OFFER = 8
     const val T_HAVE = 9
     const val T_SKIP = 10
-    const val T_CHUNK = 11
+    const val T_WANT = 11
+
+    // The bytes of a file, on data connections. An ABORT also goes over the link, for a file as a whole.
     const val T_PULL = 12
-    const val T_END = 13
-    const val T_ABORT = 14
+    const val T_CHUNK = 13
+    const val T_END = 14
+    const val T_ABORT = 15
+
+    // Relay coordination: of the devices on one LAN that are offered a file, one fetches it from the
+    // sender, and the others ask that one to offer it on.
+    /**
+     * The waiter sends `RELAY_ASK` to the relay, "I am waiting for this sha; offer it to me
+     * when you have it." The relay sends `RELAY_OK` back to the waiter, "accepted." The relay
+     * sends `RELAY_NO` back to the waiter, "declined", with a reason: `busy` (retryable)
+     * or `refused` (final: opted out, over a limit, battery too low, or no
+     * link to the file's origin). It sends one after
+     * `RELAY_OK` too when its own fetch ends without the file: `failed` moves the waiter on to its
+     * next source, and `aborted`, the source having called the file off, ends the wait.
+     */
+    const val T_RELAY_ASK = 16
+    const val T_RELAY_OK = 17
+    const val T_RELAY_NO = 18
 
     // Pairing: getting the PSK onto a second device without typing 64 hex characters into it. The
     // channel is an ordinary one keyed by a nine-digit code instead of the PSK; see Pairing.
@@ -69,27 +89,8 @@ object Wire {
      * parsing path an unproven caller could reach on an open port. Varying the key and adding a role
      * costs nothing by comparison, and keeps that one rule intact.
      */
-    const val T_PAIR_ASK = 15
-    const val T_PAIR_KEY = 16
-
-    // Relay coordination: of the devices on one LAN that are offered a file, one fetches it from the
-    // sender, and the others ask that one to offer it on.
-    /**
-     * The waiter sends `RELAY_ASK` to the relay, "I am waiting for this sha; offer it to me
-     * when you have it." The relay sends `RELAY_OK` back to the waiter, "accepted." The relay
-     * sends `RELAY_NO` back to the waiter, "declined", with a reason: `busy` (retryable)
-     * or `refused` (final: opted out, over a limit, battery too low, or no
-     * link to the file's origin). It sends one after
-     * `RELAY_OK` too when its own fetch ends without the file: `failed` moves the waiter on to its
-     * next source, and `aborted`, the source having called the file off, ends the wait.
-     */
-    const val T_RELAY_ASK = 17
-    const val T_RELAY_OK = 18
-    const val T_RELAY_NO = 19
-
-    // Peer roster exchange: a node tells each direct peer about its other direct peers, so every
-    // node knows the 2-hop neighbourhood, which the relay election needs.
-    const val T_PEERS = 20
+    const val T_PAIR_ASK = 19
+    const val T_PAIR_KEY = 20
 
     /**
      * What a HELLO names as `v`. The two ends ship together, so a peer that names another version is

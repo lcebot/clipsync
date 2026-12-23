@@ -59,7 +59,7 @@ internal class Server private constructor(
          * @param who   what the peer declared. Passed on rather than dropped because the accepting
          *              end needs `clipTs` / `clipSha` for the same reason the dialling
          *              end does: they say whether the peer's clipboard is behind ours, and a peer
-         *              that reconnects after our pending slot was released has no other way to be
+         *              that was away when we copied something has no other way to be
          *              told what it missed.
          * @param era   the [era] the connection was accepted in
          */

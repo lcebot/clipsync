@@ -63,10 +63,10 @@ import java.util.concurrent.Executors
  *
  * **The lock.** The parts share exactly one, [lock], held here and handed to [ClipboardBridge] and
  * [Discovery] at construction, because the two halves of what it guards are one invariant: a
- * dialer sleeps on this monitor until there is work, and "is there work" is a question about the
- * clipboard's pending slot. [FileExchange] and what it owns do not take it at all, because
- * every clipboard question they have goes through a ClipboardBridge method that takes it for them,
- * so there is no lock ordering to get wrong; the other parts have no clipboard question to ask.
+ * dialer sleeps on this monitor until there is work, and "is there work" is a question about whom
+ * the current clip is still owed to. [FileExchange] and what it owns do not take it at all, because
+ * every clipboard question they have goes through a method of ClipboardBridge or its PendingClip that
+ * takes it for them, so there is no lock ordering to get wrong; the other parts have no clipboard question to ask.
  *
  * @param initial the configuration to begin on, which [reload] replaces
  */
@@ -251,7 +251,7 @@ internal class SyncCore(private val service: Service, initial: Config) {
 
         override fun advertiseIfAllowed() { listener.advertiseIfAllowed() }
 
-        override fun worthWaking(): Boolean { return clip.pending.worthWaking() }
+        override fun worthWaking(peer: String?): Boolean { return clip.pending.worthWaking(peer) }
 
         override fun teardown(l: Link) { sessions.end(l) }
 

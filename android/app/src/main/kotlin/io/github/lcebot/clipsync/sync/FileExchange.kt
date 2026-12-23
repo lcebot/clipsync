@@ -53,7 +53,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * **Locking.** It does *not* take the device lock, and that is the whole point of
  * routing every clip-state question through [ClipboardBridge] (`agrees`, `newer`, `receive`,
- * `requeue`, `seen`): those methods take the lock themselves, so the
+ * `seen`) and its [PendingClip]: those methods take the lock themselves, so the
  * one invariant that spans the two classes, that "what this device holds" is consistent with "what it
  * last put on the clipboard", is enforced by one monitor rather than by two that have to be
  * taken in the right order. [HeldFiles], [Groups], [Fetches] and [Pushes] each have a monitor of their
@@ -128,12 +128,13 @@ internal class FileExchange internal constructor(
         override fun currentShas(): Set<String> = clip.currentShas()
 
         // Done from our side, so it is unfinished no more, but still servable should the peer ask again
-        // for a lost stream.
+        // for a lost stream. That it got there is for the peer's HAVE to say.
         override fun delivered(ref: FileRef, c: LinkConnection) {
-            c.unanswered.remove(ref.sha256)
             retire(ref)
             CopyProgress.settled(c.peerDevice, ref.sha256)
         }
+
+        override fun unavailable(sha: String, c: LinkConnection) = this@FileExchange.unavailable(c, sha)
     })
 
     /** The groups of files on their way here. */
@@ -155,10 +156,9 @@ internal class FileExchange internal constructor(
      *
      * Two-step: the hash goes out first and the bytes only follow if the peer answers WANT.
      */
-    internal fun offer(link: Link, c: Clip) {
+    internal fun offer(link: Link, c: Clip): Boolean =
         announce(link, c.content, Clock.timeOfDay(), c.ts, Node.device(), peers.directPeers(),
                 forwarded = false)
-    }
 
     /**
      * One OFFER per file of `content`. The files of a group go out together, under one seq: the
@@ -166,24 +166,23 @@ internal class FileExchange internal constructor(
      * the group holds. The limit is the total, and a group goes whole or not at all.
      *
      * The parameters are the fields of [Offer].
+     *
+     * @return false when the clip does not go to this peer
      */
     private fun announce(link: Link, content: Content, seq: Long, ts: Long, from: String, to: Set<String>,
-                         forwarded: Boolean) {
+                         forwarded: Boolean): Boolean {
         val c = link.connection()
         val files = content.files
         val amount = content.amount
         if (files.any { SharedFiles.isGone(ctx, it.uri) }) {
             Logger.i("not offering " + content + " to " + c.peerInfo.label + ": its copy was cleared from the cache")
-            return
+            return false
         }
         if (!reaches(link, content)) {
             Logger.i("not offering " + content + " to " + c.peerInfo.label + ": " +
                     overLimit(c, amount, content.limitWaived) + ", and no relay can take it")
-            return
+            return false
         }
-        // What was offered before is older than this, and the peer lets go of it by itself.
-        c.unanswered.clear()
-        c.unanswered.addAll(files.map { it.sha256 })
         for ((i, f) in files.withIndex()) {
             held.offer(f)
             val place = if (content is Content.Group) Offer.Place(content.sha, i, amount.files, amount.bytes) else null
@@ -192,6 +191,7 @@ internal class FileExchange internal constructor(
         }
         activity.touch()
         Logger.i("offered " + content + " to " + c.peerInfo.label + (if (forwarded) " (forwarded)" else ""))
+        return true
     }
 
     // ------------------------------------------------------------------ receiving a file
@@ -498,7 +498,7 @@ internal class FileExchange internal constructor(
         for (peer in peers.links()) {
             if (!peer.isOpen() || peer === from || has.contains(peer.peerDevice())) continue
             try {
-                announce(peer, content, o.seq, o.ts, o.from, to, forwarded = true)
+                peer.handOver(content) { announce(peer, content, o.seq, o.ts, o.from, to, forwarded = true) }
             } catch (e: Exception) {
                 Logger.i("forwarding " + content + " to " + peer.connection().peer + " failed: " + e)
             }
@@ -523,7 +523,7 @@ internal class FileExchange internal constructor(
             // Said also to a peer that opens the streams itself: it would open them, have each refused, and
             // go through its retries first.
             Logger.w("want: " + Frames.shortSha(sha) + " not available any more")
-            c.sendJson(Wire.T_ABORT, Frames.shaMsg(sha).put("reason", "not available any more"))
+            unavailable(c, sha)
             return
         }
         if (!c.drivesTransfer()) {
@@ -544,6 +544,15 @@ internal class FileExchange internal constructor(
             return
         }
         pushes.want(Push(f, Ranges.of(msg.optJSONArray("ranges"), Wire.chunks(f.size)), c))
+    }
+
+    /**
+     * Tell a peer that a file it asked for is gone. That settles it, because the peer has nothing to say to
+     * that, and offering the file again would come to the same.
+     */
+    private fun unavailable(c: LinkConnection, sha: String) {
+        val _ = answered(c, sha)
+        c.sendJson(Wire.T_ABORT, Frames.shaMsg(sha).put("reason", "not available any more"))
     }
 
     /** No peer is waiting on this offer any more, which then no longer counts as [outstanding]. */
@@ -602,11 +611,11 @@ internal class FileExchange internal constructor(
     }
 
     /**
-     * One peer answered an offer: it had the file, has it now, or will not take it. The file stays
+     * One peer answered for a text or a file: it had it, has it now, or will not take it. A file stays
      * servable, since the other peers fetch at their own pace and may still ask for it.
      */
     private fun answered(c: LinkConnection, sha: String): FileRef? {
-        c.unanswered.remove(sha)
+        c.handover.answered(sha)?.let { clip.pending.settled(it, c.peerDevice) }
         val f = held.offerOf(sha)
         if (f != null) retire(f)
         return f
@@ -624,7 +633,7 @@ internal class FileExchange internal constructor(
         val c = l.connection()
         val reason = msg.optString("reason")
         // That peer's answer to the offer. The file stays servable to the others, as after HAVE or SKIP.
-        answered(c, sha)
+        val _ = answered(c, sha)
         pushes.peerAborted(sha, c, reason)
         relayServing.dropWaiter(sha, l)
         val waitEnded = relayWaits.originAborted(sha, l)
@@ -663,17 +672,16 @@ internal class FileExchange internal constructor(
     internal fun supersede(keep: Set<String>) {
         val why = "superseded by a newer clip on the phone"
         abortAll(why, keep)
-        for (l in peers.links()) withdraw(l.connection(), why, keep)
+        for (l in peers.links()) withdraw(l, why, keep)
         held.withdrawOffers()
         groups.clear()
     }
 
-    /** Call off what was offered on the link of `c` and not answered, except what [abortAll] has already told it. */
-    private fun withdraw(c: LinkConnection, reason: String, keep: Set<String>) {
-        for (sha in c.unanswered) {
-            if (sha in keep || !c.unanswered.remove(sha)) continue
+    /** Call off what was offered on `l` and not answered, except what [abortAll] has already told it. */
+    private fun withdraw(l: Link, reason: String, keep: Set<String>) {
+        for (sha in l.callOff(keep)) {
             try {
-                c.sendJson(Wire.T_ABORT, Frames.shaMsg(sha).put("reason", reason))
+                l.connection().sendJson(Wire.T_ABORT, Frames.shaMsg(sha).put("reason", reason))
             } catch (ignored: IOException) {
                 return      // the link is going, and its peer finds that out by itself
             }
@@ -685,8 +693,8 @@ internal class FileExchange internal constructor(
         NOTHING,
 
         /**
-         * A transfer in either direction, an offer nobody has answered, or a relay this device is. It can
-         * say so for longer than there is anything to wait for, because an offer whose peer has left is
+         * A transfer in either direction, a clip or an offer nobody has answered, or a relay this device is.
+         * It can say so for longer than there is anything to wait for, because an offer whose peer has left is
          * never answered.
          */
         TRANSFER,
@@ -703,13 +711,22 @@ internal class FileExchange internal constructor(
     internal fun outstanding(): Outstanding = when {
         relayWaits.waiting() || fetches.awaited() || timer.verifying() -> Outstanding.PREPARING
         fetches.busy() || pushes.busy() || relayServing.busy() ||
-                held.offers().isNotEmpty() -> Outstanding.TRANSFER
+                held.offers().isNotEmpty() || unanswered() -> Outstanding.TRANSFER
         else -> Outstanding.NOTHING
     }
 
     /**
-     * A link is going: stop whatever *it* was carrying, and put the clip it never got an answer about
-     * back in the pending slot.
+     * Has a connected peer yet to answer for the current clip? Not asked of an older one, whose files a peer
+     * lets go of without a word once it is offered something newer.
+     */
+    private fun unanswered(): Boolean {
+        val now = clip.current()?.content ?: return false
+        return peers.links().any { it.isOpen() && it.connection().handover.awaits(now) }
+    }
+
+    /**
+     * A link is going: stop whatever *it* was carrying. A clip its peer has not answered for stays owed to it,
+     * see [PendingClip].
      *
      * The open offers are deliberately NOT withdrawn. They are what answers a WANT, they are kept by
      * hash rather than by peer, and the same file is offered to every link, so withdrawing them when one
@@ -717,11 +734,7 @@ internal class FileExchange internal constructor(
      * HAVE / SKIP / ABORT, or wholesale by [supersede].
      */
     internal fun linkGone(l: Link) {
-        val c = l.connection()
-        // Those it was carrying, and those its peer had not come to answer. Of the latter there are none to
-        // put back when another link to that peer is up, which has caught it up.
-        val replaced = peers.links().any { it !== l && it.isOpen() && it.peerDevice() == l.peerDevice() }
-        for (sha in pushes.linkGone(c) + (if (replaced) emptySet() else c.unanswered)) clip.requeue(sha)
+        pushes.linkGone(l.connection())
         fetches.linkGone(l)
     }
 

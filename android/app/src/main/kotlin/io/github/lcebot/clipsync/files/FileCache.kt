@@ -169,6 +169,10 @@ internal class FileCache(ctx: Context, private val timer: FileTimer) {
      * The file filed under that content, under the name it arrived with, which the folder may have changed
      * to keep it apart from an older one. Null when it is not here or cannot be read; marks it as used.
      * Whether it still holds that content is for [intact] to say.
+     *
+     * It is opened, although a query costs less, because MediaStore can go on listing a file that is gone, for
+     * example one deleted by a tool with root access. A peer would be told that the file is here, and the
+     * clipboard would name one that nothing can paste.
      */
     private fun get(sha: String): FileRef? {
         val asked = synchronized(this) { entries[sha] } ?: return null

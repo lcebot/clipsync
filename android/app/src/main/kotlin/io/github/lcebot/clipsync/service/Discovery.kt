@@ -234,7 +234,7 @@ internal class Discovery(
     private fun browseLoop() {
         while (device.isRunning()) {
             val asked = synchronized(browseLock) { browseAsked }
-            if (device.usesLocalNetwork(ctx) && device.hasNetwork() && (device.isScreenOn() || host.worthWaking())) {
+            if (device.usesLocalNetwork(ctx) && device.hasNetwork() && (device.isScreenOn() || host.worthWaking(null))) {
                 host.advertiseIfAllowed()
                 try { browse() } catch (e: InterruptedException) { return }
             } else {

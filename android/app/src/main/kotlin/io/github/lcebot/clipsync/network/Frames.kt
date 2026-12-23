@@ -34,7 +34,7 @@ internal object Frames {
         return JSONObject(String(f.payload, StandardCharsets.UTF_8))
     }
 
-    /** The one-field message that names a file: `{sha256}`, with extras added by the caller. */
+    /** The one-field message that names a file or a text: `{sha256}`, with extras added by the caller. */
     internal fun shaMsg(sha: String?): JSONObject {
         return JSONObject().put("sha256", sha)
     }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Network
 import io.github.lcebot.clipsync.base.Clip
 import io.github.lcebot.clipsync.base.Clock
+import io.github.lcebot.clipsync.base.Content
 import io.github.lcebot.clipsync.base.Wire
 import io.github.lcebot.clipsync.config.Config
 
@@ -28,8 +29,8 @@ import io.github.lcebot.clipsync.config.Config
  * Nothing that sends on a link waits for the peer: every frame goes into the [Outbox] of its [LinkConnection],
  * and one that the peer never takes ends the link, seen by the heartbeat.
  *
- * [delivered] is per link rather than shared across them: a clip has to reach every peer,
- * so "have I already sent this" is a question each link answers for itself.
+ * What was handed over is per link rather than shared across them ([Handover]): a clip has to reach every
+ * peer, so "have I already sent this" is a question each link answers for itself.
  */
 internal class Link private constructor(
     private val owner: Owner,
@@ -48,17 +49,20 @@ internal class Link private constructor(
         /** What this device holds, for HELLO to declare, or null if nothing yet. */
         fun currentClip(): Clip?
 
-        /** The newest local clip, or null. Not consumed; every link delivers it once. */
-        fun pendingClip(): Clip?
+        /** The clip copied here, unless it is delivered, or the peer at `link` has answered for it. */
+        fun pendingClip(link: Link): Clip?
 
         /**
-         * Queue one clip on one link. Throws like any send. A return also covers a clip the peer has no
-         * use for or no room for, which counts as delivered.
+         * Queue one clip on one link. Throws like any send. False when nothing was sent, because the peer has
+         * no use for the clip or no room for it.
          */
-        fun send(link: Link, clip: Clip)
+        fun send(link: Link, clip: Clip): Boolean
 
-        /** This link has now delivered that clip. */
-        fun delivered(link: Link, clip: Clip)
+        /** The peer at `link` is being handed `content`. */
+        fun handed(link: Link, content: Content)
+
+        /** The peer at `link` has all it is going to take of `content`. */
+        fun settled(link: Link, content: Content)
 
         fun isRunning(): Boolean
 
@@ -77,20 +81,6 @@ internal class Link private constructor(
 
     @Volatile
     private var open = true
-
-    /** The clip whose frames were queued last, so that it is not queued twice. Under this link's monitor. */
-    private var handedOver: Clip? = null
-
-    /**
-     * The clip this link has already delivered: its frames are written.
-     *
-     * Per link, not global: a clip has to reach every peer, including one that connects a minute
-     * later, so each link tracks its own delivery state rather than sharing one flag that the first
-     * connection to flush would consume for the rest. The clip and not its content, because copying
-     * the same thing again after something else came in between has to go out again.
-     */
-    @Volatile
-    private var delivered: Clip? = null
 
     /**
      * NTP-style clock offset to this peer, in milliseconds.
@@ -306,30 +296,45 @@ internal class Link private constructor(
     }
 
     /**
-     * Send the current local clip if this link has not already delivered it.
+     * Send the clip copied here if it is still to be delivered and this link has not had it.
      *
      * Idempotent, because it is called on connect and whenever the device has news, and a peer must get
      * a clip exactly once however many of those fire.
-     *
-     * It counts as delivered once its frames are written, not when they are queued: a link that fails
-     * before then must not have let go of the clip, which would leave nothing to wake the radio for it.
      */
     @Synchronized
     internal fun deliver() {
-        handOver(owner.pendingClip() ?: return)
+        handOver(owner.pendingClip(this) ?: return)
     }
 
     /** Send `clip`, the pending one or one the peer has to catch up with, unless this link has had it. */
-    @Synchronized
     internal fun handOver(clip: Clip) {
-        if (clip.sameVersion(handedOver)) return
-        handedOver = clip
-        owner.send(this, clip)
-        conn.afterSends {
-            delivered = clip
-            owner.delivered(this, clip)
-        }
+        handOver(clip.content) { owner.send(this, clip) }
     }
+
+    /**
+     * Hand the peer `content` with `send`, which queues its frames and returns whether there were any,
+     * unless this link has had it. Whether it got there is for the peer to say, see [Handover].
+     *
+     * Only the current clip. One that is passed on or caught up with may have been replaced by the time its
+     * turn comes, and would then take the place of the newer one that this link has been handed.
+     */
+    @Synchronized
+    internal fun handOver(content: Content, send: () -> Boolean) {
+        if (owner.currentClip()?.content !== content || !conn.handover.begin(content)) return
+        // Before its frames, and so before any answer to them.
+        owner.handed(this, content)
+        if (send()) return
+        conn.handover.waive(content)
+        owner.settled(this, content)
+    }
+
+    /**
+     * Take back the files offered last that the peer has not answered for, except those in `keep`.
+     * Returns them, for the peer to be told. In turn with [handOver], so never before their offers.
+     */
+    @Synchronized
+    internal fun callOff(keep: Set<String>): List<String> =
+        conn.handover.files().filter { it !in keep && conn.handover.takeBack(it) }
 
     /**
      * [deliver], on this link's own queue, so that the caller neither builds a large frame nor waits
@@ -346,11 +351,6 @@ internal class Link private constructor(
             }
         } catch (ignored: java.io.IOException) {
         }
-    }
-
-    /** Has this link delivered this very clip? */
-    internal fun hasDelivered(clip: Clip): Boolean {
-        return clip.sameVersion(delivered)
     }
 
     /**

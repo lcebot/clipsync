@@ -71,7 +71,7 @@ internal sealed interface Content {
 /**
  * One clip: its content and its version, never one without the other.
  *
- * Immutable, and passed around whole, so whatever sends it, holds it back or puts it back later has
+ * Immutable, and passed around whole, so whatever sends it, holds it back or catches a peer up has
  * the version it was made with. A version taken from somewhere else at the moment of sending would
  * let an old file claim to be the newest clip.
  *
@@ -80,13 +80,6 @@ internal sealed interface Content {
  */
 internal class Clip(val content: Content, val ts: Long, val from: String) {
     val sha: String get() = content.sha
-
-    /**
-     * Is [other] this very copy? Not the same as holding the same content: a user who copies A, then
-     * B, then A again has made three clips, and the third has to go out like the first.
-     */
-    fun sameVersion(other: Clip?): Boolean =
-        other != null && ts == other.ts && from == other.from && sha == other.sha
 
     /** Is this clip newer than one of version (`ts`, `from`)? */
     fun newerThan(ts: Long, from: String): Boolean = compareVersion(this.ts, this.from, ts, from) > 0
