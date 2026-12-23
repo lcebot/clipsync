@@ -89,7 +89,6 @@ internal class Sessions internal constructor(
             if (clip.content is Content.Text || this@Sessions.clip.newsTo(link, clip)) {
                 return this@Sessions.send(link, clip)
             }
-            CopyProgress.drop(link.peerDevice())
             Logger.i("not sending " + clip.content + " to " + link.connection().peerInfo.label +
                     ": it holds a newer clip")
             return false
@@ -97,7 +96,10 @@ internal class Sessions internal constructor(
 
         override fun handed(link: Link, content: Content) { clip.pending.handed(content, link.peerDevice()) }
 
-        override fun settled(link: Link, content: Content) { clip.pending.settled(content, link.peerDevice()) }
+        override fun settled(link: Link, content: Content) {
+            clip.pending.settled(content, link.peerDevice())
+            CopyProgress.declined(link.peerDevice(), content.sha)
+        }
 
         override fun isRunning(): Boolean { return device.isRunning() }
 

@@ -46,6 +46,9 @@ internal class RelayServing internal constructor(
 
         /** Finish the download of this hash if every chunk is in: the waiters are then offered it. */
         fun finishIfComplete(sha: String)
+
+        /** [relayingCount] may be another one now, which the status shows. */
+        fun relayingChanged()
     }
 
     /** Why a RELAY_ASK is declined: the reason its sender is told, and the explanation for the log. */
@@ -97,6 +100,7 @@ internal class RelayServing internal constructor(
         // map, and a waiter put into it afterwards would never hear of the file again.
         accepted.compute(sha) { _, w -> (w ?: ConcurrentHashMap.newKeySet<Link>()).apply { add(l) } }
         if (lifted) waivedShas.add(sha)
+        host.relayingChanged()
         Logger.i("relay: accepted " + Frames.shortSha(sha) + " for " + Node.shortId(l.peerDevice()))
         held.ask(c, sha) { look ->
             // If we already have the file, offer immediately. Not for a file of our own, which may be one of
@@ -144,6 +148,7 @@ internal class RelayServing internal constructor(
         val waiters = accepted.remove(sha)
         val waived = waivedShas.remove(sha)
         if (waiters == null || waiters.isEmpty()) return
+        host.relayingChanged()
         val f = held.find(sha)
         if (f == null) {
             // Gone or changed since it was filed. Said at once, or the waiter would only move on when its
@@ -205,6 +210,7 @@ internal class RelayServing internal constructor(
     internal fun fetchEnded(sha: String, how: Fetch.End) {
         val waiters = accepted.remove(sha) ?: return
         waivedShas.remove(sha)
+        host.relayingChanged()
         refuse(waiters, sha, how)
     }
 
@@ -227,8 +233,14 @@ internal class RelayServing internal constructor(
      * takes the set with it in one step, or a waiter that [onRelayAsk] adds meanwhile would go with them.
      */
     internal fun dropWaiter(sha: String, l: Link) {
-        accepted.computeIfPresent(sha) { _, w -> w.remove(l); if (w.isEmpty()) null else w }
+        var last = false
+        accepted.computeIfPresent(sha) { _, w ->
+            w.remove(l)
+            last = w.isEmpty()
+            if (last) null else w
+        }
         if (!accepted.containsKey(sha)) waivedShas.remove(sha)
+        if (last) host.relayingChanged()
     }
 
     /**

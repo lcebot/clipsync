@@ -1,6 +1,4 @@
 -dontwarn io.github.libxposed.annotation.**
--dontwarn de.robv.android.xposed.**
--adaptresourcefilecontents META-INF/xposed/java_init.list
 
 # Stack traces have to survive minification, because Logger writes them into the log files and
 # those are the whole of what a user can send back when something goes wrong. Without these two,

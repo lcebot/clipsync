@@ -26,6 +26,7 @@ import org.json.JSONObject
 import java.io.IOException
 
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Everything about moving a file between this device and its peers.
@@ -67,6 +68,7 @@ internal class FileExchange internal constructor(
     private val peers: PeerRegistry,
     private val activity: ActivityClock,
     private val timer: FileTimer,
+    private val relayingChanged: () -> Unit,
 ) {
 
     /** Refuse a file over this link's limit that no relay could take either. */
@@ -117,7 +119,25 @@ internal class FileExchange internal constructor(
         override fun arriving(sha: String): Partial? = fetches.arriving(sha)
 
         override fun finishIfComplete(sha: String) = fetches.finishIfComplete(sha)
+
+        override fun relayingChanged() = showRelaying()
     })
+
+    /** Counts the changes of what is being relayed, so that [showRelaying] can tell whether one was the last. */
+    private val relayChanges = AtomicInteger()
+
+    /**
+     * Have the status show whether this device relays. The end of a relay shows a moment later, because the files
+     * of a clip are relayed one after the other, and the status would change back and forth with each.
+     */
+    private fun showRelaying() {
+        val change = relayChanges.incrementAndGet()
+        if (relayServing.busy()) {
+            relayingChanged()
+        } else {
+            timer.schedule(RELAY_END_MS) { if (relayChanges.get() == change) relayingChanged() }
+        }
+    }
 
     /** The files on their way here. */
     private val fetches: Fetches = Fetches(ctx, device, relayWaits, relayServing, timer, object : Fetches.Host {
@@ -572,6 +592,7 @@ internal class FileExchange internal constructor(
      */
     private fun unavailable(c: LinkConnection, sha: String) {
         c.handover.gone(sha)?.let { clip.pending.settled(it, c.peerDevice) }
+        CopyProgress.declined(c.peerDevice, sha)
         sweepSoon()
         c.sendJson(Wire.T_ABORT, Frames.shaMsg(sha).put("reason", "not available any more"))
     }
@@ -612,25 +633,32 @@ internal class FileExchange internal constructor(
 
     internal fun onHave(c: LinkConnection, msg: JSONObject) {
         val sha = msg.optString("sha256")
-        val f = answered(c, sha)
-        CopyProgress.settled(c.peerDevice, sha)
+        val f = answered(c, sha, Answer.HAS_IT)
         Logger.i(c.peerInfo.label + " has " + (if (f != null) f.name else Frames.shortSha(sha)))
     }
 
     internal fun onSkip(c: LinkConnection, msg: JSONObject) {
         val sha = msg.optString("sha256")
-        val f = answered(c, sha)
-        // Not coming to that device at all, so it is not one the copy is waiting for.
-        CopyProgress.declined(c.peerDevice, sha)
+        val f = answered(c, sha, Answer.NOT_TAKEN)
         Logger.i("peer skipped " + (if (f != null) f.name else Frames.shortSha(sha)) + ": " + msg.optString("reason"))
     }
 
+    /** What a peer says of a text or a file: it had it or has it now, will not take it, or stopped fetching it. */
+    private enum class Answer { HAS_IT, NOT_TAKEN, STOPPED }
+
     /**
-     * One peer answered for a text or a file: it had it, has it now, or will not take it. A file stays
-     * servable, since the other peers fetch at their own pace and may still ask for it.
+     * One peer answered for a text or a file: the one place where that reaches everything that waits for it,
+     * the link, the clip that is owed and the share sheet. A file stays servable, since the other peers fetch
+     * at their own pace and may still ask for it.
      */
-    private fun answered(c: LinkConnection, sha: String): FileRef? {
-        c.handover.answered(sha)?.let { clip.pending.settled(it, c.peerDevice) }
+    private fun answered(c: LinkConnection, sha: String, how: Answer): FileRef? {
+        val all = c.handover.answered(sha)
+        if (all != null) clip.pending.settled(all, c.peerDevice)
+        when (how) {
+            Answer.HAS_IT -> CopyProgress.settled(c.peerDevice, sha)
+            Answer.NOT_TAKEN -> CopyProgress.declined(c.peerDevice, sha)
+            Answer.STOPPED -> CopyProgress.stopped(c.peerDevice, sha, all != null)
+        }
         return held.offered(sha)?.also { sweepSoon() }
     }
 
@@ -646,7 +674,7 @@ internal class FileExchange internal constructor(
         val c = l.connection()
         val reason = msg.optString("reason")
         // That peer's answer to the offer. The file stays servable to the others, as after HAVE or SKIP.
-        val _ = answered(c, sha)
+        val _ = answered(c, sha, Answer.STOPPED)
         groups.calledOff(sha, l.peerDevice())
         pushes.peerAborted(sha, c, reason)
         relayServing.dropWaiter(sha, l)
@@ -743,5 +771,8 @@ internal class FileExchange internal constructor(
     private companion object {
         /** How long a file that was let go of waits for others before the shares are swept. */
         private const val SWEEP_MS = 1_000L
+
+        /** How long after a relay the next file of the same clip may still be asked for. */
+        private const val RELAY_END_MS = 2_000L
     }
 }

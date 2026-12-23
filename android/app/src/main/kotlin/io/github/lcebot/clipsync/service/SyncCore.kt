@@ -221,7 +221,9 @@ internal class SyncCore(private val service: Service, initial: Config) {
 
     /** OFFER/WANT/CHUNK, and the relay coordination that rides on them. */
     private val files: FileExchange =
-        FileExchange(service, HeldFiles(service, cache, clip, fileTimer), clip, device, peers, activity, fileTimer)
+        FileExchange(service, HeldFiles(service, cache, clip, fileTimer), clip, device, peers, activity, fileTimer) {
+            background { status.refresh() }      // it writes a file, and this can be the thread of a link
+        }
 
     /** Which part each control frame is for. */
     private val frames = FrameRouter(clip, files, peers, keys, status::refresh)

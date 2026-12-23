@@ -290,7 +290,8 @@ internal object ShareJob {
         var waived = agreed
         var going = plan.routes.count { waived || !it.over }
         // While the files are copied here and while they go out are one run, so the bar fills once:
-        // the two halves of it, when there is anywhere for them to go.
+        // the two halves of it, when there is anywhere for them to go. Otherwise the copying here is all of
+        // it, and the bar stays full for a device that connects before that is done.
         var halves = if (going > 0) 2 else 1
         val job = currentCoroutineContext().job
         val clipboard = ctx.getSystemService(ClipboardManager::class.java)
@@ -336,7 +337,8 @@ internal object ShareJob {
                 if (!plan.refused.containsAll(real.refused)) waived = question(real)?.let { ask(it) } == Choice.ALL
                 plan = real
                 going = plan.routes.count { waived || !it.over }
-                halves = if (going > 0) 2 else 1
+                // A bar that has shown the copying here as all of it does not go back to half.
+                halves = if (going > 0 && !(sized && halves == 1)) 2 else 1
             }
             show(job, Ui.Copying(uris.size, going, done / halves, copied.bytes, names.last()))
             val refs = try {
@@ -399,15 +401,18 @@ internal object ShareJob {
             return
         }
         var last = start
+        val here = total / halves
+        var reached = here
         val _ = CopyProgress.state.takeWhile { it?.sha == sha }.filterNotNull().firstOrNull { s ->
             last = s
             val running = s.outcome == CopyProgress.Outcome.RUNNING
             if (running) {
                 // Of all the files, the way the bar counts them: a content that is in the share twice
                 // travels once, so the devices need fewer bytes than were copied here.
-                val done = if (s.total > 0) (s.done.toDouble() / s.total * total).toLong() else total
-                val sent = if (halves == 2) (total + done) / 2 else done
-                show(job, Ui.Copying(refs.size, s.devices, sent, total, s.current))
+                val share = if (s.total > 0) s.done.toDouble() / s.total else 1.0
+                // The average falls when the device that has the most goes away, and the bar waits for the others.
+                reached = maxOf(reached, here + ((total - here) * share).toLong())
+                show(job, Ui.Copying(refs.size, s.devices, reached, total, s.current))
             }
             !running
         }

@@ -65,6 +65,9 @@ internal object CopyProgress {
         var sum = 0L
             private set
 
+        /** The device stopped a file of the clip, and nothing has gone to it since. */
+        var stopped = false
+
         fun of(sha: String): Long = members[sha] ?: 0L
 
         /** Records that member `sha` stands at `bytes`, and returns how many of them are new. */
@@ -118,6 +121,7 @@ internal object CopyProgress {
         synchronized(this) {
             if (watch !== w) return
             val p = w.peers[peer] ?: return
+            p.stopped = false
             w.sum += p.set(sha, Math.min(m.second, p.of(sha) + n))
             publish(w, m.first)
         }
@@ -136,14 +140,33 @@ internal object CopyProgress {
         }
     }
 
-    /** `peer` turned `sha` down. Its answer to a file of an earlier clip can still come in, and says nothing here. */
+    /**
+     * `sha`, the clip or a member of it, does not go to `peer`. The answer to a file of an earlier clip can
+     * still come in, and says nothing here.
+     */
+    @Synchronized
     fun declined(peer: String?, sha: String) {
-        if (watch?.members?.containsKey(sha) == true) drop(peer)
+        val w = watch ?: return
+        if (w.sha == sha || sha in w.members) drop(peer)
     }
 
     /**
-     * `peer` is not getting the clip after all: it turned it down, or went away. It gets it when it
-     * reconnects, like any other device, so the copy does not wait for it.
+     * `peer` stopped fetching member `sha`, for something newer. That is the end of this copy for it once it has
+     * answered for `all` of the clip. Until then the newer thing can be this very clip, and the file one that
+     * was still on its way for an earlier one, which the peer asks for again.
+     */
+    @Synchronized
+    fun stopped(peer: String?, sha: String, all: Boolean) {
+        val w = watch ?: return
+        if (peer == null || sha !in w.members) return
+        val p = w.peers[peer] ?: return
+        p.stopped = true
+        if (all) drop(peer)
+    }
+
+    /**
+     * `peer` is not getting the clip after all: it does not take it, or went away. One that went away gets it
+     * when it reconnects, like any other device, so the copy does not wait for it.
      */
     fun drop(peer: String?) {
         val w = watch ?: return
@@ -154,7 +177,8 @@ internal object CopyProgress {
             w.sum -= gone.sum
             if (w.peers.isEmpty()) {
                 watch = null
-                flow.value = flow.value?.copy(outcome = Outcome.DONE, done = w.total, devices = 0)
+                val outcome = if (gone.stopped) Outcome.REPLACED else Outcome.DONE
+                flow.value = flow.value?.copy(outcome = outcome, done = w.total, devices = 0)
                 return
             }
             publish(w, null)

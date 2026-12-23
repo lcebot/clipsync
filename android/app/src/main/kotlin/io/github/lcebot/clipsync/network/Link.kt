@@ -61,7 +61,7 @@ internal class Link private constructor(
         /** The peer at `link` is being handed `content`. */
         fun handed(link: Link, content: Content)
 
-        /** The peer at `link` has all it is going to take of `content`. */
+        /** Nothing of `content` goes to the peer at `link`, which leaves nothing for it to answer for. */
         fun settled(link: Link, content: Content)
 
         fun isRunning(): Boolean

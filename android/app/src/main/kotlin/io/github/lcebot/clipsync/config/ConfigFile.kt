@@ -39,77 +39,24 @@ import java.util.Properties
 object ConfigFile {
     const val NAME = "clipsync.conf"
 
-    /** Guards the cached content of the file and its stamp, which [raw] fills and [invalidate] drops. */
-    private val classLock = Any()
-
     /**
      * The configuration file's modification time as of the last read, or 0 if it does not exist.
      *
-     * Kept beside the cache because [raw] already has to stat the file, so this costs
-     * nothing, and because [Keys.Schedule.from] is handed a [Properties] and has
-     * no file to ask.
+     * Kept here because [Keys.Schedule.from] is handed a [Properties] and has no file to ask. It is the anchor
+     * for a key whose activation time was never written.
      */
     @Volatile
     internal var stamp = 0L
         private set
 
     /**
-     * The last parse of the file, and the stamp it was parsed at.
-     *
-     * [raw] is called from several places on the UI thread, including every keystroke validation
-     * path, the PSK comparison and the pairing sheet, and without this each call would be a file
-     * open, a parse and a close. The cache is keyed on the file's modification time *and* its
-     * length, because either alone is guessable: mtime has one-second granularity on some
-     * filesystems, and a rewrite that changes only a key's hex digits keeps the length. Together
-     * they are enough for a file that is rewritten by a person, not by a loop.
-     *
-     * It has to be invalidated across processes, not just within one: the UI is in the main
-     * process and `SyncService` is in `:sync`, and both write this file. That is why the
-     * stamp is taken from the file rather than from a flag, because a write by the other process
-     * moves the mtime, which is all a reader needs to see. [save] additionally clears it outright,
-     * because a write and the read that follows it can land inside the same mtime tick.
+     * The defaults, with the file laid over them, without validation. Read anew every time, because both
+     * processes write the file. It is small, but a file all the same, so on a main thread only the start of
+     * the service reads it.
      */
-    private var cached: Properties? = null
-    private var cachedStamp = -1L
-    private var cachedLength = -1L
-
-    /** Raw merged properties (defaults + file), without validation. */
     fun raw(ctx: Context): Properties {
-        synchronized(classLock) {
-            val f = File(ctx.filesDir, NAME)
-            val modified = f.lastModified()
-            val length = f.length()
-            stamp = modified       // the anchor for a key whose activation time was never written
-            // A copy every time, never the cached object: callers mutate what they get back (save()
-            // merges into it, the UI overwrites fields before validating), and handing out the cache
-            // itself would let one caller's edits become the next caller's file contents.
-            val c = cached
-            if (c != null && modified == cachedStamp && length == cachedLength) {
-                val copy = Properties()
-                copy.putAll(c)
-                return copy
-            }
-            val p = parse(f)
-            cached = p
-            cachedStamp = modified
-            cachedLength = length
-            val copy = Properties()
-            copy.putAll(p)
-            return copy
-        }
-    }
-
-    /** Forget this process's cached parse. [save] calls it on both sides of its write. */
-    private fun invalidate() {
-        synchronized(classLock) {
-            cached = null
-            cachedStamp = -1L
-            cachedLength = -1L
-        }
-    }
-
-    /** The defaults, then the file laid over them. The part [raw] caches. */
-    private fun parse(f: File): Properties {
+        val f = File(ctx.filesDir, NAME)
+        stamp = f.lastModified()
         val p = Properties()
         for (s in Setting.ALL) p.setProperty(s.key, s.default)
         if (f.exists()) {
@@ -135,8 +82,6 @@ object ConfigFile {
      *
      * Read, ask, merge and replace are one step under [AtomicFile.locked], because the settings screen and
      * the service both save and each keeps the other's values by merging over what it has read.
-     * The read is a fresh one: the cache tells a change by stamp and length, and a rotation in the
-     * other process can leave both as they were.
      *
      * Atomically, through [AtomicFile.write]: this file carries the PSK, it is rewritten
      * every time a peer reports a key schedule, and a process killed halfway through an in-place
@@ -147,15 +92,13 @@ object ConfigFile {
     internal fun saveIf(ctx: Context, values: Properties, still: (Properties) -> Boolean): Config? {
         val file = File(ctx.filesDir, NAME)
         return AtomicFile.locked(file) {
-            invalidate()
             val p = raw(ctx)
             if (!still(p)) return@locked null
             for (k in values.stringPropertyNames()) p.setProperty(k, values.getProperty(k).trim())
             val c = Config.from(p)                // throws before anything is written
-            // Through a writer, which is UTF-8, as is the reader in parse. The forms that take a stream are
+            // Through a writer, which is UTF-8, as is the reader in raw. The forms that take a stream are
             // Latin-1. Storing flushes it.
             AtomicFile.write(file) { out -> p.store(out.writer(), "written by ClipSync") }
-            invalidate()       // the next raw() must see what was just written, mtime tick or not
             c
         }
     }
