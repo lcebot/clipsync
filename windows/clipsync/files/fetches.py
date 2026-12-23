@@ -28,7 +28,6 @@ The states of a Fetch:
 """
 import json
 import logging
-import socket
 import struct
 import threading
 
@@ -89,13 +88,11 @@ class Fetch:
 
 
 def _hang_up(streams: list):
-    """End data connections from outside the threads that own them, which see the peer closing and
-    clean up after themselves."""
+    """End data connections from outside the threads that own them, whose reads fail and which then clean up
+    after themselves. Closed and not shut down, because on Windows a read goes on waiting after a shutdown
+    until the peer answers it, and one that has lost its network does not."""
     for ch in streams:
-        try:
-            ch.sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
+        close_quietly(ch.sock)
 
 
 class Fetches:
