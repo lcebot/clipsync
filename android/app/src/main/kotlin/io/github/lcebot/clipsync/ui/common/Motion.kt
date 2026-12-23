@@ -42,7 +42,8 @@ internal fun fadeThrough(
 
 /**
  * [colors] for a button that looks [enabled] or not, fading between the two. Material's buttons take their
- * disabled colours in one frame, and give them back in another.
+ * disabled colours in one frame, and give them back in another. [colors] are the ones to end at: colours
+ * already animated would trail behind.
  */
 @Composable
 internal fun fading(colors: ButtonColors, enabled: Boolean): ButtonColors {
