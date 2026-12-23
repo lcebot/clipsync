@@ -62,6 +62,9 @@ internal object Common {
     const val POLL_WITH_HOOK_MS = 60_000L
     const val POLL_WITHOUT_HOOK_MS = 15_000L
 
+    /** How long a hot reload waits for the worker; one held up longer still ends by itself. */
+    private const val RETIRE_WAIT_MS = 2_000L
+
     @Volatile
     var pollMs = POLL_WITHOUT_HOOK_MS
 
@@ -95,6 +98,26 @@ internal object Common {
             handler = h
             return h
         }
+    }
+
+    /** Whether a hot reload has asked this generation to end, which leaves the poll to the next one. */
+    @Volatile
+    private var retired = false
+
+    /**
+     * Stops the worker once what is already due has run, so a clip copied just before is still pushed.
+     *
+     * The hooks stay in place until the next generation replaces them. What they still have to do runs
+     * on a new worker, which [handler] starts on demand, and it also keeps clips going should the
+     * reload fail after this point. A check that runs there does not repeat.
+     */
+    fun retire() {
+        val worker = synchronized(handlerLock) {
+            retired = true
+            handler.also { handler = null }
+        } ?: return
+        worker.looper.quitSafely()
+        worker.looper.thread.join(RETIRE_WAIT_MS)
     }
 
     fun systemContext(): Context? {
@@ -273,7 +296,7 @@ internal object Common {
                 Log.w(TAG, "watchdog: $e")
             }
             try {
-                handler().postDelayed(this, pollMs)
+                if (!retired) handler().postDelayed(this, pollMs)
             } catch (t: Throwable) {
                 Log.w(TAG, "watchdog: not rescheduled: $t")
             }

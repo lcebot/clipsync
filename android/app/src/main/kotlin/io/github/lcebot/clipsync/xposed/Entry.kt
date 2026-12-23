@@ -2,6 +2,8 @@ package io.github.lcebot.clipsync.xposed
 
 import android.util.Log
 import io.github.libxposed.api.XposedInterface.ExceptionMode
+import io.github.libxposed.api.XposedInterface.HookHandle
+import io.github.libxposed.api.XposedInterface.Hooker
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface
 import java.lang.reflect.Method
@@ -30,12 +32,24 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Installation is wrapped per hook group, so one group failing to install leaves the others and the
  * system untouched.
  *
+ * **Updates take effect without a restart.** With `autoHotReload` in module.prop the framework loads
+ * the updated module beside the running one: [onHotReloading] runs in the old code, [onHotReloaded] in
+ * the new. Every hook goes in through [place] with an id that is unique on its method, by which the new
+ * code finds the old hook and replaces it atomically, so there is no moment without a hook.
+ *
  * Public, with the implicit public no-argument constructor, because libxposed instantiates the class
  * named in java_init.list reflectively; R8 keeps it by name (proguard-rules.pro).
  */
 class Entry : XposedModule() {
 
     private val installed = AtomicBoolean(false)
+
+    /** The class loader of system_server, which the framework hands out only as the system starts. */
+    @Volatile
+    private var systemLoader: ClassLoader? = null
+
+    /** During a hot reload, the previous generation's hooks that have not been replaced yet. */
+    private val previous = ArrayList<HookHandle>()
 
     /** The framework's log() goes to LSPosed's module log; write logcat (tag ClipSync) as well. */
     private fun both(level: Int, msg: String, t: Throwable?) {
@@ -66,9 +80,59 @@ class Entry : XposedModule() {
         }
     }
 
+    /**
+     * Hands over the class loader and nothing of this module's own, as one of its objects would keep the
+     * old code in memory. Retiring comes last, so a reload refused here leaves this generation working
+     * as before.
+     */
+    override fun onHotReloading(param: XposedModuleInterface.HotReloadingParam): Boolean {
+        return try {
+            val cl = systemLoader ?: return false
+            param.setSavedInstanceState(cl)
+            Common.retire()
+            true
+        } catch (t: Throwable) {
+            both(Log.ERROR, "hot reload refused", t)
+            false
+        }
+    }
+
+    override fun onHotReloaded(param: XposedModuleInterface.HotReloadedParam) {
+        try {
+            both(Log.INFO, "module reloaded in " + param.processName + " (libxposed)", null)
+            previous.addAll(param.oldHookHandles)
+            install(param.savedInstanceState as? ClassLoader)
+            // An update kills the app, and the check scheduled for that ended with the old generation.
+            Common.scheduleCheck(Common.WATCHDOG_AFTER_DEATH_MS)
+        } catch (t: Throwable) {
+            both(Log.ERROR, "install after hot reload failed", t)
+        }
+        // Whatever was not replaced would go on running the old code.
+        for (old in previous) {
+            try {
+                old.unhook()
+            } catch (t: Throwable) {
+                both(Log.WARN, "old hook not removed: $t", null)
+            }
+        }
+        previous.clear()
+    }
+
+    /** Puts a hook on [m], in the place of the previous generation's hook with the same [id] if there is one. */
+    private fun place(m: Method, id: String, hooker: Hooker) {
+        val old = previous.find { it.executable == m && it.id == id }
+        if (old == null) {
+            hook(m).setId(id).setExceptionMode(ExceptionMode.PROTECTIVE).intercept(hooker)
+        } else {
+            old.replaceHook(hooker)
+            previous.remove(old)
+        }
+    }
+
     private fun install(cl: ClassLoader?) {
         if (cl == null) return
         if (!installed.compareAndSet(false, true)) return
+        systemLoader = cl
         val hooked = ArrayList<String>()
 
         // ---- clipboard
@@ -82,15 +146,14 @@ class Entry : XposedModule() {
                         // short cut past it is only safe once the uid itself is known to be ours.
                         val uidAt = Common.uidArg(m, 2)
                         if (!stringAt(m, 1) || uidAt < 0) continue
-                        hook(m).setId("access").setExceptionMode(ExceptionMode.PROTECTIVE)
-                            .intercept { chain ->
-                                val ours = try {
-                                    Common.isOurCall(chain.getArg(1), chain.getArg(uidAt))
-                                } catch (t: Throwable) {
-                                    false
-                                }
-                                if (ours) java.lang.Boolean.TRUE else chain.proceed()
+                        place(m, "access") { chain ->
+                            val ours = try {
+                                Common.isOurCall(chain.getArg(1), chain.getArg(uidAt))
+                            } catch (t: Throwable) {
+                                false
                             }
+                            if (ours) java.lang.Boolean.TRUE else chain.proceed()
+                        }
                         hooked.add("clipboardAccessAllowed(uid $uidAt)")
                     }
                     "showAccessNotificationLocked" -> {
@@ -103,15 +166,14 @@ class Entry : XposedModule() {
                         // would throw inside system_server and break every getPrimaryClip() of ours,
                         // so FALSE is handed back in that case and null (skip) otherwise.
                         val skip: Any? = if (m.returnType == java.lang.Boolean.TYPE) java.lang.Boolean.FALSE else null
-                        hook(m).setId("toast").setExceptionMode(ExceptionMode.PROTECTIVE)
-                            .intercept { chain ->
-                                val ours = try {
-                                    Common.isOurCall(chain.getArg(0), chain.getArg(uidAt))
-                                } catch (t: Throwable) {
-                                    false
-                                }
-                                if (ours) skip else chain.proceed()
+                        place(m, "toast") { chain ->
+                            val ours = try {
+                                Common.isOurCall(chain.getArg(0), chain.getArg(uidAt))
+                            } catch (t: Throwable) {
+                                false
                             }
+                            if (ours) skip else chain.proceed()
+                        }
                         hooked.add("showAccessNotificationLocked(uid $uidAt)")
                     }
                     else -> {}
@@ -129,17 +191,16 @@ class Entry : XposedModule() {
                 if (granter == null) {
                     both(Log.WARN, "no way to grant URI reads on this ROM; images and files copied in other apps will not sync", null)
                 }
-                hook(setter).setId("push").setExceptionMode(ExceptionMode.PROTECTIVE)
-                    .intercept { chain ->
-                        val r = chain.proceed()
-                        try {
-                            val args = arrayOfNulls<Any>(argc)
-                            for (k in 0 until argc) args[k] = chain.getArg(k)
-                            Common.onClipSet(chain.getThisObject(), args, clipAt, sourceAt, uidAt, granter)
-                        } catch (ignored: Throwable) {
-                        }
-                        r
+                place(setter, "push") { chain ->
+                    val r = chain.proceed()
+                    try {
+                        val args = arrayOfNulls<Any>(argc)
+                        for (k in 0 until argc) args[k] = chain.getArg(k)
+                        Common.onClipSet(chain.getThisObject(), args, clipAt, sourceAt, uidAt, granter)
+                    } catch (ignored: Throwable) {
                     }
+                    r
+                }
                 // The indices and the grant path are in the log on purpose: a ROM with a reshaped setter
                 // or without any grant helper shows up as "-1" or "grant none" in one line, rather than
                 // as a clipboard that quietly echoes or images that quietly never arrive.
@@ -162,8 +223,7 @@ class Entry : XposedModule() {
                 if (m.name != "freezeAppAsyncInternalLSP" || m.returnType != Void.TYPE ||
                     m.parameterCount < 1 || m.parameterTypes[0].simpleName != "ProcessRecord"
                 ) continue
-                hook(m).setId("freeze").setExceptionMode(ExceptionMode.PROTECTIVE)
-                    .intercept { chain -> if (Common.isOurs(chain.getArg(0))) null else chain.proceed() }
+                place(m, "freeze") { chain -> if (Common.isOurs(chain.getArg(0))) null else chain.proceed() }
                 spared = true
             }
         } catch (t: Throwable) {
@@ -175,15 +235,14 @@ class Entry : XposedModule() {
         else try {
             for (m in android.os.Process::class.java.declaredMethods) {
                 if (m.name != "setProcessFrozen" || !Modifier.isStatic(m.modifiers)) continue
-                hook(m).setId("freeze").setExceptionMode(ExceptionMode.PROTECTIVE)
-                    .intercept { chain ->
-                        val ours = try {
-                            java.lang.Boolean.TRUE == chain.getArg(2) && Common.isOurUid(chain.getArg(1), chain.getArg(0))
-                        } catch (t: Throwable) {
-                            false
-                        }
-                        if (ours) null else chain.proceed()
+                place(m, "freeze") { chain ->
+                    val ours = try {
+                        java.lang.Boolean.TRUE == chain.getArg(2) && Common.isOurUid(chain.getArg(1), chain.getArg(0))
+                    } catch (t: Throwable) {
+                        false
                     }
+                    if (ours) null else chain.proceed()
+                }
                 hooked.add("freezer (last step only, Process.setProcessFrozen)")
             }
         } catch (t: Throwable) {
@@ -199,15 +258,14 @@ class Entry : XposedModule() {
                 if (!(n == "handleAppDiedLocked" || n == "appDiedLocked") || m.parameterCount < 1 ||
                     m.parameterTypes[0].simpleName != "ProcessRecord"
                 ) continue
-                hook(m).setId("died").setExceptionMode(ExceptionMode.PROTECTIVE)
-                    .intercept { chain ->
-                        val r = chain.proceed()
-                        try {
-                            if (Common.isOurs(chain.getArg(0))) Common.scheduleCheck(Common.WATCHDOG_AFTER_DEATH_MS)
-                        } catch (ignored: Throwable) {
-                        }
-                        r
+                place(m, "died") { chain ->
+                    val r = chain.proceed()
+                    try {
+                        if (Common.isOurs(chain.getArg(0))) Common.scheduleCheck(Common.WATCHDOG_AFTER_DEATH_MS)
+                    } catch (ignored: Throwable) {
                     }
+                    r
+                }
                 died++
             }
         } catch (t: Throwable) {
