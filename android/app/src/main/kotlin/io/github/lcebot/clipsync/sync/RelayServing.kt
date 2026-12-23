@@ -152,6 +152,7 @@ internal class RelayServing internal constructor(
             return
         }
         held.offer(f)
+        for (w in waiters) w.connection().handover.offer(f)
         offerTo(waiters, f.name, f.mime, f.size, sha, waived, early = false)
     }
 

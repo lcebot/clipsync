@@ -10,7 +10,7 @@ import time
 from clipsync.config.settings import Cfg
 from clipsync.files.offer import Offer
 from clipsync.files.fetches import ABORTED
-from clipsync.network.channel import T_ABORT, T_RELAY_ASK
+from clipsync.network.channel import T_ABORT, T_RELAY_ASK, T_SKIP
 from clipsync.network.link import LinkConnection, same_peer
 from clipsync.network.links import Links
 from clipsync.security.identity import device, short_id
@@ -368,7 +368,11 @@ class RelayWaits:
         if rw is None or origin.device != self.current_for(rw):
             return
         if reason == 'aborted':
-            self.end_wait(rw, f'{origin.name}: its source called it off')
+            why = f'{origin.name}: its source called it off'
+            self.end_wait(rw, why)
+            # The origin may have told the relay alone, and this device was offered the file as well.
+            rw.origin.send_json(T_SKIP, {'sha256': sha, 'reason': why})
+            self.files.let_go(self.files.groups.lost(sha), why)
             return
         log.info('relay: %s declined %s: %s', short_id(origin.device), sha[:12], reason)
         # A busy relay may be about to take the file on, which is worth one retry; that is a

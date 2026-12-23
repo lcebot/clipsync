@@ -1,6 +1,7 @@
 package io.github.lcebot.clipsync.network
 
 import io.github.lcebot.clipsync.base.Content
+import io.github.lcebot.clipsync.base.FileRef
 
 /**
  * What this device handed its peer last over one link, and what of it the peer has yet to answer for.
@@ -20,10 +21,11 @@ internal class Handover {
     private val open = LinkedHashSet<String>()
 
     /**
-     * The files offered last that the peer has not answered for. Apart from [open], because a peer lets go of
-     * them by itself once it is offered newer files, but not for a newer text.
+     * The files offered that the peer has not answered for, by hash: those of the last clip of files, and those
+     * this device fetched as a relay for the peer. Apart from [open], because a peer lets go of files by
+     * itself once this device offers it newer ones, but not for a newer text.
      */
-    private val offers = LinkedHashSet<String>()
+    private val offers = LinkedHashMap<String, FileRef>()
 
     /** This device called off some of [content], so that no answer to the rest can complete it. */
     private var takenBack = false
@@ -39,8 +41,6 @@ internal class Handover {
             open.add(content.sha)
         } else {
             content.files.mapTo(open) { it.sha256 }
-            offers.clear()
-            offers.addAll(open)
         }
         return true
     }
@@ -48,9 +48,20 @@ internal class Handover {
     /** Nothing of `content` was sent after all, so there is nothing to answer for. */
     @Synchronized
     fun waive(content: Content) {
-        if (this.content !== content) return
-        offers.removeAll(open)
-        open.clear()
+        if (this.content === content) open.clear()
+    }
+
+    /** `files`, a clip, are offered, in place of whatever was offered before. */
+    @Synchronized
+    fun offer(files: List<FileRef>) {
+        offers.clear()
+        files.associateByTo(offers) { it.sha256 }
+    }
+
+    /** `f` is offered by itself, to a peer that asked this device to relay it. It is no part of a clip. */
+    @Synchronized
+    fun offer(f: FileRef) {
+        offers[f.sha256] = f
     }
 
     /** The peer answered for `sha`. Returns what was handed over when that was the last of it, or else null. */
@@ -60,19 +71,32 @@ internal class Handover {
         return if (open.remove(sha) && open.isEmpty() && !takenBack) content else null
     }
 
-    /** Has the peer been handed `content`, and not answered for all of it? */
+    /**
+     * The peer asked for `sha`, which this device cannot give any more. Without it the peer lets go of the whole
+     * clip, so there is nothing left of that to answer for. Returns the clip's content, or else null.
+     */
     @Synchronized
-    fun awaits(content: Content): Boolean = this.content === content && !takenBack && open.isNotEmpty()
+    fun gone(sha: String): Content? {
+        offers.remove(sha)
+        if (sha !in open) return null
+        offers.keys.removeAll(open)
+        open.clear()
+        return if (takenBack) null else content
+    }
+
+    /** Has the peer yet to answer for anything? */
+    @Synchronized
+    fun waiting(): Boolean = open.isNotEmpty() || offers.isNotEmpty()
 
     /** This device takes the file `sha` back. False when the peer has answered for it, or never got it. */
     @Synchronized
     fun takeBack(sha: String): Boolean {
-        if (!offers.remove(sha)) return false
+        if (offers.remove(sha) == null) return false
         if (open.remove(sha)) takenBack = true
         return true
     }
 
     /** The files the peer has not answered for. */
     @Synchronized
-    fun files(): List<String> = offers.toList()
+    fun files(): List<FileRef> = offers.values.toList()
 }

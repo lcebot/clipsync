@@ -74,7 +74,7 @@ internal class FileExchange internal constructor(
         val why = overLimit(l.connection(), o.amount, o.waived)
         l.connection().sendJson(Wire.T_SKIP, Frames.shaMsg(o.sha).put("reason", why))
         Logger.i("offer: ${o.name} skipped, $why, and no relay can take it")
-        fetches.refused(o.sha)
+        fetches.refused(o.sha, why)
     }
 
     /** What is said of a clip of `amount` that does not go over the link at `c`. */
@@ -104,7 +104,10 @@ internal class FileExchange internal constructor(
 
         override fun skipOverLimit(l: Link, o: Offer) = this@FileExchange.skipOverLimit(l, o)
 
-        override fun sourceAborted(sha: String) = fetches.sourceAborted(sha)
+        override fun sourceAborted(sha: String) {
+            fetches.sourceAborted(sha)
+            lost(sha, "called off at its source")
+        }
 
         override fun fetchedOver(sha: String): Link? = fetches.fetchedOver(sha)
     })
@@ -121,16 +124,16 @@ internal class FileExchange internal constructor(
         override fun store(f: Fetch, uri: Uri) = this@FileExchange.store(f, uri)
 
         override fun arrived(f: Fetch, uri: Uri) = this@FileExchange.arrived(f, uri)
+
+        override fun lost(sha: String, reason: String) = this@FileExchange.lost(sha, reason)
     })
 
     /** The files on their way out. */
     private val pushes = Pushes(ctx, device, object : Pushes.Host {
         override fun currentShas(): Set<String> = clip.currentShas()
 
-        // Done from our side, so it is unfinished no more, but still servable should the peer ask again
-        // for a lost stream. That it got there is for the peer's HAVE to say.
+        // The progress is complete. That the file got there is for the peer's HAVE to say.
         override fun delivered(ref: FileRef, c: LinkConnection) {
-            retire(ref)
             CopyProgress.settled(c.peerDevice, ref.sha256)
         }
 
@@ -183,6 +186,7 @@ internal class FileExchange internal constructor(
                     overLimit(c, amount, content.limitWaived) + ", and no relay can take it")
             return false
         }
+        c.handover.offer(files)
         for ((i, f) in files.withIndex()) {
             held.offer(f)
             val place = if (content is Content.Group) Offer.Place(content.sha, i, amount.files, amount.bytes) else null
@@ -281,8 +285,8 @@ internal class FileExchange internal constructor(
         }
         if (o.waived && !o.amount.within(c.fileLimit(device.config())))
             Logger.i("offer: " + o.name + " (" + o.size + " bytes) is over the limit, which its sender lifted for it")
-        // A single file from this peer replaces any group it was still giving us.
-        groups.drop(l, o)
+        // A single file from this peer replaces any group it was still giving us. One it relays does not.
+        if (original == null) groups.drop(l, o)
         if (original != null) {
             // The relay we asked: WANT it from there. Its size was checked against our link to it
             // when it was chosen.
@@ -329,9 +333,10 @@ internal class FileExchange internal constructor(
      * settings.
      */
     private fun want(l: Link, o: Offer) {
-        groups.dropOlder(o)
+        val why = "something newer was offered"
+        letGo(groups.dropOlder(o), why)
         fetches.want(l, o)
-        relayWaits.abortWaits("something newer was offered") { it.sha != o.sha && !o.olderThan(it) }
+        relayWaits.abortWaits(why) { it.sha != o.sha && !o.olderThan(it) }
     }
 
     /** A whole file is here: file it, and tell the originator and the peers this device relays it to. */
@@ -438,6 +443,10 @@ internal class FileExchange internal constructor(
             return
         }
         val added = groups.add(l, o, place)
+        if (added == null) {
+            Frames.skip(l, sha, "its group was given up")
+            return
+        }
         if (added.first) Logger.i("offer: a group of ${o.amount}" + when {
             within -> ""
             o.waived -> ", over the limit, which its sender lifted"
@@ -449,6 +458,17 @@ internal class FileExchange internal constructor(
             have(c, sha)
         }
         groups.advance(added.group, added.again)
+    }
+
+    /** `sha` is not going to arrive, and with it goes every group that is not complete without it. */
+    private fun lost(sha: String, reason: String) = letGo(groups.lost(sha), reason)
+
+    /**
+     * Answer for the files of these groups that are not going to be fetched. Each of them was offered by itself,
+     * and the peer counts the clip as on its way until it has heard of every one.
+     */
+    private fun letGo(dropped: List<Groups.Dropped>, reason: String) {
+        for (d in dropped) for (sha in d.unanswered) Frames.skip(d.origin, sha, reason)
     }
 
     /**
@@ -547,18 +567,13 @@ internal class FileExchange internal constructor(
     }
 
     /**
-     * Tell a peer that a file it asked for is gone. That settles it, because the peer has nothing to say to
-     * that, and offering the file again would come to the same.
+     * Tell a peer that a file it asked for is gone. That settles the clip it belongs to, because the peer has
+     * nothing to say to that, and offering the clip again would come to the same.
      */
     private fun unavailable(c: LinkConnection, sha: String) {
-        val _ = answered(c, sha)
-        c.sendJson(Wire.T_ABORT, Frames.shaMsg(sha).put("reason", "not available any more"))
-    }
-
-    /** No peer is waiting on this offer any more, which then no longer counts as [outstanding]. */
-    private fun retire(ref: FileRef) {
-        held.retire(ref)
+        c.handover.gone(sha)?.let { clip.pending.settled(it, c.peerDevice) }
         sweepSoon()
+        c.sendJson(Wire.T_ABORT, Frames.shaMsg(sha).put("reason", "not available any more"))
     }
 
     /**
@@ -577,16 +592,16 @@ internal class FileExchange internal constructor(
     private val sweepDue = AtomicBoolean()
 
     /**
-     * Delete the share sheet's copies that nothing here uses: not the current clip, not an open
-     * offer, not an upload that is running or waiting. A file already sent does not count, since it has
-     * reached a peer and hundreds are remembered.
+     * Delete the share sheet's copies that nothing here uses: not the current clip, not an offer that a
+     * connected peer has yet to answer, not an upload that is running or waiting. That one has been offered
+     * does not count by itself, since hundreds are remembered.
      */
     internal fun sweepShares() {
         SharedFiles.sweep(ctx) {
             if (clip.current() == null) null
             else {
                 val used = clip.heldFiles().mapTo(HashSet()) { it.uri }
-                held.offers().mapTo(used) { it.uri }
+                for (l in peers.links()) if (l.isOpen()) l.connection().handover.files().mapTo(used) { it.uri }
                 pushes.files().mapTo(used) { it.uri }
                 used
             }
@@ -616,9 +631,7 @@ internal class FileExchange internal constructor(
      */
     private fun answered(c: LinkConnection, sha: String): FileRef? {
         c.handover.answered(sha)?.let { clip.pending.settled(it, c.peerDevice) }
-        val f = held.offerOf(sha)
-        if (f != null) retire(f)
-        return f
+        return held.offered(sha)?.also { sweepSoon() }
     }
 
     /**
@@ -634,6 +647,7 @@ internal class FileExchange internal constructor(
         val reason = msg.optString("reason")
         // That peer's answer to the offer. The file stays servable to the others, as after HAVE or SKIP.
         val _ = answered(c, sha)
+        groups.calledOff(sha, l.peerDevice())
         pushes.peerAborted(sha, c, reason)
         relayServing.dropWaiter(sha, l)
         val waitEnded = relayWaits.originAborted(sha, l)
@@ -664,7 +678,8 @@ internal class FileExchange internal constructor(
      * open offer, which is now about content nobody is going to ask for. A peer that has yet to answer
      * one is told, because it may be about to open its data connections, or be waiting for a relay.
      *
-     * Groups still arriving are dropped too: the clip the user copied is newer than any of them.
+     * Groups still arriving are dropped too, and their peers told: the clip the user copied is newer than any
+     * of them.
      *
      * @param keep the new clip's file hashes, the transfers that must survive, for the case where
      *             the new clip is the file that is already moving
@@ -673,8 +688,8 @@ internal class FileExchange internal constructor(
         val why = "superseded by a newer clip on the phone"
         abortAll(why, keep)
         for (l in peers.links()) withdraw(l, why, keep)
-        held.withdrawOffers()
-        groups.clear()
+        held.withdraw(keep)
+        letGo(groups.clear(), why)
     }
 
     /** Call off what was offered on `l` and not answered, except what [abortAll] has already told it. */
@@ -693,9 +708,8 @@ internal class FileExchange internal constructor(
         NOTHING,
 
         /**
-         * A transfer in either direction, a clip or an offer nobody has answered, or a relay this device is.
-         * It can say so for longer than there is anything to wait for, because an offer whose peer has left is
-         * never answered.
+         * A transfer in either direction, a clip or a file that a connected peer has yet to answer for, or a
+         * relay this device is.
          */
         TRANSFER,
 
@@ -711,35 +725,23 @@ internal class FileExchange internal constructor(
     internal fun outstanding(): Outstanding = when {
         relayWaits.waiting() || fetches.awaited() || timer.verifying() -> Outstanding.PREPARING
         fetches.busy() || pushes.busy() || relayServing.busy() ||
-                held.offers().isNotEmpty() || unanswered() -> Outstanding.TRANSFER
+                peers.links().any { it.isOpen() && it.connection().handover.waiting() } -> Outstanding.TRANSFER
         else -> Outstanding.NOTHING
     }
 
     /**
-     * Has a connected peer yet to answer for the current clip? Not asked of an older one, whose files a peer
-     * lets go of without a word once it is offered something newer.
-     */
-    private fun unanswered(): Boolean {
-        val now = clip.current()?.content ?: return false
-        return peers.links().any { it.isOpen() && it.connection().handover.awaits(now) }
-    }
-
-    /**
      * A link is going: stop whatever *it* was carrying. A clip its peer has not answered for stays owed to it,
-     * see [PendingClip].
-     *
-     * The open offers are deliberately NOT withdrawn. They are what answers a WANT, they are kept by
-     * hash rather than by peer, and the same file is offered to every link, so withdrawing them when one
-     * link dies would make the others' offers unanswerable. They are bounded and emptied by
-     * HAVE / SKIP / ABORT, or wholesale by [supersede].
+     * see [PendingClip], and what was offered on it stays servable, because the same files are offered to every
+     * link.
      */
     internal fun linkGone(l: Link) {
         pushes.linkGone(l.connection())
         fetches.linkGone(l)
+        sweepSoon()
     }
 
     private companion object {
-        /** How long an answered offer waits for others before the shares are swept. */
+        /** How long a file that was let go of waits for others before the shares are swept. */
         private const val SWEEP_MS = 1_000L
     }
 }

@@ -21,7 +21,7 @@ import io.github.lcebot.clipsync.network.LinkConnection
  * That is why what a file is now is answered by a [Look] alone, and a [Look] is only given by [ask], which
  * settles where the answer is worked out. [find] is for the threads that may wait.
  *
- * **Locking.** `offered` and `sent` share one monitor, which is held for nothing else.
+ * **Locking.** `offered` is its own monitor, which is held for nothing else.
  */
 internal class HeldFiles internal constructor(
     private val ctx: Context,
@@ -39,18 +39,17 @@ internal class HeldFiles internal constructor(
         fun received(sha: String): FileRef?
 
         /**
-         * A file this device has offered, recently sent, or holds in the current clip, unless it is known to be gone or
+         * A file this device has offered lately, or holds in the current clip, unless it is known to be gone or
          * changed. One of another app may still turn out not to be readable, which only opening it tells. A
-         * received one gets into all three as well, by being passed on, and it counts only while it is
+         * received one gets into both as well, by being passed on, and it counts only while it is
          * unchanged.
          */
         fun own(sha: String): FileRef?
 
         /**
-         * A file to serve, wherever it is. Neither kind is a fallback for the other: an offer stays
-         * answerable until HAVE, SKIP or ABORT because a lost stream is asked for again, a sent file because
-         * the far end may have lost its last chunk, and a received one is how a file reaches a third device
-         * at all.
+         * A file to serve, wherever it is. Neither kind is a fallback for the other: an offered one stays
+         * servable because a lost stream is asked for again, and a received one is how a file reaches a third
+         * device at all.
          */
         fun any(sha: String): FileRef? = received(sha) ?: own(sha)
 
@@ -65,7 +64,7 @@ internal class HeldFiles internal constructor(
         override fun received(sha: String): FileRef? = cache.intact(sha)
 
         override fun own(sha: String): FileRef? {
-            val f = synchronized(offered) { offered[sha] ?: sent[sha] }
+            val f = offered(sha)
                 ?: clip.heldFiles().firstOrNull { it.sha256 == sha }
             return f?.takeIf { asItWas(it) }
         }
@@ -147,45 +146,36 @@ internal class HeldFiles internal constructor(
 
     // ------------------------------------------------------------------ the offered files
 
-    /** Files this device has offered and may be asked for. Bounded, and only URIs are held in memory. */
+    /**
+     * Files this device has offered lately and may be asked for, the oldest first. By hash and not by peer,
+     * because the same file is offered to every link. Which peer has yet to answer for one is not in here, but
+     * in the [Handover][io.github.lcebot.clipsync.network.Handover] of its link. Bounded, and only URIs are held
+     * in memory.
+     */
     private val offered = java.util.LinkedHashMap<String, FileRef>()
-
-    /** Files fully uploaded recently; a late WANT, for a stream the peer lost, is served from here. */
-    private val sent = java.util.LinkedHashMap<String, FileRef>()
 
     /**
      * `f` is offered to a peer. A group is several entries at once, and every one of them has to stay
-     * answerable until each peer has fetched it, so the bound is sized for groups rather than for one file.
+     * servable until each peer has fetched it, so the bound is sized for groups rather than for one file.
      */
     internal fun offer(f: FileRef) {
         synchronized(offered) {
+            offered.remove(f.sha256)
             offered[f.sha256] = f
             while (offered.size > OFFER_MEMORY) offered.remove(offered.keys.iterator().next())
         }
     }
 
-    /** The files with an offer nobody has answered. */
-    internal fun offers(): List<FileRef> = synchronized(offered) { offered.values.toList() }
+    /** The file with this content that was offered lately, or null. */
+    internal fun offered(sha: String): FileRef? = synchronized(offered) { offered[sha] }
 
-    /** The file of this offer, unless it has been answered. */
-    internal fun offerOf(sha: String): FileRef? = synchronized(offered) { offered[sha] }
-
-    /** No peer is waiting on this offer any more. The file stays servable for a late WANT. */
-    internal fun retire(f: FileRef) {
-        synchronized(offered) {
-            offered.remove(f.sha256)
-            sent[f.sha256] = f
-            while (sent.size > OFFER_MEMORY) sent.remove(sent.keys.iterator().next())
-        }
-    }
-
-    /** Every open offer is about content nobody is going to ask for. */
-    internal fun withdrawOffers() {
-        synchronized(offered) { offered.clear() }
+    /** Every file but those in `keep` was called off, so a WANT for one that is under way already is not served. */
+    internal fun withdraw(keep: Set<String>) {
+        synchronized(offered) { offered.keys.retainAll(keep) }
     }
 
     private companion object {
-        /** How many offered or sent files are remembered: the largest group there can be. */
+        /** How many offered files are remembered: the largest group there can be. */
         private const val OFFER_MEMORY = 256
     }
 }

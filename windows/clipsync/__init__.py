@@ -27,22 +27,21 @@ Protocol (must match the Android side, see Wire.kt / SecureChannel.kt):
   keys      : Split(): the initiator sends with the first key and the responder with the second
   nonce     : 12B = 4 zero bytes || u64 big-endian counter, per direction, starts at 0
   frame     : u32 BE len || ChaCha20-Poly1305(type(1B) || payload)
-  types     : 1 HELLO   2 BYE {reason}   3 PING {t1}   4 PONG {t1,t2,t3}   5 KEYS {psk,next}
-              6 CLIP {ts,from,to,forwarded,mime,sha256,data,[sensitive]}
-              7 OFFER {seq,ts,name,mime,size,sha256,from,to,forwarded,
-                       [bundle,index,count,total], [limit_waived], [relayed]}  8 WANT {sha256,ranges}
-              9 HAVE {sha256}  10 SKIP {sha256,reason}
-             11 CHUNK u32 index||bytes  12 PULL {sha256,ranges}
-             13 END {sha256}          14 ABORT {sha256,reason}
-             15 PAIR_ASK  16 PAIR_KEY {psk,port,name,type}
-             17 RELAY_ASK {sha256,size,files,from,limit_waived}  18 RELAY_OK {sha256}
-             19 RELAY_NO {sha256,reason}
-             20 PEERS {peers: [{device,name,type,persistent,battery,lan,limit,limit_files}]}
+  types     : numbered and described in clipsync.network.channel.  In that order:
+              HELLO, BYE {reason}, PING {t1}, PONG {t1,t2,t3}, KEYS {psk,next},
+              PEERS {peers: [{device,name,type,persistent,battery,lan,limit,limit_files}]},
+              CLIP {ts,from,to,forwarded,mime,sha256,data,[sensitive]},
+              OFFER {seq,ts,name,mime,size,sha256,from,to,forwarded,
+                     [bundle,index,count,total], [limit_waived], [relayed]},
+              HAVE {sha256}, SKIP {sha256,reason}, WANT {sha256,ranges},
+              PULL {sha256,ranges}, CHUNK u32 index||bytes, END {sha256}, ABORT {sha256,reason},
+              RELAY_ASK {sha256,size,files,from,limit_waived}, RELAY_OK {sha256},
+              RELAY_NO {sha256,reason}, PAIR_ASK, PAIR_KEY {psk,port,name,type}
 
 Text goes as CLIP (JSON, <= max_bytes; sha256 is always over the LF-normalised text, so the two
-platforms agree about a clip that came from a CRLF clipboard).  Files: an OFFER is answered with
-HAVE, SKIP, or WANT {ranges of missing chunks}; the bytes then move over up to N parallel data
-connections that *one* of the two ends opens (HELLO role=data), whichever
+platforms agree about a clip that came from a CRLF clipboard), and is answered with HAVE or SKIP.
+Files: an OFFER is answered with HAVE, SKIP, or WANT {ranges of missing chunks}; the bytes then move
+over up to N parallel data connections that *one* of the two ends opens (HELLO role=data), whichever
 LinkConnection.drives_transfer() names, which is the dialler when both ends can open them.  The opener
 pushes CHUNKs when it holds the file and sends PULL {ranges} when it wants them.  Chunks are written
 in place into a pre-sized partial file with a persisted chunk map, so a lost connection, a restart or

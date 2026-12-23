@@ -2,6 +2,7 @@
 ClipSync - the groups of files on their way here, each of which becomes one clip.
 """
 import logging
+from typing import NamedTuple
 
 from clipsync.files.offer import Offer
 from clipsync.network.link import LinkConnection
@@ -26,6 +27,12 @@ class GroupFetch:
         self.refetched = set() # the digests that were here, were lost, and are fetched a second time
 
 
+class Dropped(NamedTuple):
+    """A group that was let go of before it was complete."""
+    origin: LinkConnection
+    unanswered: set        # the digests of the files `origin` has yet to hear about
+
+
 class Groups:
     """
     The groups being received: which members each one has, which is fetched next, and the moment one is
@@ -44,14 +51,20 @@ class Groups:
         # By group id. A group is fetched one member at a time, in order, and goes onto the clipboard
         # only once every member is here (see advance).
         self.groups: dict[str, GroupFetch] = {}
+        # The announcements let go of last, as (group id, seq, device). Every member comes in an OFFER of its
+        # own, and those still to come would begin the group anew, without the members before them.
+        self.over: dict[tuple, bool] = {}
 
-    def add(self, offer: Offer, origin: LinkConnection) -> tuple[GroupFetch, bool, bool]:
+    def add(self, offer: Offer, origin: LinkConnection) -> tuple[GroupFetch, bool, bool] | None:
         """
         A member of a group was offered, and the group is taken.
 
-        :return: the group, whether it is a new one, and whether the member is the one being fetched
+        :return: the group, whether it is a new one, and whether the member is the one being fetched, or None
+                 when that group has been let go of
         """
         with self.lock:
+            if (offer.bundle, offer.seq, origin.device) in self.over:
+                return None
             g = self.groups.get(offer.bundle)
             new = g is None
             if new:
@@ -139,19 +152,48 @@ class Groups:
             self.advance(g)
 
     def drop_older_locked(self, origin: LinkConnection, ts: int):
-        """Something offered by `origin` at `ts` replaces the older groups it was still giving us."""
+        """Something offered by `origin` at `ts` replaces the older groups it was still giving us. It counts
+        on no answer for those."""
         for bid in [k for k, v in self.groups.items() if v.origin is origin and v.offer.ts <= ts]:
             del self.groups[bid]
 
-    def drop_outdated(self, offer: Offer):
+    def drop_outdated(self, offer: Offer) -> list[Dropped]:
         """`offer` is being fetched, which stops the fetches of older clips, whoever they come from. An
         older group would only sit here, and hold its files against the limits of the folder."""
         with self.lock:
-            for bid in [k for k, v in self.groups.items() if v.offer.older_than(offer)]:
-                del self.groups[bid]
+            return self._drop_locked(lambda g: g.offer.older_than(offer), lambda g: g.active)
 
-    def clear_locked(self):
-        self.groups.clear()
+    def clear_locked(self) -> list[Dropped]:
+        """A clip newer than any group was copied here."""
+        return self._drop_locked(lambda g: True, lambda g: g.active)
+
+    def lost(self, sha: str) -> list[Dropped]:
+        """The member with this content is not going to arrive, and no group is applied without all of its
+        files."""
+        with self.lock:
+            return self._drop_locked(lambda g: g.active is not None and g.active not in g.paths
+                                     and g.members[g.active].sha == sha)
+
+    def called_off(self, sha: str, peer: str):
+        """`peer` called off a file it had offered, which ends the groups it was giving us that still lack it."""
+        with self.lock:
+            self._drop_locked(lambda g: g.origin.device == peer
+                              and any(m.sha == sha and i not in g.paths for i, m in g.members.items()))
+
+    def _drop_locked(self, which, answered=lambda g: None) -> list[Dropped]:
+        """Drop the groups that `which` picks. `answered` names the member of a group whose origin hears of
+        it another way, as it does of the one being fetched when that fetch is called off."""
+        over = [g for g in self.groups.values() if which(g)]
+        dropped = []
+        for g in over:
+            del self.groups[g.id]
+            self.over[g.id, g.offer.seq, g.origin.device] = True
+            while len(self.over) > _MOST_GROUPS:
+                del self.over[next(iter(self.over))]
+            told = g.members.get(answered(g))
+            dropped.append(Dropped(g.origin, {m.sha for i, m in g.members.items() if i not in g.paths}
+                                   - ({told.sha} if told else set())))
+        return dropped
 
     def paths_locked(self) -> set:
         """Where the members that are here are on disk, for every group still arriving."""

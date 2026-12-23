@@ -59,12 +59,29 @@ internal class Groups internal constructor(private val held: HeldFiles, private 
      */
     internal class Added(val group: GroupFetch, val first: Boolean, val again: Boolean)
 
+    /**
+     * A group that was let go of before it was complete.
+     *
+     * @param unanswered the files of it that [origin] has yet to hear about, by hash
+     */
+    internal class Dropped(val origin: Link, val unanswered: Set<String>)
+
     /** By group id, oldest first. */
     private val groups = java.util.LinkedHashMap<String, GroupFetch>()
 
-    /** A member is offered, as `place` in its group. */
-    internal fun add(l: Link, o: Offer, place: Offer.Place): Added {
+    /** One announcement of a group by one peer, whose OFFERs all have the same `seq`. */
+    private data class Announced(val group: String, val seq: Long, val by: String)
+
+    /**
+     * The announcements let go of last. Every member comes in an OFFER of its own, and those still to come
+     * would begin the group anew, without the members before them.
+     */
+    private val over = LinkedHashSet<Announced>()
+
+    /** A member is offered, as `place` in its group. Null when that group has been let go of. */
+    internal fun add(l: Link, o: Offer, place: Offer.Place): Added? {
         synchronized(this) {
+            if (Announced(place.group, o.seq, l.peerDevice()) in over) return null
             val had = groups[place.group]
             if (had == null) {
                 // A new group from this peer replaces anything it was still giving us.
@@ -172,7 +189,10 @@ internal class Groups internal constructor(private val held: HeldFiles, private 
         for (g in waiting) advance(g, false)
     }
 
-    /** Drop the groups [l] was still giving us, but for any that is a newer clip than [o]. */
+    /**
+     * Drop the groups [l] was still giving us, but for any that is a newer clip than [o]. Its peer offers
+     * something newer over that link, and counts on no answer for what it replaces.
+     */
     internal fun drop(l: Link, o: Offer) {
         synchronized(this) { dropLocked(l, o) }
     }
@@ -182,13 +202,42 @@ internal class Groups internal constructor(private val held: HeldFiles, private 
     }
 
     /** Drop every group that is an older clip than [o], whoever is giving it to us. */
-    internal fun dropOlder(o: Offer) {
-        synchronized(this) { groups.values.removeIf { it.offer.olderThan(o) } }
-    }
+    internal fun dropOlder(o: Offer): List<Dropped> = dropped(answered = GroupFetch::active) { it.offer.olderThan(o) }
 
     /** Drop them all: a clip newer than any of them was copied here. */
-    internal fun clear() {
-        synchronized(this) { groups.clear() }
+    internal fun clear(): List<Dropped> = dropped(answered = GroupFetch::active) { true }
+
+    /** The member with this content is not going to arrive, and no group is applied without all of its files. */
+    internal fun lost(sha: String): List<Dropped> =
+        dropped(answered = { null }) { g -> g.members[g.active]?.sha == sha && g.active !in g.uris }
+
+    /** `peer` called off a file it had offered, which ends the groups it was giving us that still lack it. */
+    internal fun calledOff(sha: String, peer: String) {
+        val _ = dropped(answered = { null }) { g ->
+            g.origin.peerDevice() == peer && g.members.any { (i, m) -> m.sha == sha && i !in g.uris }
+        }
+    }
+
+    /**
+     * Drop the groups that `which` picks.
+     *
+     * @param answered the member of a group whose origin hears of it another way, as it does of the one being
+     *                 fetched when that fetch is called off
+     */
+    private fun dropped(answered: (GroupFetch) -> Int?, which: (GroupFetch) -> Boolean): List<Dropped> {
+        synchronized(this) {
+            val gone = groups.values.filter(which)
+            for (g in gone) {
+                groups.remove(g.id)
+                over.add(Announced(g.id, g.offer.seq, g.origin.peerDevice()))
+                while (over.size > GROUPS_MAX) over.remove(over.first())
+            }
+            return gone.map { g ->
+                val told = g.members[answered(g)]?.sha
+                val open = g.members.filterKeys { it !in g.uris }.values.mapTo(HashSet()) { it.sha }
+                Dropped(g.origin, if (told == null) open else open - told)
+            }
+        }
     }
 
     /** The hashes of every member that is here, which retention must leave alone. */

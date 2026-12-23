@@ -24,7 +24,7 @@ import org.json.JSONObject
 
 /**
  * One authenticated TCP connection to one peer, dialled or accepted, whatever it is for. The wire format
- * is in windows/clipsync/__init__.py.
+ * is in windows/clipsync/__init__.py, and what each frame is for in windows/clipsync/network/channel.py.
  *
  * Every connection opens with a Noise XXpsk3 handshake ([Noise]): each handshake message is a
  * 4-byte big-endian length and the message, the dialler is the initiator, and the two transport

@@ -167,7 +167,9 @@ T_CLIP = 7
 # which a SKIP follows when the receiver gives up on the file by itself.  After a WANT the bytes move
 # over up to N parallel data connections, as CHUNK (u32 index || bytes), asked for with PULL {ranges}
 # when the receiver opens them, ending in END or ABORT.  A receiver tells every peer with a HAVE that a file
-# is in.
+# is in.  Each file of a group is offered and answered for by itself, so a receiver that lets go of a group
+# answers with SKIP for every file of it that it had not come to, and the device that offered a file hears of
+# it also when a relay was to bring it.
 #
 # An OFFER carries two stamps because it needs two things that a CLIP gets from one.  `ts` is the
 # file's version and behaves exactly like a CLIP's: the originator sets it to its `seq`, every

@@ -17,7 +17,7 @@ from clipsync.network.key_rotation import KeyRotation
 from clipsync.network.links import Links
 from clipsync.security.identity import device, short_id
 from clipsync.sync.current_clip import CurrentClip
-from clipsync.sync.groups import GroupFetch, Groups
+from clipsync.sync.groups import Dropped, GroupFetch, Groups
 from clipsync.sync.relay_serving import RelayServing
 from clipsync.sync.relay_waits import RelayWait, RelayWaits
 
@@ -51,13 +51,17 @@ class FileExchange:
     def fetch_ended(self, sha: str, how: str, source: LinkConnection, why: str = None):
         """Our own fetch of `sha` from `source` ended without the file. When `source` is a relay this
         device waits on, the wait goes on without it. Otherwise nothing more is asked of `source`, and
-        with `why`, which says that this device gave up by itself, it is told not to wait for more."""
+        with `why`, which says that this device gave up by itself, it is told not to wait for more, and the
+        groups that are not complete without the file are let go of. Not when the link is what failed: its peer
+        offers the group again over the next one."""
         self.relay_serving.tell_waiters(sha, how)
         rw = self.relay_waits.waiting(sha)
         if how == FAILED and rw is not None:
             self.relay_waits.leg_stopped(rw, source)
         elif why is not None:
             source.send_json(T_SKIP, {'sha256': sha, 'reason': why})
+            if self.links.is_live(source):
+                self.let_go(self.groups.lost(sha), why)
 
     def file_arrived(self, f, path: str):
         """A file is here and in the cache, whichever way it came."""
@@ -107,6 +111,22 @@ class FileExchange:
         if self.fetches.fetching(sha) is None:
             self.relay_serving.tell_waiters(sha, how)
 
+    @staticmethod
+    def let_go(dropped: list[Dropped], why: str):
+        """Answer for the files of these groups that are not going to be fetched. Each of them was offered by
+        itself, and the peer counts the clip as on its way until it has heard of every one."""
+        for d in dropped:
+            for sha in d.unanswered:
+                d.origin.send_json(T_SKIP, {'sha256': sha, 'reason': why})
+
+    def _call_off(self, sha: str, why: str, asked: list):
+        """This device wants `sha` no more: stop what brings it here, and tell the peers `asked` for it. When
+        those are a relay, the origin, which offered the file, counts on an answer too."""
+        rw = self.relay_waits.waiting(sha)
+        self._stop(sha, why, asked, FAILED)
+        if rw is not None and not any(same_peer(rw.origin, c) for c in asked):
+            rw.origin.send_json(T_SKIP, {'sha256': sha, 'reason': why})
+
     def on_abort(self, sha: str, reason: str, ch: 'LinkConnection'):
         """
         An ABORT speaks for the transfers between `ch` and this device, and for nothing else. What
@@ -120,6 +140,7 @@ class FileExchange:
         during a wait speaks for its relay leg alone.
         """
         ch.unanswered.discard(sha)
+        self.groups.called_off(sha, ch.device)
         self.pushes.stop_to(sha, ch.device)
         self.relay_serving.drop_waiter(sha, ch)
         rw = self.relay_waits.waiting(sha)
@@ -145,9 +166,10 @@ class FileExchange:
         relay = self.links.by_peer.get(self.relay_waits.current_for(rw))
         return [relay] if relay else []
 
-    def supersede(self, previous: Clip | None, item: Item, targets: list):
+    def supersede(self, previous: Clip | None, item: Item, targets: list, dropped: list[Dropped]):
         """`item` was copied here, so whatever is still in flight for an older clip stops, in either
-        direction. `previous` is the clip it replaced, and `targets` the peers.
+        direction. `previous` is the clip it replaced, `targets` the peers, and `dropped` the groups that were
+        still arriving.
 
         A peer is told only of a file it was offered and has not answered for yet: nobody has to hear that
         the files of a clip which arrived long ago are not coming."""
@@ -158,13 +180,14 @@ class FileExchange:
         # previous clip as well, fetched again because the copy here was edited.
         for f in self.fetches.live():
             if f.sha not in mine:
-                self._stop(f.sha, why, [f.origin], FAILED)
+                self._call_off(f.sha, why, [f.origin])
                 stopped.add(f.sha)
         # Nor is a file worth having that a relay was only asked for so far.
         for rw in self.relay_waits.live():
             if rw.sha not in mine:
-                self._stop(rw.sha, why, self._asked(rw), FAILED)
+                self._call_off(rw.sha, why, self._asked(rw))
                 stopped.add(rw.sha)
+        self.let_go(dropped, why)
         waiting = {c: c.unanswered - mine for c in targets}
         old = {m.sha256 for m in previous.content.files()} - mine if previous is not None else set()
         for sha in old.union(*waiting.values()):
@@ -243,9 +266,10 @@ class FileExchange:
         if offer.limit_waived and not offer.amount.within(origin.limit):
             log.info('offer from %s: %s (%d bytes) is over the %s limit, which its sender lifted for it',
                      origin.name, name, offer.size, 'lan' if origin.lan else 'internet')
-        # A single file from this device replaces any older group it was still giving us.
-        with self.lock:
-            self.groups.drop_older_locked(origin, offer.ts)
+        # A single file from this device replaces any older group it was still giving us. One it relays does not.
+        if not from_relay:
+            with self.lock:
+                self.groups.drop_older_locked(origin, offer.ts)
 
         # --- Relay election ---
         # A file offered to N peers is otherwise uploaded N times, and the origin is often the
@@ -309,11 +333,13 @@ class FileExchange:
         why = f'{origin.name} offered something newer'
         for f in self.fetches.live():
             if f.sha != offer.sha and not offer.older_than(f.offer):
-                self.abort(f.sha, why, notify=[f.origin])
+                self._call_off(f.sha, why, [f.origin])
+                log.info('transfer %s aborted: %s', f.sha[:12], why)
         for rw in self.relay_waits.live():
             if rw.sha != offer.sha and not offer.older_than(rw.offer):
-                self.abort(rw.sha, why, notify=self._asked(rw))
-        self.groups.drop_outdated(offer)
+                self._call_off(rw.sha, why, self._asked(rw))
+                log.info('transfer %s aborted: %s', rw.sha[:12], why)
+        self.let_go(self.groups.drop_outdated(offer), why)
         self.fetches.want(offer, origin)
 
     @staticmethod
@@ -328,6 +354,7 @@ class FileExchange:
         origin.send_json(T_SKIP, {'sha256': offer.sha, 'reason': why})
         log.info('offer from %s: %s skipped, %s, and no relay can take it', origin.name, offer.name, why)
         self.relay_serving.tell_waiters(offer.sha, FAILED)
+        self.let_go(self.groups.lost(offer.sha), why)
 
     def _adopt_file(self, path: str, offer: Offer, origin: LinkConnection):
         item = Item.from_path(path, offer.mime, offer.sha, name=offer.name)
@@ -365,7 +392,11 @@ class FileExchange:
             if offer.index == 0:
                 log.info('group from %s: skipped, %s, and no relay can take it', origin.name, why)
             return
-        g, new, again = self.groups.add(offer, origin)
+        added = self.groups.add(offer, origin)
+        if added is None:
+            origin.send_json(T_SKIP, {'sha256': sha, 'reason': 'its group was given up'})
+            return
+        g, new, again = added
         if new and not within:
             log.info('group from %s: %s, over the limit, %s', origin.name, offer.amount,
                      'which its sender lifted' if offer.limit_waived else 'so through a relay')

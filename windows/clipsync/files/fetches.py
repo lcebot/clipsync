@@ -36,7 +36,7 @@ from clipsync.config.settings import Cfg
 from clipsync.files.cache import FileCache
 from clipsync.files.offer import Offer
 from clipsync.files.partial import Partial, expand, ranges_of, stripes
-from clipsync.network.channel import (T_ABORT, T_CHUNK, T_END, T_HAVE, T_PING, T_PONG, T_PULL, T_SKIP, T_WANT,
+from clipsync.network.channel import (T_ABORT, T_CHUNK, T_END, T_HAVE, T_PING, T_PONG, T_PULL, T_WANT,
                                       SecureChannel, close_quietly)
 from clipsync.network.key_rotation import KeyRotation
 from clipsync.network.link import LinkConnection, data_connection, same_peer
@@ -158,8 +158,7 @@ class Fetches:
             # failure and reconnect into the same wall, with nothing anywhere saying why. SKIP is
             # the frame that means "not this file", and it leaves the link up.
             log.warning('cannot open a file for %s: %s', offer.name, e)
-            origin.send_json(T_SKIP, {'sha256': offer.sha, 'reason': 'cannot open a file for it'})
-            self.host.fetch_ended(offer.sha, FAILED, origin)
+            self.host.fetch_ended(offer.sha, FAILED, origin, 'cannot open a file for it')
             return
         pt = f.partial
         missing = pt.missing()

@@ -85,12 +85,12 @@ class SyncState:
             self.current.clip = clip
             targets = list(self.links.clients)
             # A copy here outranks any group still arriving, so there is no use in fetching the rest.
-            self.files.groups.clear_locked()
+            dropped = self.files.groups.clear_locked()
         self.clipboard.copy_taken()
-        self.files.supersede(previous, item, targets)
+        self.files.supersede(previous, item, targets, dropped)
         for m in item.files():
-            # "local": this is a file the user copied here, or a screenshot we just wrote. prune
-            # must not delete it out from under a peer that is about to ask for it.
+            # "local": this is a file the user copied here, or a screenshot we just wrote, and prune leaves
+            # both alone. One that was received stays that, see FileCache.put.
             self.cache.put(m.sha256, m.path, origin='local', stamp=m.stamp)
         log.info('sent local clip to remote (%s)', item)
         self.current.announce(clip, targets)

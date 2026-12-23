@@ -299,7 +299,11 @@ class FileCache:
         """Record content we hold. `origin` says whether we received it, which is what prune asks, and `name`
         is the one it arrived with. `stamp` is the (size, mtime_ns) the file had before it was digested: a
         file that was written to meanwhile is not recorded, or the digest of its old content would pass for
-        that of the new."""
+        that of the new.
+
+        A received file that is copied here again stays a received one while its content is the same. Copying
+        it is a use like any other, from which its time in the folder is counted anew, and no reason to keep
+        it for good."""
         try:
             st = os.stat(path)
         except OSError:
@@ -310,7 +314,9 @@ class FileCache:
         inside = self._inside(path)
         with self.lock:
             self.by_sha[sha] = (path, st.st_size, st.st_mtime_ns)
-            if inside:
+            known = self.index.get(_key(path)) if inside else None
+            again = origin == 'local' and known is not None and known[0] == sha and known[3] == 'remote'
+            if inside and not again:
                 # The digest is known already, so the next start does not recompute it.
                 self.index[_key(path)] = [sha, st.st_size, st.st_mtime_ns, origin]
                 if name and name != os.path.basename(path):
@@ -318,6 +324,8 @@ class FileCache:
                 else:
                     self.names.pop(sha, None)
                 self._save_soon_locked()
+        if again:
+            self.touch(sha)
 
     def get(self, sha: str):
         """Path if we still have that content, else None. A file that is gone, or has been changed

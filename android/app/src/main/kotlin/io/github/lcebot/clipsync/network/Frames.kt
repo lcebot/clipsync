@@ -40,6 +40,17 @@ internal object Frames {
     }
 
     /**
+     * Tell the peer at `l` that `sha`, which it offered, is not going to be fetched. A link that has closed
+     * needs no telling, because its end says as much.
+     */
+    internal fun skip(l: Link, sha: String, reason: String) {
+        try {
+            l.connection().sendJson(Wire.T_SKIP, shaMsg(sha).put("reason", reason))
+        } catch (ignored: IOException) {
+        }
+    }
+
+    /**
      * Twelve characters of a hash, or as many as there are. Bounded rather than a plain substring,
      * so a peer sending an empty or short hash cannot turn a log line into a crash.
      */

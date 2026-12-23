@@ -204,6 +204,9 @@ internal class Fetches internal constructor(
 
         /** The file is filed and its fetch is over: put it to the use it was fetched for. */
         fun arrived(f: Fetch, uri: Uri)
+
+        /** This device gave up on `sha`, for the reason its source was given. */
+        fun lost(sha: String, reason: String)
     }
 
     /** Concurrent, so that looking a hash up needs no monitor; every change is made under it. */
@@ -283,12 +286,14 @@ internal class Fetches internal constructor(
             fetchFor(l, offer)?.also { if (drives && !it.finishing) it.opening = true }
         }
         for (gone in superseded) {
+            val origin = relayWaits.originOf(gone.f.sha)
             stop(gone)
-            sayStopped(gone.f, "something newer was offered")
+            sayStopped(gone.f, origin, "something newer was offered")
         }
         if (f == null) {
-            c.sendJson(Wire.T_SKIP, Frames.shaMsg(sha).put("reason", "cannot open a file for it"))
-            refused(sha)
+            val why = "cannot open a file for it"
+            c.sendJson(Wire.T_SKIP, Frames.shaMsg(sha).put("reason", why))
+            refused(sha, why)
             return
         }
         val p = f.partial
@@ -651,21 +656,24 @@ internal class Fetches internal constructor(
             relayWaits.legStopped(f.sha, f.origin)
             return
         }
-        try {
-            f.origin.connection().sendJson(Wire.T_SKIP, Frames.shaMsg(f.sha).put("reason", "it could not be received"))
-        } catch (ignored: IOException) {
-            // The link is what failed, and its end tells the peer.
-        }
+        // When the link is what failed, its end tells the peer, which offers the file again over the next one.
+        if (!f.origin.isOpen()) return
+        val why = "it could not be received"
+        Frames.skip(f.origin, f.sha, why)
+        host.lost(f.sha, why)
     }
 
     /**
      * This device will not fetch `sha` at all: over every limit, or nowhere to put it. The relay
-     * waiters are told, and no relay is waited on for it, unless it is already coming from elsewhere.
+     * waiters are told, and no relay is waited on for it, which its origin is told, unless it is already coming from elsewhere.
      */
-    internal fun refused(sha: String) {
+    internal fun refused(sha: String, reason: String) {
         if (fetches[sha] != null) return
+        val origin = relayWaits.originOf(sha)
         relayWaits.stopWaiting(sha)
+        if (origin != null) Frames.skip(origin, sha, reason)
         relayServing.fetchEnded(sha, Fetch.End.FAILED)
+        host.lost(sha, reason)
     }
 
     /**
@@ -733,19 +741,25 @@ internal class Fetches internal constructor(
      */
     internal fun abort(reason: String, except: Set<String>) {
         for (f in fetches.values) {
-            if (f.sha in except || f.calledOff != null || !callOff(f, Fetch.End.SUPERSEDED)) continue
+            if (f.sha in except || f.calledOff != null) continue
+            val origin = relayWaits.originOf(f.sha)
+            if (!callOff(f, Fetch.End.SUPERSEDED)) continue
             Logger.i("aborting download of " + f.partial.name + ": " + reason)
-            sayStopped(f, reason)
+            sayStopped(f, origin, reason)
         }
     }
 
-    /** Tell the source of `f` that this device called it off, or it would count the file as on its way. */
-    private fun sayStopped(f: Fetch, reason: String) {
+    /**
+     * Tell the source of `f` that this device called it off, or it would count the file as on its way. When
+     * that is a relay, so does `origin`, which offered the file.
+     */
+    private fun sayStopped(f: Fetch, origin: Link?, reason: String) {
         try {
             f.origin.connection().sendJson(Wire.T_ABORT, Frames.shaMsg(f.sha).put("reason", reason))
         } catch (ignored: Exception) {
             // The link is gone, and its end tells the peer.
         }
+        if (origin != null && origin.peerDevice() != f.origin.peerDevice()) Frames.skip(origin, f.sha, reason)
     }
 
     /**

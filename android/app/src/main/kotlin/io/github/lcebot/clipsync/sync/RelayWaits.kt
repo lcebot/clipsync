@@ -212,10 +212,16 @@ internal class RelayWaits internal constructor(
     }
 
     /**
+     * The link of the device that offered [sha], while a relay is to bring it. It has offered the file here as
+     * well, so it has to hear when this device calls it off.
+     */
+    internal fun originOf(sha: String): Link? = waits[sha]?.origin
+
+    /**
      * A newer clip is here or on its way, or the settings are reloaded: the files that `over` picks by
      * their offers are not worth waiting for. [Fetches] ends the waits of what is already on its way;
      * these are the ones a relay has only been asked for. The relay is told, or it would offer the file
-     * here all the same.
+     * here all the same, and so is the origin, which counts on an answer.
      */
     internal fun abortWaits(reason: String, over: (Offer) -> Boolean) {
         for (rw in ArrayList(waits.values)) {
@@ -224,6 +230,7 @@ internal class RelayWaits internal constructor(
                 if (waits.remove(rw.sha256, rw)) currentRelayFor(rw) else null
             } ?: continue
             tellToStop(pid, rw.sha256, reason)
+            Frames.skip(rw.origin, rw.sha256, reason)
         }
     }
 
@@ -476,6 +483,8 @@ internal class RelayWaits internal constructor(
             val ended = synchronized(rw) { pid == currentRelayFor(rw) && waits.remove(sha, rw) }
             if (!ended) return
             Logger.i("relay: " + Node.shortId(pid) + " says " + Frames.shortSha(sha) + " was called off at its source")
+            // The origin may have told the relay alone, and this device was offered the file as well.
+            Frames.skip(rw.origin, sha, "called off at its source")
             host.sourceAborted(sha)
             return
         }

@@ -329,12 +329,12 @@ internal class Link private constructor(
     }
 
     /**
-     * Take back the files offered last that the peer has not answered for, except those in `keep`.
+     * Take back the files offered that the peer has not answered for, except those in `keep`.
      * Returns them, for the peer to be told. In turn with [handOver], so never before their offers.
      */
     @Synchronized
     internal fun callOff(keep: Set<String>): List<String> =
-        conn.handover.files().filter { it !in keep && conn.handover.takeBack(it) }
+        conn.handover.files().map { it.sha256 }.filter { it !in keep && conn.handover.takeBack(it) }
 
     /**
      * [deliver], on this link's own queue, so that the caller neither builds a large frame nor waits
